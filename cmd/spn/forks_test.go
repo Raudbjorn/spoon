@@ -392,7 +392,7 @@ func TestSpnForksList_csv_emitsHeaderAndRows(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 1 header + 2 data rows, got %d:\n%s", len(lines), stdout.String())
 	}
-	wantHeader := "id,owner,name,url,stars,pushed_at,is_archived,sub_forks,releases,heat,tier,t2_ahead,t2_behind,t2_mna,t3_contributors,t3_commit_span_days,cluster_name,cluster_score"
+	wantHeader := "id,owner,name,url,stars,pushed_at,is_archived,sub_forks,releases,heat,tier,t2_ahead,t2_behind,t2_mna,t3_contributors,t3_commit_span_days,cluster_name,cluster_score,pattern_force_pair,pattern_scale,pattern_aliveness"
 	if lines[0] != wantHeader {
 		t.Errorf("header mismatch:\n got: %s\nwant: %s", lines[0], wantHeader)
 	}

@@ -1,6 +1,10 @@
 package heat
 
-import "time"
+import (
+	"time"
+
+	"github.com/svnbjrn/spoon/internal/pattern"
+)
 
 // Component represents a scored component with point budgets (v2 API).
 type Component struct {
@@ -33,6 +37,12 @@ type HeatResult struct {
 	ChangeImpact       float64 // 0..1; centrality-weighted impact of touched directories; 0 when centrality unavailable
 	Category           string  // zero-shot change category ("feature", "ci-build", ...); "" when classification didn't run
 	CategoryScore      float64 // anchor cosine behind Category; 0 when unclassified
+
+	// Pattern is the pattern-language profile of the fork's divergence
+	// (force-pairs, seams, scale, aliveness). Populated by the cluster
+	// pipeline when pattern analysis is enabled; nil when it didn't run —
+	// nil and "ran, found nothing" are deliberately distinct.
+	Pattern *pattern.Profile
 }
 
 // Archetype classifies the lone wolf behavior pattern.

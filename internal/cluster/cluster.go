@@ -12,6 +12,8 @@ import (
 	"math"
 	"sort"
 	"strconv"
+
+	"github.com/svnbjrn/spoon/internal/pattern"
 )
 
 // Point is a fork embedding tagged with the fork's identity. Vec is expected
@@ -39,6 +41,10 @@ type Assignment struct {
 	// pipeline ran it) so cache hits restore it. Empty when unclassified.
 	Category      string  `json:"category,omitempty"`
 	CategoryScore float64 `json:"categoryScore,omitempty"`
+
+	// Pattern carries the pattern-language profile (when the pipeline ran
+	// pattern analysis) so cache hits restore it. Nil when analysis didn't run.
+	Pattern *pattern.Profile `json:"pattern,omitempty"`
 }
 
 // Options tunes the clustering. Zero-value fields fall back to defaults.

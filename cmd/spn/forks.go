@@ -163,6 +163,8 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 			forgeHost = args[i]
 		case "--no-cluster":
 			opts.Cluster.Enabled = false
+		case "--patterns":
+			opts.Cluster.Patterns = true
 		case "--cluster-top":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--cluster-top requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -418,6 +420,9 @@ func forkToJSON(r forksops.Result) map[string]any {
 		out["category"] = r.Heat.Category
 		out["categoryScore"] = r.Heat.CategoryScore
 	}
+	if r.Heat.Pattern != nil {
+		out["patternProfile"] = r.Heat.Pattern
+	}
 	if r.T2 != nil {
 		out["t2"] = map[string]any{
 			"ahead":  r.T2.AheadCount,
@@ -489,6 +494,7 @@ func emitForksCSV(stdout, stderr io.Writer, ch <-chan forksops.Result) int {
 		"t2_ahead", "t2_behind", "t2_mna",
 		"t3_contributors", "t3_commit_span_days",
 		"cluster_name", "cluster_score",
+		"pattern_force_pair", "pattern_scale", "pattern_aliveness",
 	}
 	if err := w.Write(header); err != nil {
 		return agentio.NewError(agentio.CodeInternal, "write csv header: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
@@ -538,6 +544,14 @@ func forkToCSVRow(r forksops.Result) []string {
 		clusterName = r.Heat.ClusterLabel
 		clusterScore = strconv.FormatFloat(r.Heat.NoveltyScore, 'f', 3, 64)
 	}
+	patternForcePair, patternScale, patternAliveness := "", "", ""
+	if p := r.Heat.Pattern; p != nil {
+		if len(p.ForcePairs) > 0 {
+			patternForcePair = p.ForcePairs[0].Name
+		}
+		patternScale = p.Scale
+		patternAliveness = p.Aliveness.Verdict
+	}
 	return []string{
 		r.Fork.ID,
 		r.Fork.Owner,
@@ -557,6 +571,9 @@ func forkToCSVRow(r forksops.Result) []string {
 		t3Span,
 		clusterName,
 		clusterScore,
+		patternForcePair,
+		patternScale,
+		patternAliveness,
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/heat"
 	"github.com/svnbjrn/spoon/internal/mdg"
+	"github.com/svnbjrn/spoon/internal/pattern"
 	"github.com/svnbjrn/spoon/internal/repo"
 )
 
@@ -51,6 +52,12 @@ type PipelineOptions struct {
 	// the embedded candidates. Callers gate this on a semantic embedder —
 	// the lexical backend makes anchor matching meaningless.
 	Categorize bool
+
+	// Patterns enables the pattern-language profile per embedded candidate:
+	// seams + scale + aliveness from deterministic heuristics, plus
+	// force-pair classification (zero-shot anchors with a semantic embedder,
+	// keyword lexicon otherwise — chosen by EmbedderID, like cache keying).
+	Patterns bool
 
 	// CentralityBackend chooses the ChangeImpact computation. "" or
 	// "directory" → the cheap directory-centrality proxy. "mdg" → the full
@@ -251,23 +258,40 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		}
 	}
 
+	// 5b. Pattern-language profiles (advisory). Heuristics are deterministic
+	//     per fork; force-pair classification picks its method by embedder:
+	//     semantic backends (EmbedderID set) use zero-shot anchors, the
+	//     built-in lexical embedder falls back to the keyword lexicon.
+	//     Failures degrade to keyword and are logged, never fatal.
+	var profiles []*pattern.Profile
+	if opts.Patterns {
+		profiles = buildPatternProfiles(ctx, opts, candidates, features, c, cOK, logger)
+	}
+
 	// 7. Run clustering.
 	clusters, assignments := Run(points, Options{
 		Epsilon:        opts.Epsilon,
 		MinClusterSize: opts.MinClusterSize,
 	})
 
-	// 7a. Attach categories to assignments (by fork ID) so they ride the
-	//     cluster cache and the shared write-back path.
-	if categories != nil {
-		catByID := make(map[string]int, len(candidates))
+	// 7a. Attach categories and pattern profiles to assignments (by fork ID)
+	//     so they ride the cluster cache and the shared write-back path.
+	if categories != nil || profiles != nil {
+		idxByID := make(map[string]int, len(candidates))
 		for i, ef := range candidates {
-			catByID[ef.T1.ID] = i
+			idxByID[ef.T1.ID] = i
 		}
 		for i := range assignments {
-			if idx, ok := catByID[assignments[i].ForkID]; ok && idx < len(categories) {
+			idx, ok := idxByID[assignments[i].ForkID]
+			if !ok {
+				continue
+			}
+			if categories != nil && idx < len(categories) {
 				assignments[i].Category = categories[idx]
 				assignments[i].CategoryScore = categoryScores[idx]
+			}
+			if profiles != nil && idx < len(profiles) {
+				assignments[i].Pattern = profiles[idx]
 			}
 		}
 	}
@@ -376,6 +400,7 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 		hr.NoveltyScore = a.Novelty
 		hr.Category = a.Category
 		hr.CategoryScore = a.CategoryScore
+		hr.Pattern = a.Pattern
 		// Apply the novelty bonus to every assigned fork — including noise
 		// points, which carry Novelty=1.0 by definition. The +5 max matches
 		// the v2 NoveltyComponent's Max so the score stays comparable.
@@ -390,6 +415,70 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 		hr.ClusterLabel = labels[a.Cluster]
 		hr.ClusterMemberCount = memberCounts[a.Cluster]
 	}
+}
+
+// buildPatternProfiles computes a pattern-language profile per candidate.
+// The heuristic part (seams, scale, aliveness, misfits) is deterministic and
+// never fails. Force-pair classification picks its method by embedder:
+// semantic backends (EmbedderID set) use zero-shot anchors and degrade to the
+// keyword lexicon on error; the built-in lexical embedder goes straight to
+// keywords, since lexical hashing makes anchor matching meaningless.
+func buildPatternProfiles(
+	ctx context.Context,
+	opts PipelineOptions,
+	candidates []EnrichedFork,
+	features []embed.ForkFeatures,
+	c repo.Centrality,
+	cOK bool,
+	logger io.Writer,
+) []*pattern.Profile {
+	now := time.Now().UTC()
+	var scorer pattern.CentralityScorer
+	if cOK {
+		scorer = c
+	}
+	profiles := make([]*pattern.Profile, len(candidates))
+	for i, ef := range candidates {
+		profiles[i] = pattern.Analyze(pattern.Inputs{T2: ef.T2, Now: now, Centrality: scorer})
+	}
+
+	digests := make([]string, len(features))
+	for i, f := range features {
+		digests[i] = classifyDigest(f)
+	}
+
+	if opts.EmbedderID != "" {
+		var embedder embed.Embedder = embed.LocalEmbedder{}
+		if opts.Embedder != nil {
+			embedder = opts.Embedder
+		}
+		pairs, err := pattern.EmbedForcePairs(ctx, embedder, digests)
+		if err == nil && pairs != nil {
+			for i := range profiles {
+				applyForcePairs(profiles[i], pairs[i], pattern.MethodEmbedding, digests[i])
+			}
+			return profiles
+		}
+		if err != nil {
+			fmt.Fprintf(logger, "[pattern] force-pair embedding failed: %v (falling back to keyword lexicon)\n", err)
+		}
+	}
+	for i := range profiles {
+		applyForcePairs(profiles[i], pattern.KeywordForcePairs(digests[i]), pattern.MethodKeyword, digests[i])
+	}
+	return profiles
+}
+
+// applyForcePairs records a classification result on a profile. An empty
+// digest means classification could not run at all — recorded as a gap, not
+// as "ran and matched nothing" (absence is not zero).
+func applyForcePairs(p *pattern.Profile, pairs []pattern.ForcePairScore, method, digest string) {
+	if strings.TrimSpace(digest) == "" {
+		p.Unavailable = append(p.Unavailable, "empty change digest (force-pair classification unavailable)")
+		return
+	}
+	p.ForcePairs = pairs
+	p.ForcePairMethod = method
 }
 
 // loadOrComputeCentrality returns the centrality backend. Dispatch is by

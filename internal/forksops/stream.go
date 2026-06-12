@@ -94,6 +94,10 @@ type ClusterOptions struct {
 	// Categorize enables zero-shot category assignment for embedded forks.
 	Categorize bool
 
+	// Patterns enables the per-fork pattern-language profile (seams, scale,
+	// aliveness, force-pairs). Forwarded to cluster.PipelineOptions.
+	Patterns bool
+
 	// LabelPolisher, when non-nil, rewrites cluster labels (in-process LLM).
 	LabelPolisher cluster.LabelPolisher
 
@@ -571,6 +575,7 @@ func runForksClusterPipeline(
 	pipelineOpts.Embedder = opts.Embedder
 	pipelineOpts.EmbedderID = opts.EmbedderID
 	pipelineOpts.Categorize = opts.Categorize
+	pipelineOpts.Patterns = opts.Patterns
 	pipelineOpts.LabelPolisher = opts.LabelPolisher
 
 	skip, err := cluster.RunPipeline(ctx, pipelineOpts, inputs, logger)

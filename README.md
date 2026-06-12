@@ -172,6 +172,15 @@ the most discriminative commit/path tokens). Tune with `--cluster-epsilon`
 disable with `--no-cluster`. See [`docs/embedders.md`](docs/embedders.md)
 for both algorithms and the OpenVINO setup.
 
+`spn forks list --patterns` goes beyond ranking: each embedded fork gets a
+**pattern-language profile** — the recurring force-pair its work pulls on
+(zero-shot anchors on the openvino backend, keyword lexicon on builtin),
+the seams the change lands on with upstream centrality, its scale, and an
+aliveness verdict that reads the commit record as a misfit-correction loop
+(fixes re-erupting on the same path → `dead`; corrections that settle →
+`living`). Unobservable signals are reported as `unavailable`, never scored
+as zero. See [`docs/pattern-profile.md`](docs/pattern-profile.md).
+
 ## Project layout
 
 ```
