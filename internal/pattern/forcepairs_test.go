@@ -71,8 +71,34 @@ func TestEmbedForcePairsRanksByCosine(t *testing.T) {
 	if len(got[1]) == 0 || got[1][0].Name != DefaultForcePairs[0].Name {
 		t.Errorf("digest 1 top = %+v, want %s", got[1], DefaultForcePairs[0].Name)
 	}
-	if got[0][0].Score < forcePairMinScore {
-		t.Errorf("matched score %f below floor", got[0][0].Score)
+	if got[0][0].Score < forcePairMinMargin {
+		t.Errorf("matched margin %f below floor", got[0][0].Score)
+	}
+}
+
+// flatEmbedder returns the same vector for every text: every anchor is
+// equally similar to every digest, so no pair discriminates.
+type flatEmbedder struct{}
+
+func (flatEmbedder) Dim() int { return 4 }
+func (flatEmbedder) Embed(_ context.Context, texts []string) ([]embed.Vector, error) {
+	out := make([]embed.Vector, len(texts))
+	for i := range texts {
+		out[i] = embed.Vector{1, 0, 0, 0}
+	}
+	return out, nil
+}
+
+func TestEmbedForcePairsRejectsUniformSimilarity(t *testing.T) {
+	// Dense encoders compress cosine ranges; a digest that sits equally close
+	// to every anchor (here: identically close) carries no signal and must
+	// match nothing, even though every absolute similarity is high.
+	got, err := EmbedForcePairs(context.Background(), flatEmbedder{}, []string{"d0"})
+	if err != nil {
+		t.Fatalf("EmbedForcePairs: %v", err)
+	}
+	if len(got) != 1 || len(got[0]) != 0 {
+		t.Errorf("uniform similarity must yield no matches, got %+v", got)
 	}
 }
 

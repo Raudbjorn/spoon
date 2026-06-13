@@ -45,9 +45,13 @@ NDJSON gains a `patternProfile` object per fork; CSV gains
   oppose, so a match says *what conflict the fork is trying to resolve*, not
   merely what kind of change it is. With a semantic embedder
   (`--embedder-backend openvino`) classification is zero-shot against the
-  anchor texts (`forcePairMethod: "embedding"`); on the builtin lexical
-  embedder it falls back to a deterministic keyword lexicon
-  (`"keyword"`). Scores are not comparable across methods.
+  anchor texts (`forcePairMethod: "embedding"`), and the score is the pair's
+  **margin over the digest's mean anchor similarity** — dense encoders
+  compress cosine ranges, so only discrimination above the digest's own
+  baseline counts, and a digest equally close to every anchor matches none.
+  On the builtin lexical embedder it falls back to a deterministic keyword
+  lexicon (`"keyword"`, score = fraction of the pair's keywords hit).
+  Scores are not comparable across methods.
 - **seams / seamConcentration** — where the diff lands, by directory, with the
   upstream's centrality for that seam when available. High concentration means
   the work compresses onto one boundary (pattern-like); low means it smears.

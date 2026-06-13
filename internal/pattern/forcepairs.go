@@ -85,10 +85,17 @@ var DefaultForcePairs = []ForcePair{
 	},
 }
 
-// forcePairMinScore is the floor below which a match is not reported — a
-// digest that matches no anchor meaningfully should stay unmatched rather
-// than be forced into the nearest one.
+// forcePairMinScore is the absolute cosine floor below which a match is not
+// reported — a digest that matches no anchor meaningfully should stay
+// unmatched rather than be forced into the nearest one.
 const forcePairMinScore = 0.25
+
+// forcePairMinMargin is the minimum margin over the digest's mean anchor
+// similarity. Dense encoders compress cosine ranges (every anchor lands
+// within a narrow band), so the absolute value of a similarity says little;
+// what discriminates is how far a pair sits above the digest's own mean. A
+// digest that matches all anchors equally matches none of them.
+const forcePairMinMargin = 0.02
 
 // keywordMinHits is the minimum number of distinct keyword hits before the
 // deterministic fallback reports a pair at all.
@@ -131,10 +138,12 @@ func KeywordForcePairs(digest string) []ForcePairScore {
 
 // EmbedForcePairs classifies digests against the anchor library in one
 // embedding batch (anchors first, then digests), mirroring the shape of
-// cluster.ClassifyForks. Returns one ranked slice per digest; a digest whose
-// best cosine is under forcePairMinScore gets an empty slice. Intended for
-// semantic embedders — lexical hashing makes anchor matching meaningless, so
-// callers gate on backend.
+// cluster.ClassifyForks. A pair is reported only when its cosine clears the
+// absolute floor AND sits at least forcePairMinMargin above the digest's
+// mean similarity across all anchors; the reported Score is that margin, so
+// it measures discrimination, not raw closeness (and is NOT comparable to
+// keyword-method scores). Intended for semantic embedders — lexical hashing
+// makes anchor matching meaningless, so callers gate on backend.
 func EmbedForcePairs(ctx context.Context, e embed.Embedder, digests []string) ([][]ForcePairScore, error) {
 	if len(digests) == 0 {
 		return nil, nil
@@ -156,11 +165,19 @@ func EmbedForcePairs(ctx context.Context, e embed.Embedder, digests []string) ([
 
 	out := make([][]ForcePairScore, len(digests))
 	for i, dv := range dvecs {
-		var matches []ForcePairScore
+		sims := make([]float64, len(anchors))
+		var mean float64
 		for j, av := range anchors {
-			s := cosine(dv, av)
-			if s >= forcePairMinScore {
-				matches = append(matches, ForcePairScore{Name: DefaultForcePairs[j].Name, Score: s})
+			sims[j] = cosine(dv, av)
+			mean += sims[j]
+		}
+		mean /= float64(len(anchors))
+
+		var matches []ForcePairScore
+		for j, s := range sims {
+			margin := s - mean
+			if s >= forcePairMinScore && margin >= forcePairMinMargin {
+				matches = append(matches, ForcePairScore{Name: DefaultForcePairs[j].Name, Score: margin})
 			}
 		}
 		sortForcePairs(matches)
