@@ -89,6 +89,9 @@ Nouns and verbs:
         an aliveness verdict from the commit record (fixes that re-erupt
         = dead; corrections that settle = living). Signals that could not
         be computed are listed as unavailable rather than scored zero.
+        Classification reads README deltas against the upstream and, on
+        GitHub, backfills per-commit file lists for the enriched top-N
+        (one API call per ahead commit, capped at 20 per fork).
   repo centrality <owner/repo> [--forge github] [--forge-host H]
 
 PR refs accept:

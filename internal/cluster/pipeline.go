@@ -94,6 +94,13 @@ type ReadmeFetcher interface {
 	FetchReadme(ctx context.Context, owner, repo string) (string, error)
 }
 
+// CommitFilesSource fetches the per-file change stats of a single commit
+// (one API call per commit — callers cap how many they ask about). May
+// return (nil, nil) when the commit's files are unavailable.
+type CommitFilesSource interface {
+	CommitFiles(ctx context.Context, owner, repo, sha string) ([]forge.FileDiff, error)
+}
+
 // PipelineInputs are the inputs to the clustering pass after T2 enrichment.
 type PipelineInputs struct {
 	Provider      string // "github" / "gitlab" / "other" — used for cache key
@@ -108,6 +115,11 @@ type PipelineInputs struct {
 	TreeSource    repo.TreeSource
 	CommitSource  repo.CommitSource
 	ReadmeFetcher ReadmeFetcher
+
+	// CommitFiles, when non-nil and Patterns is enabled, backfills per-commit
+	// file lists for the pattern candidates (capped per fork). Nil leaves the
+	// pattern heuristics on their subject-level fallback, recorded honestly.
+	CommitFiles CommitFilesSource
 }
 
 // SkipReason is returned by RunPipeline when clustering was skipped for a
@@ -265,7 +277,7 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	//     Failures degrade to keyword and are logged, never fatal.
 	var profiles []*pattern.Profile
 	if opts.Patterns {
-		profiles = buildPatternProfiles(ctx, opts, candidates, features, c, cOK, logger)
+		profiles = buildPatternProfiles(ctx, opts, inputs, candidates, features, c, cOK, logger)
 	}
 
 	// 7. Run clustering.
@@ -417,15 +429,26 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 	}
 }
 
+// patternCommitFilesPerFork caps the per-commit file backfill: one API call
+// per commit, so a fork with hundreds of ahead commits gets its most recent
+// commits covered and the truncation recorded, not a budget hole.
+const patternCommitFilesPerFork = 20
+
 // buildPatternProfiles computes a pattern-language profile per candidate.
 // The heuristic part (seams, scale, aliveness, misfits) is deterministic and
 // never fails. Force-pair classification picks its method by embedder:
 // semantic backends (EmbedderID set) use zero-shot anchors and degrade to the
 // keyword lexicon on error; the built-in lexical embedder goes straight to
 // keywords, since lexical hashing makes anchor matching meaningless.
+//
+// When inputs.CommitFiles is available, candidates' ahead commits are
+// backfilled with per-commit file lists first (capped) — this is what lets
+// path-level re-eruption fire and lets the digest pair each commit subject
+// with the files it touched.
 func buildPatternProfiles(
 	ctx context.Context,
 	opts PipelineOptions,
+	inputs PipelineInputs,
 	candidates []EnrichedFork,
 	features []embed.ForkFeatures,
 	c repo.Centrality,
@@ -437,14 +460,37 @@ func buildPatternProfiles(
 	if cOK {
 		scorer = c
 	}
+
+	coverage := backfillCommitFiles(ctx, inputs.CommitFiles, candidates, logger)
+
+	// The upstream README is the baseline the per-fork READMEs are diffed
+	// against; fetched once. A failure leaves deltas empty — the digest then
+	// simply lacks that modality.
+	var upstreamReadme string
+	if inputs.ReadmeFetcher != nil && inputs.UpstreamOwner != "" && inputs.UpstreamRepo != "" {
+		if r, err := inputs.ReadmeFetcher.FetchReadme(ctx, inputs.UpstreamOwner, inputs.UpstreamRepo); err == nil {
+			upstreamReadme = r
+		} else {
+			fmt.Fprintf(logger, "[pattern] upstream readme fetch failed: %v (readme deltas off)\n", err)
+		}
+	}
+
 	profiles := make([]*pattern.Profile, len(candidates))
 	for i, ef := range candidates {
 		profiles[i] = pattern.Analyze(pattern.Inputs{T2: ef.T2, Now: now, Centrality: scorer})
+		if note := coverage[ef.T1.ID]; note != "" {
+			profiles[i].Unavailable = append(profiles[i].Unavailable, note)
+		}
 	}
 
 	digests := make([]string, len(features))
 	for i, f := range features {
-		digests[i] = classifyDigest(f)
+		var commits []forge.AheadCommit
+		if candidates[i].T2 != nil {
+			commits = candidates[i].T2.Commits
+		}
+		delta := pattern.ReadmeDelta(upstreamReadme, f.ReadmeDoc, 0)
+		digests[i] = pattern.BuildDigest(commits, f.Paths, delta, 0)
 	}
 
 	if opts.EmbedderID != "" {
@@ -467,6 +513,51 @@ func buildPatternProfiles(
 		applyForcePairs(profiles[i], pattern.KeywordForcePairs(digests[i]), pattern.MethodKeyword, digests[i])
 	}
 	return profiles
+}
+
+// backfillCommitFiles fetches per-commit file lists for each candidate's
+// ahead commits, in place, capped at patternCommitFilesPerFork per fork
+// (most recent commits first — compare results arrive oldest→newest). It
+// returns a coverage note per fork ID for any fork whose record was only
+// partially covered, so the profile can carry the gap. A hard fetch error
+// stops all further backfilling for the run: the budget is shared and a
+// failing API will not be hammered.
+func backfillCommitFiles(
+	ctx context.Context,
+	src CommitFilesSource,
+	candidates []EnrichedFork,
+	logger io.Writer,
+) map[string]string {
+	notes := make(map[string]string)
+	if src == nil {
+		return notes
+	}
+	for _, ef := range candidates {
+		if ef.T2 == nil || len(ef.T2.Commits) == 0 {
+			continue
+		}
+		commits := ef.T2.Commits
+		start := 0
+		if len(commits) > patternCommitFilesPerFork {
+			start = len(commits) - patternCommitFilesPerFork
+			notes[ef.T1.ID] = fmt.Sprintf(
+				"per-commit files fetched for the most recent %d of %d ahead commits",
+				patternCommitFilesPerFork, len(commits))
+		}
+		for i := start; i < len(commits); i++ {
+			if len(commits[i].Files) > 0 {
+				continue
+			}
+			files, err := src.CommitFiles(ctx, ef.T1.Owner, ef.T1.Name, commits[i].SHA)
+			if err != nil {
+				fmt.Fprintf(logger, "[pattern] commit-files fetch failed at %s/%s@%.7s: %v (stopping backfill)\n",
+					ef.T1.Owner, ef.T1.Name, commits[i].SHA, err)
+				return notes
+			}
+			commits[i].Files = files
+		}
+	}
+	return notes
 }
 
 // applyForcePairs records a classification result on a profile. An empty

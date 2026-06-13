@@ -561,6 +561,7 @@ func runForksClusterPipeline(
 			inputs.TreeSource = &gh.TreeSourceForRepo{Client: client, Ref: defaultBranch}
 			inputs.CommitSource = &gh.CommitSourceForRepo{Client: client}
 			inputs.ReadmeFetcher = client
+			inputs.CommitFiles = client
 		}
 	}
 

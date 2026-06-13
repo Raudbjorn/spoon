@@ -88,9 +88,34 @@ Two rules govern every field, in this order:
    zero-valued claim, and `patternProfile` missing entirely means "analysis
    didn't run" — distinct from "ran and found nothing".
 
+## The digest
+
+Force-pair classification matches anchors against a per-fork digest built
+from the richest material available, most discriminative first:
+
+1. **README delta** — lines present in the fork's README but not the
+   upstream's: the fork's own prose about what it changed, the closest
+   natural-language match to the anchor texts. Empty for the many forks
+   that never touch the README — which is itself signal.
+2. **Commit subjects paired with their files** — when per-commit file lists
+   were backfilled, each subject carries the files it touched
+   (`fix race in refresh :: internal/auth/token.go`), giving the abstract
+   pairs (generality-vs-legibility, autonomy-vs-coordination) something
+   behavioral to bind to.
+3. **The touched-path list**, filling the remaining budget.
+
+When a `CommitFilesSource` is available (GitHub), the pipeline backfills
+per-commit file lists for each pattern candidate — capped at the most
+recent 20 ahead commits per fork, with the truncation recorded in
+`unavailable`. The backfill is also what lets **path-level re-eruption**
+fire in the aliveness verdict instead of the subject-level fallback.
+
 ## Cost and caching
 
 Heuristics are free (they reuse T2 data already fetched). Force-pair
 classification adds one embedding batch (12 anchors + one digest per
-candidate). Profiles ride the cluster cache (schema v3), so a cache hit
-restores them without re-embedding.
+candidate). The per-commit backfill costs one REST call per ahead commit
+per pattern candidate (≤ 20 per fork); the upstream README is fetched once
+per run. A hard API error stops the backfill for the whole run rather than
+hammering a failing endpoint. Profiles ride the cluster cache (schema v3),
+so a cache hit restores them without re-embedding or re-fetching.
