@@ -35,11 +35,11 @@ const (
 // surfaces via slog.Warn, subsequent failures stay silent so a noisy
 // run doesn't flood the log.
 var (
-	corpusCache  TopicIDF
-	corpusOnce   sync.Once
-	corpusFailed bool // set by corpusOnce.Do when load fails
-	corpusWarned bool
-	corpusWarnMu sync.Mutex
+	corpusCache   TopicIDF
+	corpusOnce    sync.Once
+	corpusFailed  bool // set by corpusOnce.Do when load fails
+	corpusWarned  bool
+	corpusWarnMu  sync.Mutex
 )
 
 // LoadTopicIDF returns the embedded corpus, parsed once and cached.
