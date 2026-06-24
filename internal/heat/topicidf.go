@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"os"
 )
 
 //go:embed topicidf.json
@@ -49,6 +50,32 @@ var (
 func LoadTopicIDF() TopicIDF {
 	corpusOnce.Do(loadTopicIDFOnce)
 	return corpusCache
+}
+
+// SetTopicIDFOverride sets a custom topic-IDF corpus, bypassing the embedded
+// default. This is used when the user provides --topic-idf or SPOON_TOPIC_IDF.
+// The corpus must already be loaded and valid.
+func SetTopicIDFOverride(corpus TopicIDF) {
+	corpusOnce.Do(func() {}) // Mark Once as done
+	corpusCache = corpus
+}
+
+// LoadTopicIDFFromPath loads a topic-IDF corpus from a JSON file at the given
+// path. The file must contain a JSON object mapping topic strings to float64
+// IDF values. Returns an error if the file cannot be read or parsed.
+//
+// This is used when the user provides --topic-idf to override the embedded
+// corpus with a custom one.
+func LoadTopicIDFFromPath(path string) (TopicIDF, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var corpus TopicIDF
+	if err := json.Unmarshal(data, &corpus); err != nil {
+		return nil, err
+	}
+	return corpus, nil
 }
 
 // loadTopicIDFOnce is the idempotent loader. Populates corpusCache and

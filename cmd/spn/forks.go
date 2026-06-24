@@ -104,6 +104,7 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 	var embedderBackend, openvinoModel, openvinoDevice, openvinoPooling string
 	query := ""
 	topicRepos := 0
+	topicIDFPath := ""
 	// Track which flags the user passed explicitly so the post-loop
 	// defaulting can distinguish "user wants the default" from "user
 	// did not address this knob". Used by OwnerCacheTTL (default 24h)
@@ -215,6 +216,12 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 				return agentio.NewError(agentio.CodeBadInput, "--topic-repos must be in [1, 25]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			topicRepos = n
+		case "--topic-idf":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--topic-idf requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			topicIDFPath = args[i]
 		case "--heat-weights":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--heat-weights requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -305,6 +312,21 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 				opts.BotAllowlist[strings.ToLower(b)] = true
 			}
 		}
+	}
+
+	// Load topic-IDF corpus override if specified
+	if topicIDFPath != "" {
+		corpus, err := heat.LoadTopicIDFFromPath(topicIDFPath)
+		if err != nil {
+			return agentio.NewError(agentio.CodeBadInput, "--topic-idf: "+err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		heat.SetTopicIDFOverride(corpus)
+	} else if path := os.Getenv("SPOON_TOPIC_IDF"); path != "" {
+		corpus, err := heat.LoadTopicIDFFromPath(path)
+		if err != nil {
+			return agentio.NewError(agentio.CodeBadInput, "SPOON_TOPIC_IDF: "+err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		heat.SetTopicIDFOverride(corpus)
 	}
 
 	// Default the owner-profile cache TTL to 24h when the user did not
@@ -434,6 +456,12 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 				return code
 			}
 		}
+		// Emit rate-limit trailer so agents can plan budget for the next run
+		if ghp, ok := provider.(*gh.GHProvider); ok {
+			if client := ghp.Client(); client != nil {
+				emitRateLimitTrailer(stderr, client.GetRateLimit())
+			}
+		}
 		return 0
 	}
 
@@ -527,6 +555,12 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 				"remediation": "Re-run after the rate window resets to backfill (cached compares resume), or set SPOON_NO_RESERVE=1 to drain the full budget.",
 			},
 		})
+	}
+	// Emit rate-limit trailer so agents can plan budget for the next run
+	if ghp, ok := provider.(*gh.GHProvider); ok {
+		if client := ghp.Client(); client != nil {
+			emitRateLimitTrailer(stderr, client.GetRateLimit())
+		}
 	}
 	return 0
 }
@@ -709,6 +743,21 @@ func forkToCSVRow(r forksops.Result) []string {
 	}
 }
 
+// emitRateLimitTrailer writes a structured rate-limit envelope to stderr at the
+// end of a successful run, so agents can plan and budget instead of
+// fail-and-recover. The shape mirrors emitStageSkipWarning: a single JSON
+// object with a "rate_limit" key.
+func emitRateLimitTrailer(stderr io.Writer, rl gh.RateLimit) {
+	enc := json.NewEncoder(stderr)
+	_ = enc.Encode(map[string]any{
+		"rate_limit": map[string]any{
+			"remaining": rl.Remaining,
+			"limit":     rl.Limit,
+			"reset":     rl.Reset.Format(time.RFC3339),
+		},
+	})
+}
+
 // emitStageSkipWarning writes a structured, non-fatal warning to stderr when a
 // per-fork enrichment stage was skipped (e.g. contributors stats unavailable).
 // The fork itself is still emitted on stdout — this only flags the missing
@@ -750,7 +799,15 @@ func emitClusterWarning(stderr io.Writer, skip *forksops.ClusterSkip) {
 }
 
 // resolveSpnEmbedderConfig layers the embedder backend settings: flag > env >
-// config file. A bad config file warns (structured) and is otherwise ignored.
+// config file. A bad config file emits a structured warning to stderr.
+//
+// ASYMMETRY WITH spoon: This function emits a structured warning envelope to stderr
+// when the config file is invalid (lines 805-810), while resolveEmbedderConfig in
+// cmd/spoon/ silently ignores config errors (printing only a prose warning). This is
+// intentional: spn is a CLI tool where agents need explicit error reporting for
+// debugging, while spoon is an interactive TUI where config errors would disrupt the
+// user experience. Both functions share the same precedence order and default behavior
+// otherwise.
 func resolveSpnEmbedderConfig(backend, model, device, pooling string, stderr io.Writer) (string, embed.OpenVINOConfig) {
 	var fileCfg config.EmbedderConfig
 	if cfg, cerr := config.LoadDefault(); cerr != nil {

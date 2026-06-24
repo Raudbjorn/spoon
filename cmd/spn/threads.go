@@ -200,6 +200,15 @@ func contentFetcherFor(api threadsops.API) threadsops.ContentFetcher {
 	return nil
 }
 
+// emitThreadsRateLimit emits the rate-limit trailer if api is a *gh.Client.
+// Silently no-ops for non-GitHub APIs (e.g., test stubs).
+func emitThreadsRateLimit(api threadsops.API, stderr io.Writer) {
+	if client, ok := api.(*gh.Client); ok {
+		emitRateLimitTrailer(stderr, client.GetRateLimit())
+	}
+}
+
+
 // remediationFilterBadInput returns the remediation text shown when --filter
 // receives an unknown mode. It lists the valid modes explicitly so agents can
 // retry without re-reading --help.

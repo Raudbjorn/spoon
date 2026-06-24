@@ -51,6 +51,7 @@ func main() {
 	openvinoModel := ""
 	openvinoDevice := ""
 	openvinoPooling := ""
+	topicIDFPath := ""
 
 	// MDG centrality backend. Off by default; --full-mdg opts in. --no-mdg
 	// reverts to off (useful for users who set the env var elsewhere).
@@ -91,6 +92,13 @@ func main() {
 			}
 			i++
 			forgeHost = args[i]
+		case "--topic-idf":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --topic-idf requires a value")
+				os.Exit(1)
+			}
+			i++
+			topicIDFPath = args[i]
 		case "--heat-weights":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --heat-weights requires a value")
@@ -195,6 +203,23 @@ func main() {
 		os.Setenv("NO_COLOR", "1")
 	}
 
+	// Load topic-IDF corpus override if specified
+	if topicIDFPath != "" {
+		corpus, err := heat.LoadTopicIDFFromPath(topicIDFPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: --topic-idf: %v\n", err)
+			os.Exit(1)
+		}
+		heat.SetTopicIDFOverride(corpus)
+	} else if path := os.Getenv("SPOON_TOPIC_IDF"); path != "" {
+		corpus, err := heat.LoadTopicIDFFromPath(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: SPOON_TOPIC_IDF: %v\n", err)
+			os.Exit(1)
+		}
+		heat.SetTopicIDFOverride(corpus)
+	}
+
 	ctx := context.Background()
 
 	// Resolve the embedder backend (flag > env > config > builtin) and
@@ -284,6 +309,13 @@ func newLabelPolisher() (cluster.LabelPolisher, func(), error) {
 
 // resolveEmbedderConfig layers the embedder backend settings: flag > env >
 // config file. Returns the resolved backend name and OpenVINO config.
+//
+// ASYMMETRY WITH spn: This function silently ignores config file errors
+// (line 314-315 prints a warning but continues), while resolveSpnEmbedderConfig
+// in cmd/spn/ emits a structured warning envelope to stderr. This is intentional:
+// spoon is an interactive TUI where config errors would disrupt the user experience,
+// while spn is a CLI tool where users expect explicit error reporting for debugging.
+// Both functions share the same precedence order and default behavior otherwise.
 func resolveEmbedderConfig(backend, model, device, pooling string) (string, embed.OpenVINOConfig) {
 	var fileCfg config.EmbedderConfig
 	if cfg, cerr := config.LoadDefault(); cerr != nil {
@@ -411,6 +443,8 @@ Flags:
   --forge-host HOSTNAME    Self-hosted GitLab/GHES hostname
   --refresh, --no-cache    Bypass cache (re-fetch all data)
   --heat-weights path      Path to JSON weight override file
+  --topic-idf path         Path to JSON topic-IDF corpus file (overrides
+                           embedded corpus). Env: $SPOON_TOPIC_IDF
   --no-cluster             Disable the embedding + clustering pass
   --cluster-top N          Max forks fed to the embedder (default 50)
   --cluster-epsilon F      Cosine distance cutoff (default 0.55 builtin,

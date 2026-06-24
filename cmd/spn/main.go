@@ -100,6 +100,9 @@ Nouns and verbs:
         --owner-cache-ttl DUR overrides the owner-profile on-disk
         cache TTL (default 24h). Use 0 to force a fresh fetch every
         run, or a short value (e.g. 1h) for more aggressive refresh.
+        --topic-idf PATH overrides the embedded topic-IDF corpus with
+        a custom JSON file. The file must map topic strings to IDF
+        float64 values. Env: $SPOON_TOPIC_IDF
   repo centrality <owner/repo> [--forge github] [--forge-host H]
 
 Output:

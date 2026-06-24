@@ -128,5 +128,6 @@ func doRepoCentrality(args []string, stdout, stderr io.Writer) int {
 	if err := agentio.WriteJSON(stdout, dc); err != nil {
 		return agentio.NewError(agentio.CodeInternal, "encode output: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
 	}
+	emitRateLimitTrailer(stderr, client.GetRateLimit())
 	return 0
 }
