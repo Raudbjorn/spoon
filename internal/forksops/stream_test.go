@@ -948,10 +948,20 @@ func TestStream_priorsLaneSplit_matchedBeforeUnmatched(t *testing.T) {
 		return got
 	}
 
-	// Control: no priors → heat order, so high-heat docs leads.
+	// Control: no priors. This configuration streams results as workers
+	// finish, so emission order reflects completion timing, not heat — only
+	// dispatch is heat-prioritised. Assert the heat relationship itself, which
+	// is the thing the priors lane split below actually overrides.
 	ctrl := collect(Options{Tier: 2})
-	if len(ctrl) != 2 || ctrl[0].Fork.ID != "o/docs" {
-		t.Fatalf("control (no priors) should sort high-heat docs first, got %d results, first=%q", len(ctrl), firstID(ctrl))
+	if len(ctrl) != 2 {
+		t.Fatalf("control (no priors) should emit both forks, got %d (first=%q)", len(ctrl), firstID(ctrl))
+	}
+	ctrlHeat := make(map[string]float64, len(ctrl))
+	for _, r := range ctrl {
+		ctrlHeat[r.Fork.ID] = r.Heat.Score
+	}
+	if ctrlHeat["o/docs"] <= ctrlHeat["o/auth"] {
+		t.Fatalf("control: docs heat %v should exceed auth heat %v", ctrlHeat["o/docs"], ctrlHeat["o/auth"])
 	}
 
 	// With priors: the low-heat auth fork (matches the path) leads; docs still emitted.
