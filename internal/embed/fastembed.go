@@ -60,6 +60,13 @@ func NewFastEmbedEmbedder(cfg FastEmbedConfig) (*FastEmbedEmbedder, error) {
 			return nil, err
 		}
 	}
+	// Refuse to let fastembed-go provision the model. Its downloader fetches
+	// over an untimed http.Get and untars without any containment or size
+	// check, so an ordinary `spn` run must never reach it: require the model to
+	// be present, and let `spoon setup` install it via EnsureFastEmbedModel.
+	if !FastEmbedModelPresent(cfg.CacheDir, string(fastembed.BGESmallENV15)) {
+		return nil, ErrFastEmbedModelMissing
+	}
 	showProgress := false
 	model, err := fastembed.NewFlagEmbedding(&fastembed.InitOptions{
 		Model: fastembed.BGESmallENV15, MaxLength: 512, CacheDir: cfg.CacheDir,

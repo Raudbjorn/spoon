@@ -154,7 +154,7 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 	// optional reranker + labeler features.
 	cfg.Embedder.Backend = embed.BackendFastEmbed
 	ovOK := setupOpenVINO(ctx, f, cfg, interactive, stdin, stdout)
-	fastOK := setupFastEmbed(cfg, f.fastembedCache, f.noColor, stdout)
+	fastOK := setupFastEmbed(ctx, f, cfg, interactive, stdout)
 	setupProxyReferences(cfg, f.noColor, stdout)
 
 	// --- Persist config -------------------------------------------------------
@@ -394,18 +394,41 @@ func setupOpenVINO(ctx context.Context, f setupFlags, cfg *config.Config, intera
 	return ok
 }
 
-func setupFastEmbed(cfg *config.Config, cacheDir string, noColor bool, out io.Writer) bool {
+func setupFastEmbed(ctx context.Context, f setupFlags, cfg *config.Config, interactive bool, out io.Writer) bool {
+	noColor := f.noColor
 	// Record fastembed as the embedder regardless of runtime availability, so
 	// the written config is correct and the feature activates as soon as
 	// onnxruntime is installed.
 	cfg.Embedder.Backend = embed.BackendFastEmbed
 	cfg.Embedder.Model = "fast-bge-small-en-v1.5"
-	cfg.Embedder.CacheDir = cacheDir
+	cfg.Embedder.CacheDir = f.fastembedCache
 	if cfg.Embedder.CacheDir == "" {
 		cfg.Embedder.CacheDir, _ = embed.DefaultFastEmbedCacheDir()
 	}
 	cfg.Embedder.MaxLength = 512
 	cfg.Embedder.BatchSize = 32
+
+	// The embedder refuses to provision itself, so setup is the only place the
+	// model is fetched — and only when the operator has asked for downloads,
+	// matching how the OpenVINO feature models are pulled.
+	if !embed.FastEmbedModelPresent(cfg.Embedder.CacheDir, cfg.Embedder.Model) {
+		if !(f.autoPull || (interactive && !f.noPrompt)) {
+			printCheck(out, "FastEmbed", false, []string{
+				"Model not downloaded. Re-run 'spoon setup' interactively, or with --pull / SPOON_AUTO_PULL=1.",
+				"Cache: " + cfg.Embedder.CacheDir,
+			}, noColor)
+			return false
+		}
+		fmt.Fprintln(out, colorize("Downloading FastEmbed model fast-bge-small-en-v1.5…", "\033[36m", noColor))
+		if err := embed.EnsureFastEmbedModel(ctx, cfg.Embedder.CacheDir, cfg.Embedder.Model); err != nil {
+			printCheck(out, "FastEmbed", false, []string{
+				"Model download failed: " + err.Error(),
+				"Cache: " + cfg.Embedder.CacheDir,
+			}, noColor)
+			return false
+		}
+	}
+
 	fastCfg := embed.FastEmbedConfig{Model: cfg.Embedder.Model, CacheDir: cfg.Embedder.CacheDir, MaxLength: 512, BatchSize: 32}
 	model, err := embed.NewFastEmbedEmbedder(fastCfg)
 	if err != nil {

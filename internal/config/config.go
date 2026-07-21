@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -98,16 +100,35 @@ func DefaultPath() (string, error) {
 // returns a wrapped os.ErrNotExist (test with errors.Is); callers treat that as
 // "no config yet".
 func Load(path string) (*Config, error) {
-	info, err := os.Stat(path)
-	if err == nil && configContainsCredentials(path) && info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("config %s contains credentials and is readable by group/other; run chmod 600 %s", path, path)
-	}
-	data, err := os.ReadFile(path)
+	// One open, one inode: stat the handle we actually read from. Checking the
+	// mode of a path and then reading that path again leaves a window in which
+	// the two need not describe the same file.
+	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat config %s: %w", path, err)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	if bytesContainCredentials(data) {
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("config %s contains credentials and is readable by group/other; run chmod 600 %s", path, path)
+		}
+		// A 0600 file in a directory others can write is still swappable, so
+		// the mode of the file alone does not establish that these bytes are
+		// the ones the owner put there.
+		if err := checkDirNotWritableByOthers(filepath.Dir(path)); err != nil {
+			return nil, fmt.Errorf("config %s contains credentials but %w", path, err)
+		}
 	}
 	var c Config
 	if err := json.Unmarshal(data, &c); err != nil {
@@ -143,35 +164,66 @@ func Save(path string, c *Config) error {
 	if c.Version == 0 {
 		c.Version = CurrentVersion
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
+	}
+	// MkdirAll leaves an existing directory's mode alone, and older versions
+	// created this one 0755, so tighten it explicitly.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("secure config dir %s: %w", dir, err)
 	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
+	// CreateTemp picks an unpredictable name and creates with O_EXCL, so a
+	// symlink cannot be planted at the destination in advance to redirect this
+	// write — which matters because these bytes can hold GitHub tokens.
+	f, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config in %s: %w", dir, err)
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	tmp := f.Name()
+	defer os.Remove(tmp) // no-op once the rename below has succeeded
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
 		return fmt.Errorf("secure %s: %w", tmp, err)
 	}
-	// os.Rename cannot overwrite an existing destination on Windows; remove it
-	// first (no-op / ignorable when absent).
-	_ = os.Remove(path)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	// os.Rename cannot overwrite an existing destination on Windows. Elsewhere
+	// the rename is atomic, and removing the destination first would open a
+	// window in which a crash leaves no config at all.
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(path)
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("rename %s -> %s: %w", tmp, path, err)
 	}
 	return nil
 }
 
-func configContainsCredentials(path string) bool {
-	data, err := os.ReadFile(path)
+// checkDirNotWritableByOthers reports an error when dir is group- or
+// world-writable, which would let another user replace files inside it.
+func checkDirNotWritableByOthers(dir string) error {
+	info, err := os.Stat(dir)
 	if err != nil {
-		return false
+		return fmt.Errorf("its directory %s cannot be checked: %w", dir, err)
 	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("its directory %s is writable by group/other; run chmod 700 %s", dir, dir)
+	}
+	return nil
+}
+
+func bytesContainCredentials(data []byte) bool {
 	var raw struct {
 		GitHub struct {
 			Tokens []string `json:"tokens"`

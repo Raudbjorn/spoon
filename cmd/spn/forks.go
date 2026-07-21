@@ -1120,7 +1120,6 @@ func emitClusterWarning(stderr io.Writer, skip *forksops.ClusterSkip) {
 	_ = enc.Encode(envelope)
 }
 
-
 func resolveFastEmbedConfig(model, cacheDir string) embed.FastEmbedConfig {
 	var fileCfg config.EmbedderConfig
 	if cfg, err := config.LoadDefault(); err == nil && cfg != nil {

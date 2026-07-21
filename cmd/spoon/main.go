@@ -232,7 +232,6 @@ func newLabelPolisher() (cluster.LabelPolisher, func(), error) {
 	return p, p.Close, nil
 }
 
-
 // createProvider detects the forge provider from the repo URL and flags,
 // creates the appropriate Forge implementation, and returns it with auth info.
 // repoArg is returned as the owner/repo string to pass to TUI (without host prefix).
