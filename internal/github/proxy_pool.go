@@ -154,6 +154,24 @@ type backendPool struct {
 	dispatches uint64
 }
 
+// activeCount reports how many identities are dispatchable right now, without
+// advancing the round-robin cursor or touching the circuit breaker.
+func (p *backendPool) activeCount(now time.Time) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, b := range p.backends {
+		if b.Permanent || b.Disabled {
+			continue
+		}
+		if !b.DisabledUntil.IsZero() && now.Before(b.DisabledUntil) {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
 func (p *backendPool) nextBackend(now time.Time) (*backend, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

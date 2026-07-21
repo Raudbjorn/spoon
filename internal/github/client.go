@@ -344,27 +344,44 @@ func (c *Client) waitRequest(ctx context.Context, lim *limiter) error {
 
 func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error) {
 	c.ensurePool()
-	b, err := c.pool.nextBackend(time.Now())
-	if err != nil {
-		return nil, err
+	var (
+		resp   *http.Response
+		served *backend
+	)
+	// go-gh can return a non-nil response alongside an error (502/503/504), and
+	// every attempt past the first overwrites resp. Drain whatever we are about
+	// to replace or abandon, or the connection leaks for the process lifetime.
+	discard := func() {
+		if resp != nil {
+			resp.Body.Close()
+			resp = nil
+		}
 	}
-	var resp *http.Response
-	err = c.doWithRetry(ctx, func() error {
+	err := c.doWithBackendRetry(ctx, func(b *backend) error {
+		served = b
 		var requestErr error
 		for attempt := range 3 {
 			if err := c.waitRequest(ctx, b.REST.Limiter); err != nil {
+				discard()
 				return err
 			}
+			discard()
 			resp, requestErr = b.Rest.RequestWithContext(ctx, http.MethodGet, path, nil)
 			if requestErr == nil || !isGatewayOrTransportError(requestErr) || attempt == 2 {
 				break
 			}
 			if err := proxyBackoff(ctx, c.sleep(), attempt); err != nil {
+				discard()
 				return err
 			}
 		}
 		if requestErr != nil {
+			discard()
 			if rl := detectRateLimitFromHTTPError(requestErr); rl != nil {
+				// Harvest the headers that came with the rejection, otherwise
+				// this backend keeps advertising its pre-exhaustion budget and
+				// the reserve gate keeps sending doomed requests at it.
+				c.absorbRateLimitError(b, requestErr)
 				c.pool.disableUntil(b, rl.ResetAt, false)
 				return rl
 			}
@@ -380,8 +397,8 @@ func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
-	c.pool.reportSuccess(b)
-	c.updateRateLimitFor(b, resp)
+	c.pool.reportSuccess(served)
+	c.updateRateLimitFor(served, resp)
 	return resp, nil
 }
 
@@ -426,6 +443,26 @@ func (c *Client) GetPaginated(ctx context.Context, path string, onPage func(json
 		path = nextPageURL(resp.Header.Get("Link"))
 	}
 	return nil
+}
+
+// absorbRateLimitError folds the X-RateLimit-* headers of a rejected request
+// into the backend's budget. Without it the budget is only ever refreshed on
+// success, so an exhausted identity keeps reporting the headroom it had before
+// it ran out and callers gate on a number that is already stale.
+func (c *Client) absorbRateLimitError(b *backend, err error) {
+	var httpErr *ghAPI.HTTPError
+	if !asHTTPError(err, &httpErr) {
+		return
+	}
+	c.pool.mu.Lock()
+	defer c.pool.mu.Unlock()
+	updateRateLimitHeaders(&b.REST.RateLimit, httpErr.Headers)
+	if b.REST.Limiter != nil {
+		b.REST.Limiter.SetRPM(restRPM(b))
+	}
+	c.mu.Lock()
+	c.rateLimit = aggregateRateLimit(c.backends, resourceREST)
+	c.mu.Unlock()
 }
 
 func (c *Client) updateRateLimitFor(b *backend, resp *http.Response) {

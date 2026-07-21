@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -226,11 +227,28 @@ const gqlRetryBackoff = time.Second
 // (HTTP 502/503/504) with linear backoff. Context cancellation aborts early.
 // Non-transient errors (auth, rate limit, malformed query) are returned
 // immediately without retrying.
+// isRetryableGraphQLError reports whether another attempt could plausibly
+// succeed. Transient 5xx always qualifies. A rate limit qualifies only while
+// some other identity is still dispatchable: doGraphQL picks a fresh backend
+// per call and the exhausted one has just been disabled, so the retry lands on
+// a different token. Without this, one spent identity aborted the whole
+// pagination loop while the remaining tokens sat on a full budget.
+func (c *Client) isRetryableGraphQLError(err error, now time.Time) bool {
+	if isTransientServerError(err) {
+		return true
+	}
+	var rl *RateLimitError
+	if !errors.As(err, &rl) {
+		return false
+	}
+	return c.pool.activeCount(now) > 0
+}
+
 func (c *Client) doGraphQLWithRetry(ctx context.Context, query string, variables map[string]interface{}, out interface{}) error {
 	var err error
 	for attempt := range gqlMaxAttempts {
 		err = c.doGraphQL(ctx, query, variables, out)
-		if err == nil || !isTransientServerError(err) {
+		if err == nil || !c.isRetryableGraphQLError(err, time.Now()) {
 			return err
 		}
 		if attempt == gqlMaxAttempts-1 {
