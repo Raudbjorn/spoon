@@ -16,7 +16,14 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const SchemaVersion = 1
+// migrations holds one statement per schema step: migrations[i] upgrades a
+// database at user_version i to user_version i+1. A schema change means
+// APPENDING an entry here — never editing an existing one, since released
+// builds have already applied it and stamped the version.
+var migrations = []string{schemaV1}
+
+// SchemaVersion is the schema version this build writes.
+var SchemaVersion = len(migrations)
 
 type RepoRecord struct {
 	Provider, Host, Owner, Name string
@@ -135,35 +142,92 @@ func Open(path string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) initialize(ctx context.Context) error {
+	// busy_timeout comes first so the statements below inherit it.
 	for _, pragma := range []string{
-		"PRAGMA foreign_keys=ON", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA busy_timeout=5000",
+		"PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON", "PRAGMA synchronous=NORMAL",
 	} {
 		if _, err := s.db.ExecContext(ctx, pragma); err != nil {
 			return fmt.Errorf("apply %s: %w", pragma, err)
 		}
 	}
-	var version int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read schema version: %w", err)
-	}
-	if version > SchemaVersion {
-		return fmt.Errorf("store schema %d is newer than supported version %d", version, SchemaVersion)
-	}
-	if version == SchemaVersion {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := ensureWAL(ctx, s.db); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
-		return fmt.Errorf("migrate store to v1: %w", err)
+	return migrate(ctx, s.db, migrations)
+}
+
+// walSwitchTimeout bounds how long Open waits for a concurrent writer to let
+// go of a database that is not yet in WAL mode.
+const walSwitchTimeout = 5 * time.Second
+
+// ensureWAL puts the database into WAL mode. SQLite refuses the switch with
+// SQLITE_BUSY while another connection holds the database, and does NOT
+// consult the busy handler for journal_mode changes, so busy_timeout alone
+// does not cover this — retry explicitly. The mode is a property of the file,
+// so once any process has made the switch every later Open takes the fast
+// path and skips it.
+func ensureWAL(ctx context.Context, db *sql.DB) error {
+	var mode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return fmt.Errorf("read journal_mode: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
-		return fmt.Errorf("set schema version: %w", err)
+	if strings.EqualFold(mode, "wal") {
+		return nil
 	}
-	return tx.Commit()
+	deadline := time.Now().Add(walSwitchTimeout)
+	delay := 10 * time.Millisecond
+	for {
+		_, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("apply PRAGMA journal_mode=WAL: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		if delay < 250*time.Millisecond {
+			delay *= 2
+		}
+	}
+}
+
+// migrate brings db up to len(migs), applying each pending step in its own
+// transaction and stamping user_version as it goes. A partially-applied
+// upgrade therefore leaves the database at the last version that fully
+// committed, so re-running resumes from there rather than replaying steps the
+// database has already seen.
+func migrate(ctx context.Context, db *sql.DB, migs []string) error {
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if version > len(migs) {
+		return fmt.Errorf("store schema %d is newer than supported version %d", version, len(migs))
+	}
+	for ; version < len(migs); version++ {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migs[version]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migrate store to v%d: %w", version+1, err)
+		}
+		// PRAGMA takes no bound parameters; version is a loop counter over an
+		// in-process slice, never external input.
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", version+1)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("set schema version %d: %w", version+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit schema v%d: %w", version+1, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) secureArtifacts() error {
