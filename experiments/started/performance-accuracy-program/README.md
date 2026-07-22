@@ -1,10 +1,12 @@
-# Performance / Accuracy Program — Run Manifest & Evidence Envelope (W0.1)
+# Performance / Accuracy Program — Run Manifest & Evidence Envelope (W0.1, v2)
 
 This package implements the W0.1 deliverable from the Spoon
-performance/accuracy program plan: a machine-readable run manifest and
-evidence envelope, with validation, determinism, and credential-leak
-protection. It is **not** the production CLI; it is a small
-experimental harness under `experiments/started/`.
+performance/accuracy program plan: a machine-readable run manifest
+schema, a validator, an opaque AuthID generator and credential scanner,
+and a deterministic harness that writes the manifest atomically.
+
+It is **not** the production CLI; it is an experiment-only harness
+under `experiments/started/`.
 
 ## Layout
 
@@ -13,42 +15,97 @@ performance-accuracy-program/
 ├── README.md                          (this file)
 ├── examples/
 │   └── manifest.template.json         checked-in template, no measured evidence
-├── manifest/                          schema + validator
+├── manifest/                          schema + validator (v2)
 │   ├── schema.go
 │   └── schema_test.go
-├── identity/                          opaque AuthID + credential scanner
+├── identity/                          random opaque AuthID + credential scanner
 │   ├── opaque.go
 │   └── opaque_test.go
 └── harness/                           deterministic run-manifest writer
     ├── harness.go
-    └── harness_test.go
+    ├── harness_test.go
+    └── acceptance_test.go             binding real-seam determinism proof
 ```
 
-## What the manifest captures
+## W0.1 v2 corrections (post-review)
 
-Every required field from W0.1 §"Task W0.1":
+The first cut conflated several W1.x concerns into W0.1. v2
+restricts scope:
 
-- **Provenance:** research SHA, Git HEAD, dirty paths, Go/module
-  versions.
-- **Model identity:** repository + immutable upstream revision (or
-  `sourceRevisionUnavailable: true` for legacy artifacts), per-artifact
-  SHA-256, dimension, precision, output tensor/rank, normalization,
-  prompt prefixes, context, truncation policy.
-- **Runtime snapshot:** host OS/kernel, CPU, GPU, Go/Python runtime,
-  batch size, cold/warm state, concurrency.
-- **Frozen inputs:** source fixture hashes, candidate ordering, RNG
-  seed.
-- **GitHub transport:** API version, auth class (`anonymous` /
-  `gh-default` / `opaque`), endpoint family, cache state.
-- **Measurements:** wall time, p50/p95, peak RSS/VRAM, artifact
-  download bytes, coverage ledger, every failure row.
+- **No persisted identity registry, no slot-derived IDs.** The
+  `identity` package provides only `NewAuthID` (random
+  `crypto/rand`) and `ScanForCredentialMaterial`. The slot-bound
+  HMAC-ID generator was removed; that belongs to W1.2.
+- **Tokenizer is a first-class record.** `TokenizerRecord` carries
+  its own repository, immutable revision, and artifact hashes so
+  two runs with different tokenizers produce different deterministic
+  hashes.
+- **Query/passage prefixes are encoded unconditionally.** No
+  `omitempty` — an explicitly frozen empty prefix must be visible.
+- **Strict artifact validation.** Both legacy and non-legacy branches
+  require non-empty, uniquely named artifacts with 64-char hex
+  SHA-256s and non-negative byte counts. Legacy is restricted to a
+  small allowlist of BGE/OpenVINO repositories.
+- **Coverage is a partition.** `totalCandidates` and
+  `successfulRows` are derived from the union of
+  `FrozenInputs.CandidateOrder`, `RankedCandidates`, `FailureRows`,
+  and `MissingRows`. Unknown IDs and duplicates are rejected.
+- **Top-level `FailedRows` mirrors the coverage ledger** (attempted
+  failures + missing rows). Render builds it from both; the
+  validator compares candidate IDs.
+- **`DeterministicHash` returns `(string, error)`.** NaN/Inf scores
+  are rejected at validation time.
+- **All runtime/transport fields are required.** GPU uses a typed
+  enum (`none`, `intel-arc-a770`, `amd-radeon-rx`, `nvidia`,
+  `other`); absent hardware is `gpu: "none"`. API/cache/endpoint
+  families are validated enums.
+- **Real collection seam.** The binding acceptance test in
+  `harness/acceptance_test.go` reads fixture bytes from a temp file,
+  hashes them with `HashFixture`, runs a deterministic scorer twice,
+  hashes in-memory model/tokenizer bytes with `HashArtifactBytes`,
+  and asserts hash + ranking byte-equality across two runs plus a
+  mutation case that changes the fixture bytes.
 
-Two fields that previously lived in production code paths are now
-*not* allowed inside the manifest:
+## Auth identity model (W0.1 v2)
 
-- PATs, token hashes, reversible fingerprints, GitHub logins.
-- "Dropped" failure rows — a missing-candidate that wasn't recorded
-  as a FailureRow / MissingRow fails validation.
+`identity.NewAuthID()` returns 16 bytes of `crypto/rand` encoded as
+32 lowercase hex characters. The ID is uniform-random and carries
+no semantic content. AuthID persistence and per-slot rotation belong
+to W1.2.
+
+`identity.ScanForCredentialMaterial` catches known GitHub PAT
+prefixes (`ghp_` / `gho_` / `ghu_` / `ghs_` / `ghr_` /
+`github_pat_`), HTTP `Bearer` / `Basic` schemes, and login-as-suffix
+patterns (e.g. `…-svnbjrn-stable`). The manifest validator also calls
+it before accepting any opaque ID.
+
+## Legacy artifact exemption (narrow)
+
+Legacy BGE/OpenVINO artifacts predate revision manifests. To admit a
+legacy baseline without guessing a historical revision:
+
+```json
+{
+  "model": {
+    "repository": "BAAI/bge-small-en-v1.5",
+    "sourceRevisionUnavailable": true,
+    "legacyIdentity": "BGE-small-2024Q1",
+    "artifacts": [
+      {
+        "name": "model.onnx",
+        "sha256": "...",
+        "bytes": 1024,
+        "sourceRevisionUnavailable": true
+      }
+    ]
+  }
+}
+```
+
+`sourceRevisionUnavailable=true` is allowed only for repositories in
+`manifest.LegacyOnlyRepositories`. Any other model claiming legacy
+status is rejected. Every newly acquired artifact must additionally
+carry an immutable upstream revision.
 
 ## Determinism contract
 
@@ -60,72 +117,28 @@ together guarantee:
 2. `DeterministicHash(m)` ignores every nondeterministic measurement
    (wall time, p50/p95, RSS/VRAM) so timings can vary freely.
 3. `RankedCandidates` are sorted by score desc, then ID asc.
-4. `FailedRows` / `MissingRows` are sorted by candidate ID before
-   encoding.
-5. `ModuleVersions` map ordering is normalized (sorted keys) so
+4. Coverage failure rows are sorted by (candidate ID, kind, score,
+   detail) before encoding.
+5. Missing rows are sorted by candidate ID.
+6. `ModuleVersions` map ordering is normalized (sorted keys) so
    `DeterministicHash` is invariant to map-iteration order.
-
-## Auth identity model
-
-`identity.NewAuthID()` returns 16 bytes of `crypto/rand` encoded as
-32 lowercase hex characters. `identity.AuthIDForSlot(slot)` binds the
-ID to a `SlotFingerprint{ConfigFingerprint, SlotIndex, SlotCount}` via
-domain-separated HMAC-SHA256:
-
-- same fingerprint & slot → same ID (stable across reads);
-- rotated fingerprint → new ID;
-- reordered slot → new ID.
-
-`identity.ScanForCredentialMaterial` catches `ghp_` / `gho_` / `ghu_`
-/ `ghs_` / `ghr_` / `github_pat_` prefixes, `Bearer` / `Basic`
-schemes, and login-as-suffix patterns (e.g. `…-svnbjrn-stable`). The
-manifest validator also calls it before accepting any opaque ID.
-
-## Legacy artifact exemption
-
-Legacy BGE/OpenVINO artifacts predate revision manifests. To admit a
-legacy baseline without guessing a historical revision:
-
-```json
-{
-  "model": {
-    "sourceRevisionUnavailable": true,
-    "legacyIdentity": "BGE-small-2024Q1",
-    "artifacts": [
-      {
-        "name": "model.onnx",
-        "sha256": "...",
-        "bytes": 1048576,
-        "sourceRevisionUnavailable": true
-      }
-    ]
-  }
-}
-```
-
-Every newly acquired artifact must additionally carry an immutable
-upstream revision. Lack of a historical revision is *disclosed*, not
-*guessed*.
 
 ## Usage
 
 ```go
-m, err := harness.Render(harness.Inputs{...}, manifest.Measurements{...})
-if err != nil {
-    return err
-}
-hash := harness.DeterministicHash(m)
-path, err := harness.Write("runs", "baseline.json", in, m)
+in := harness.Inputs{ ... }
+measurements := manifest.Measurements{ ... }
+m, err := harness.Render(in, measurements)
+if err != nil { return err }
+hash, err := harness.DeterministicHash(m)
+path, err := harness.Write("runs", "baseline.json", in, measurements)
 ```
 
 See `examples/manifest.template.json` for the full shape.
 
 ## Tests
 
-The three packages contain 41 targeted tests covering schema
-validation, determinism, legacy-artifact identity, immutable-revision
-enforcement, credential-leak rejection, failure-row retention, JSON
-round-trip, and module-version map ordering. Run them with:
+The three packages contain 67 targeted tests. Run them with:
 
 ```sh
 go test -count=1 \
@@ -135,6 +148,6 @@ go test -count=1 \
 ```
 
 The committed `examples/manifest.template.json` is **template only**;
-no measured evidence is included. Real run envelopes are produced by
-later W0.x tasks and must be re-checked against this validator at
-write time.
+no measured evidence is included. The placeholder SHA-256 values
+(`1111…1111`, `2222…2222`) are documented in this README and in
+each test fixture and are not real artifact hashes.

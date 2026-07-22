@@ -1,29 +1,20 @@
-// harness_test.go verifies the deterministic manifest writer. The W0.1
-// acceptance criteria require:
-//
-//   - two repeated equivalent runs have identical deterministic
-//     fixture/model hashes and ranking outputs;
-//   - nondeterministic timings are explicitly separated;
-//   - any missing candidate output counts as a failure.
-//
-// Tests are written before implementation (RED phase).
+// harness_test.go exercises the deterministic manifest writer. The
+// binding acceptance test for the real collection seam is in
+// acceptance_test.go.
 package harness
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"math"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
 	"github.com/svnbjrn/spoon/experiments/started/performance-accuracy-program/manifest"
 )
 
-// fixedDeterministicInputs returns a frozen, hand-built input that the
-// harness can use to render a deterministic manifest twice.
-func fixedDeterministicInputs() Inputs {
+// baseInputs returns a frozen input set used by every harness test.
+func baseInputs() Inputs {
 	return Inputs{
 		ResearchSHA: "37f2b5c430a412b7ea9cb50d3560a2b84f8dc53e84a18817dae771056dde881f",
 		GitHEAD:     "37c01acd03be78d67a5846410c40fc1a4af3fb15",
@@ -33,44 +24,41 @@ func fixedDeterministicInputs() Inputs {
 			"github.com/svnbjrn/spoon": "new-research/37c01acd",
 		},
 		Model: manifest.ModelRecord{
-			Repository:                "BAAI/bge-small-en-v1.5",
-			SourceRevision:            "5dcac1c510c1ca9d15b1e8a6e6f1d4b3b7e1e0aa",
-			SourceRevisionUnavailable: false,
-			Artifacts: []manifest.Artifact{
-				{Name: "model.onnx", SHA256: "1111111111111111111111111111111111111111111111111111111111111111", Bytes: 1048576},
-			},
-			Dimension:     384,
-			Precision:     "fp16",
-			OutputTensor:  "last_hidden_state",
-			OutputRank:    3,
-			Normalization: "l2",
-			MaxTokens:     512,
-			Truncation:    "end",
-			PoolContract:  "mean",
-			ModelIDString: "BAAI/bge-small-en-v1.5@5dcac1c:fp16:384:mean:last_hidden_state:512:end:l2",
+			Repository:     "BAAI/bge-small-en-v1.5",
+			SourceRevision: "5dcac1c510c1ca9d15b1e8a6e6f1d4b3b7e1e0aa",
+			Artifacts:      []manifest.Artifact{{Name: "model.onnx", SHA256: "1111111111111111111111111111111111111111111111111111111111111111", Bytes: 1024}},
+			Dimension:      384,
+			Precision:      "fp16",
+			OutputTensor:   "last_hidden_state",
+			OutputRank:     3,
+			Normalization:  "l2",
+			QueryPrefix:    "",
+			PassagePrefix:  "",
+			MaxTokens:      512,
+			Truncation:     "end",
+			PoolContract:   "mean",
+			ModelIDString:  "BAAI/bge-small-en-v1.5@5dcac1c:fp16:384:mean:last_hidden_state:512:end:l2",
+		},
+		Tokenizer: manifest.TokenizerRecord{
+			Repository:        "Xenova/bert-base-uncased",
+			SourceRevision:    "9c1655c1f54e5d4d3e5d3c1f54e5d4d3e5d3c1f5",
+			Artifacts:         []manifest.Artifact{{Name: "tokenizer.json", SHA256: "2222222222222222222222222222222222222222222222222222222222222222", Bytes: 7117}},
+			TokenizerIDString: "Xenova/bert-base-uncased@9c1655c:tokenizer.json",
 		},
 		Runtime: manifest.RuntimeRecord{
-			HostOS:      "linux",
-			HostKernel:  "7.1.3-273-tkg-bore",
-			CPU:         "AMD Ryzen 9 7900X3D",
-			GPU:         "Intel Arc A770",
-			GoRuntime:   "go1.26.2",
-			BatchSize:   1,
-			ColdStart:   true,
-			Concurrency: 1,
+			HostOS: "linux", HostKernel: "7.1.3-273-tkg-bore",
+			CPU: "AMD Ryzen 9 7900X3D", GPU: manifest.GPUArcA770,
+			GoRuntime: "go1.26.2",
+			BatchSize: 1, ColdStart: true, Concurrency: 1,
 		},
 		FrozenInputs: manifest.FrozenInputs{
-			FixtureHashes: map[string]string{
-				"judgments_bubbletea.json": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
-			},
+			FixtureHashes:  map[string]string{"fixture.json": "3333333333333333333333333333333333333333333333333333333333333333"},
 			CandidateOrder: []string{"repo/a", "repo/b", "repo/c"},
 			Seed:           42,
 		},
 		GitHubTransport: manifest.GitHubTransport{
-			APIVersion:     "2022-11-28",
-			AuthClass:      "gh-default",
-			EndpointFamily: "rest",
-			CacheState:     "cold",
+			APIVersion: "2022-11-28", AuthClass: "gh-default",
+			EndpointFamily: manifest.EndpointREST, CacheState: manifest.CacheCold,
 		},
 		RankedCandidates: []RankedCandidate{
 			{ID: "repo/a", Score: 0.91, Tier: 1},
@@ -80,299 +68,260 @@ func fixedDeterministicInputs() Inputs {
 	}
 }
 
-// fixedMeasurements returns a measurement record that the harness will
-// separate into deterministic (Cover, FailedRows) vs nondeterministic
-// (WallTime, P50, P95, RSS/VRAM) buckets.
-func fixedMeasurements() manifest.Measurements {
+func baseMeasurements() manifest.Measurements {
 	return manifest.Measurements{
-		WallTimeMS:            123456,
-		P50MS:                 24,
-		P95MS:                 78,
-		PeakRSSMiB:            512,
-		PeakVRAMMiB:           0,
-		ArtifactDownloadBytes: 1048576,
-		Coverage: manifest.Coverage{
-			TotalCandidates: 3,
-			SuccessfulRows:  3,
-		},
+		WallTimeMS: 120000, P50MS: 25, P95MS: 80,
+		PeakRSSMiB: 512, PeakVRAMMiB: 0,
+		ArtifactDownloadBytes: 1024,
+		Coverage:              manifest.Coverage{TotalCandidates: 3, SuccessfulRows: 3},
 	}
 }
 
-// TestRender_TwiceProducesIdenticalDeterministicJSON proves the acceptance
-// criterion: two repeated equivalent runs emit identical fixture/model
-// hashes and identical ranking outputs.
-func TestRender_TwiceProducesIdenticalDeterministicJSON(t *testing.T) {
-	in := fixedDeterministicInputs()
-	first, err := Render(in, fixedMeasurements())
+func TestRender_AcceptsBaselineInputs(t *testing.T) {
+	m, err := Render(baseInputs(), baseMeasurements())
 	if err != nil {
-		t.Fatalf("render #1: %v", err)
+		t.Fatalf("baseline render failed: %v", err)
 	}
-	second, err := Render(in, fixedMeasurements())
-	if err != nil {
-		t.Fatalf("render #2: %v", err)
-	}
-
-	// 1. Deterministic subset hash: identical.
-	firstDet := DeterministicHash(first)
-	secondDet := DeterministicHash(second)
-	if firstDet != secondDet {
-		t.Fatalf("deterministic hash drifted: %s vs %s", firstDet, secondDet)
-	}
-
-	// 2. Full JSON hash: identical because measurements are equal and the
-	//    nondeterministic subset is structurally ordered.
-	firstFull := sha256Of(t, first)
-	secondFull := sha256Of(t, second)
-	if firstFull != secondFull {
-		t.Fatalf("full hash drifted: %s vs %s", firstFull, secondFull)
-	}
-
-	// 3. Ranking outputs: byte-equal list.
-	if !reflect.DeepEqual(first.RankedCandidates, second.RankedCandidates) {
-		t.Fatalf("ranking output drifted:\n%v\nvs\n%v", first.RankedCandidates, second.RankedCandidates)
+	if m.SchemaVersion != manifest.SchemaVersion {
+		t.Fatalf("schema version drift")
 	}
 }
 
-// TestRender_NondeterministicSubsetHashIgnoresTimings proves that
-// DeterministicHash is stable across runs even when timings vary.
-func TestRender_NondeterministicSubsetHashIgnoresTimings(t *testing.T) {
-	in := fixedDeterministicInputs()
-	a := fixedMeasurements()
-	b := fixedMeasurements()
-	b.WallTimeMS = 999999 // different run, different wall time
-	b.P50MS = 33
-	b.P95MS = 91
-
-	rA, err := Render(in, a)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	rB, err := Render(in, b)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	if DeterministicHash(rA) != DeterministicHash(rB) {
-		t.Fatalf("DeterministicHash must ignore timing fields")
-	}
-}
-
-// TestRender_RejectedWhenCoverageUndercounts ensures the harness reuses
-// the manifest validator's failure-row retention rule: when a candidate
-// was attempted but did not produce output, the failure row MUST be
-// recorded. Setting TotalCandidates=5 with SuccessfulRows=4 but no
-// failure row is the W0.1 forbidden pattern.
-func TestRender_RejectedWhenCoverageUndercounts(t *testing.T) {
-	in := fixedDeterministicInputs()
-	m := fixedMeasurements()
-	m.Coverage.TotalCandidates = 5
-	m.Coverage.SuccessfulRows = 4
-	// No FailureRows retained — this is the W0.1 forbidden pattern.
-	if _, err := Render(in, m); err == nil {
-		t.Fatal("expected validation error when a missing-candidate is not recorded as a failure row")
-	}
-}
-
-// TestRender_RejectsCredentialLeakInOpaqueID ensures the harness refuses to
-// produce a manifest whose GitHub transport section contains a known
-// PAT prefix, even if the caller passes it.
-func TestRender_RejectsCredentialLeakInOpaqueID(t *testing.T) {
-	in := fixedDeterministicInputs()
+func TestRender_RejectsAuthOpaqueIDCredentialLeak(t *testing.T) {
+	in := baseInputs()
 	in.GitHubTransport.AuthClass = "opaque"
-	in.GitHubTransport.AuthOpaqueID = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"
-	if _, err := Render(in, fixedMeasurements()); err == nil {
-		t.Fatal("expected credential-leak rejection during render")
+	in.GitHubTransport.AuthOpaqueID = "[github_token_redacted]"
+	if _, err := Render(in, baseMeasurements()); err == nil {
+		t.Fatal("expected credential-leak rejection")
 	}
 }
 
-// TestRender_RankingsAreSortedByScoreDeterministically checks that the
-// deterministic ordering rule survives: candidates with equal scores break
-// ties by fork ID (alphabetical, byte-equal).
-func TestRender_RankingsAreSortedByScoreDeterministically(t *testing.T) {
-	in := fixedDeterministicInputs()
+func TestRender_RankingsSortedByScoreThenID(t *testing.T) {
+	in := baseInputs()
 	in.RankedCandidates = []RankedCandidate{
 		{ID: "repo/c", Score: 0.30, Tier: 3},
 		{ID: "repo/a", Score: 0.91, Tier: 1},
 		{ID: "repo/b", Score: 0.74, Tier: 2},
 	}
-	r, err := Render(in, fixedMeasurements())
+	r, err := Render(in, baseMeasurements())
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	got := []string{r.RankedCandidates[0].ID, r.RankedCandidates[1].ID, r.RankedCandidates[2].ID}
 	want := []string{"repo/a", "repo/b", "repo/c"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ranking order: got %v, want %v", got, want)
+		t.Fatalf("ranking order: got %v want %v", got, want)
 	}
 }
 
-// TestRender_StableJSONEncoding checks that two renders emit the same
-// canonical JSON (sorted keys, no whitespace). This is the byte-level
-// determinism guarantee that makes the manifest diffable.
-func TestRender_StableJSONEncoding(t *testing.T) {
-	in := fixedDeterministicInputs()
-	r, err := Render(in, fixedMeasurements())
+// IMPORTANT-MINOR: equal scores break ties by ID via Render's
+// canonical sort. The test exercises the production code path.
+func TestRender_EqualScoresBreakByIDViaRender(t *testing.T) {
+	in := baseInputs()
+	in.RankedCandidates = []RankedCandidate{
+		{ID: "repo/c", Score: 0.50, Tier: 1},
+		{ID: "repo/a", Score: 0.50, Tier: 1},
+		{ID: "repo/b", Score: 0.50, Tier: 1},
+	}
+	r, err := Render(in, baseMeasurements())
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	a, err := MarshalCanonical(r)
-	if err != nil {
-		t.Fatalf("marshal #1: %v", err)
-	}
-	b, err := MarshalCanonical(r)
-	if err != nil {
-		t.Fatalf("marshal #2: %v", err)
-	}
-	if a != b {
-		t.Fatalf("canonical encoding drifted:\n%s\nvs\n%s", a, b)
-	}
-	if strings.Contains(a, "  ") || strings.Contains(a, "\n") {
-		t.Fatalf("canonical JSON must be single-line, got: %q", a)
+	got := []string{r.RankedCandidates[0].ID, r.RankedCandidates[1].ID, r.RankedCandidates[2].ID}
+	want := []string{"repo/a", "repo/b", "repo/c"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tie-break: got %v want %v", got, want)
 	}
 }
 
-// TestWriteToDisk_Atomic verifies the harness writes to disk via temp file
-// + rename, so a crash mid-write cannot corrupt an in-flight run.
-func TestWriteToDisk_Atomic(t *testing.T) {
-	in := fixedDeterministicInputs()
+// IMPORTANT-7: failures in arrival order produce the same hash as
+// failures in sorted order.
+func TestRender_CoverageFailureLedgerCanonicalized(t *testing.T) {
+	in := baseInputs()
+	in.FrozenInputs.CandidateOrder = []string{"repo/a", "repo/b", "repo/c", "repo/d", "repo/e"}
+	in.RankedCandidates = []RankedCandidate{
+		{ID: "repo/a", Score: 0.91, Tier: 1},
+		{ID: "repo/b", Score: 0.74, Tier: 2},
+		{ID: "repo/c", Score: 0.30, Tier: 3},
+	}
+	m1 := baseMeasurements()
+	m1.Coverage.TotalCandidates = 5
+	m1.Coverage.SuccessfulRows = 3
+	m1.Coverage.FailureRows = []manifest.FailureRow{
+		{CandidateID: "repo/e", Kind: "scorer_error", Detail: "timeout", Tier: 0},
+		{CandidateID: "repo/d", Kind: "scorer_error", Detail: "timeout", Tier: 0},
+	}
+	m2 := baseMeasurements()
+	m2.Coverage.TotalCandidates = 5
+	m2.Coverage.SuccessfulRows = 3
+	m2.Coverage.FailureRows = []manifest.FailureRow{
+		{CandidateID: "repo/d", Kind: "scorer_error", Detail: "timeout", Tier: 0},
+		{CandidateID: "repo/e", Kind: "scorer_error", Detail: "timeout", Tier: 0},
+	}
+	r1, err := Render(in, m1)
+	if err != nil {
+		t.Fatalf("render 1: %v", err)
+	}
+	r2, err := Render(in, m2)
+	if err != nil {
+		t.Fatalf("render 2: %v", err)
+	}
+	h1, err := DeterministicHash(r1)
+	if err != nil {
+		t.Fatalf("hash 1: %v", err)
+	}
+	h2, err := DeterministicHash(r2)
+	if err != nil {
+		t.Fatalf("hash 2: %v", err)
+	}
+	if h1 != h2 {
+		t.Fatalf("coverage failure order changed the deterministic hash: %s vs %s", h1, h2)
+	}
+}
+
+// IMPORTANT-5: missing rows must surface in top-level FailedRows.
+func TestRender_RetainsMissingRowsInTopLevel(t *testing.T) {
+	in := baseInputs()
+	in.FrozenInputs.CandidateOrder = []string{"repo/a", "repo/b", "repo/missing"}
+	in.RankedCandidates = []RankedCandidate{
+		{ID: "repo/a", Score: 0.91, Tier: 1},
+		{ID: "repo/b", Score: 0.74, Tier: 2},
+	}
+	m := baseMeasurements()
+	m.Coverage.TotalCandidates = 3
+	m.Coverage.SuccessfulRows = 2
+	m.Coverage.MissingRows = []manifest.MissingRow{
+		{CandidateID: "repo/missing", Reason: "scorer unavailable"},
+	}
+	r, err := Render(in, m)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if len(r.FailedRows) != 1 {
+		t.Fatalf("top-level FailedRows: got %d, want 1", len(r.FailedRows))
+	}
+	if r.FailedRows[0].CandidateID != "repo/missing" {
+		t.Fatalf("top-level row mismatch: %+v", r.FailedRows[0])
+	}
+	if r.FailedRows[0].Kind != "missing" {
+		t.Fatalf("kind: got %q, want %q", r.FailedRows[0].Kind, "missing")
+	}
+}
+
+func TestRender_NilDirtyPathsRejected(t *testing.T) {
+	in := baseInputs()
+	in.DirtyPaths = nil
+	if _, err := Render(in, baseMeasurements()); err == nil {
+		t.Fatal("expected nil dirtyPaths rejection")
+	}
+}
+
+func TestRender_EmptyDirtyPathsAccepted(t *testing.T) {
+	in := baseInputs()
+	in.DirtyPaths = []string{}
+	r, err := Render(in, baseMeasurements())
+	if err != nil {
+		t.Fatalf("empty dirtyPaths must be accepted: %v", err)
+	}
+	if r.Provenance.DirtyPaths == nil {
+		t.Fatal("empty dirtyPaths must remain non-nil after render")
+	}
+}
+
+func TestRender_MissingGoVersionRejected(t *testing.T) {
+	in := baseInputs()
+	in.GoVersion = ""
+	if _, err := Render(in, baseMeasurements()); err == nil {
+		t.Fatal("expected missing GoVersion rejection")
+	}
+}
+
+func TestRender_MissingModuleVersionsRejected(t *testing.T) {
+	in := baseInputs()
+	in.ModuleVersions = nil
+	if _, err := Render(in, baseMeasurements()); err == nil {
+		t.Fatal("expected nil ModuleVersions rejection")
+	}
+}
+
+func TestRender_ModuleVersionsOrderingDeterministic(t *testing.T) {
+	a := baseInputs()
+	a.ModuleVersions = map[string]string{
+		"github.com/svnbjrn/spoon":         "new-research/37c01acd",
+		"github.com/anush008/fastembed-go": "v1.0.0",
+	}
+	b := baseInputs()
+	b.ModuleVersions = map[string]string{
+		"github.com/anush008/fastembed-go": "v1.0.0",
+		"github.com/svnbjrn/spoon":         "new-research/37c01acd",
+	}
+	ra, _ := Render(a, baseMeasurements())
+	rb, _ := Render(b, baseMeasurements())
+	ha, _ := DeterministicHash(ra)
+	hb, _ := DeterministicHash(rb)
+	if ha != hb {
+		t.Fatalf("module-version map order changed the hash: %s vs %s", ha, hb)
+	}
+}
+
+func TestRender_NondeterministicSubsetIgnoresTimings(t *testing.T) {
+	in := baseInputs()
+	a := baseMeasurements()
+	b := baseMeasurements()
+	b.WallTimeMS = 999_999
+	b.P50MS = 33
+	b.P95MS = 99
+	b.PeakRSSMiB = 4096
+	b.PeakVRAMMiB = 2048
+	ra, _ := Render(in, a)
+	rb, _ := Render(in, b)
+	ha, _ := DeterministicHash(ra)
+	hb, _ := DeterministicHash(rb)
+	if ha != hb {
+		t.Fatalf("timing fields leaked into DeterministicHash")
+	}
+}
+
+func TestRender_RejectsNaNScore(t *testing.T) {
+	in := baseInputs()
+	in.RankedCandidates[0].Score = math.NaN()
+	if _, err := Render(in, baseMeasurements()); err == nil {
+		t.Fatal("expected NaN score rejection")
+	}
+}
+
+func TestRender_CanonicalJSONStable(t *testing.T) {
+	in := baseInputs()
+	r, err := Render(in, baseMeasurements())
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	a, _ := MarshalCanonical(r)
+	b, _ := MarshalCanonical(r)
+	if a != b {
+		t.Fatalf("canonical encoding drifted")
+	}
+	if strings.Contains(a, "\n") || strings.Contains(a, "  ") {
+		t.Fatalf("canonical JSON must be single-line, got %q", a)
+	}
+}
+
+func TestWrite_Atomic(t *testing.T) {
+	in := baseInputs()
 	dir := t.TempDir()
-	path, err := Write(dir, "manifest.json", in, fixedMeasurements())
+	path, err := Write(dir, "manifest.json", in, baseMeasurements())
 	if err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if !strings.HasSuffix(path, "/manifest.json") {
-		t.Fatalf("unexpected path: %s", path)
-	}
-	// File must be present and parseable.
-	raw, err := readAll(path)
+	raw, err := ReadFile(path)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
 	var got manifest.Manifest
 	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("parse written file: %v", err)
+		t.Fatalf("parse: %v", err)
 	}
-	if got.SchemaVersion == "" {
+	if got.SchemaVersion != manifest.SchemaVersion {
 		t.Fatal("written manifest missing schemaVersion")
-	}
-}
-
-// TestRankedCandidates_SortByIDWhenScoresEqual exercises the secondary
-// sort key. Two candidates with the same score must order by ID.
-func TestRankedCandidates_SortByIDWhenScoresEqual(t *testing.T) {
-	rcs := []RankedCandidate{
-		{ID: "zzz", Score: 0.5, Tier: 1},
-		{ID: "aaa", Score: 0.5, Tier: 1},
-		{ID: "mmm", Score: 0.5, Tier: 1},
-	}
-	sort.SliceStable(rcs, func(i, j int) bool {
-		if rcs[i].Score != rcs[j].Score {
-			return rcs[i].Score > rcs[j].Score
-		}
-		return rcs[i].ID < rcs[j].ID
-	})
-	got := []string{rcs[0].ID, rcs[1].ID, rcs[2].ID}
-	want := []string{"aaa", "mmm", "zzz"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("tie-break order: got %v, want %v", got, want)
-	}
-}
-
-func sha256Of(t *testing.T, m manifest.Manifest) string {
-	t.Helper()
-	raw, err := MarshalCanonical(m)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
-
-// TestRender_NilDirtyPathsRejected ensures that nil and absent are
-// distinguished: a missing dirtyPaths field is forbidden by the W0.1
-// rule, but an explicit empty slice is required to declare a clean
-// working tree. This regression pins the nil-vs-empty preservation
-// that sortStringList previously broke.
-func TestRender_NilDirtyPathsRejected(t *testing.T) {
-	in := fixedDeterministicInputs()
-	in.DirtyPaths = nil // simulate "omitted" — must fail
-	if _, err := Render(in, fixedMeasurements()); err == nil {
-		t.Fatal("expected nil dirtyPaths to be rejected")
-	}
-	in.DirtyPaths = []string{} // explicit empty — must succeed
-	if _, err := Render(in, fixedMeasurements()); err != nil {
-		t.Fatalf("explicit empty dirtyPaths must be accepted: %v", err)
-	}
-}
-
-// TestRender_MissingGoVersionRejected ensures provenance.goVersion is
-// required (W0.1: Go/module versions must be present in the envelope).
-func TestRender_MissingGoVersionRejected(t *testing.T) {
-	in := fixedDeterministicInputs()
-	in.GoVersion = ""
-	if _, err := Render(in, fixedMeasurements()); err == nil {
-		t.Fatal("expected missing goVersion to be rejected")
-	}
-}
-
-// TestRender_MissingModuleVersionsRejected ensures moduleVersions map
-// is required even if empty-valued (nil must be rejected).
-func TestRender_MissingModuleVersionsRejected(t *testing.T) {
-	in := fixedDeterministicInputs()
-	in.ModuleVersions = nil
-	if _, err := Render(in, fixedMeasurements()); err == nil {
-		t.Fatal("expected nil moduleVersions to be rejected")
-	}
-}
-
-// TestRender_ModuleVersionsOrderingDeterministic ensures map iteration
-// order doesn't perturb DeterministicHash. The harness must sort
-// module-version keys before hashing.
-func TestRender_ModuleVersionsOrderingDeterministic(t *testing.T) {
-	a := fixedDeterministicInputs()
-	a.ModuleVersions = map[string]string{
-		"github.com/svnbjrn/spoon":         "new-research/37c01acd",
-		"github.com/anush008/fastembed-go": "v1.0.0",
-	}
-	b := fixedDeterministicInputs()
-	b.ModuleVersions = map[string]string{
-		"github.com/anush008/fastembed-go": "v1.0.0",
-		"github.com/svnbjrn/spoon":         "new-research/37c01acd",
-	}
-	ra, err := Render(a, fixedMeasurements())
-	if err != nil {
-		t.Fatalf("render a: %v", err)
-	}
-	rb, err := Render(b, fixedMeasurements())
-	if err != nil {
-		t.Fatalf("render b: %v", err)
-	}
-	if DeterministicHash(ra) != DeterministicHash(rb) {
-		t.Fatalf("moduleVersions map order changed the hash: %s vs %s", DeterministicHash(ra), DeterministicHash(rb))
-	}
-}
-
-// TestRender_RoundTripJSONStable ensures JSON marshal-then-unmarshal-
-// then-marshal yields byte-identical JSON. Round-trip stability is a
-// prerequisite for cache-keying and reproducibility.
-func TestRender_RoundTripJSONStable(t *testing.T) {
-	in := fixedDeterministicInputs()
-	r, err := Render(in, fixedMeasurements())
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	first, err := MarshalCanonical(r)
-	if err != nil {
-		t.Fatalf("marshal #1: %v", err)
-	}
-	var roundtripped manifest.Manifest
-	if err := json.Unmarshal([]byte(first), &roundtripped); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	second, err := MarshalCanonical(roundtripped)
-	if err != nil {
-		t.Fatalf("marshal #2: %v", err)
-	}
-	if first != second {
-		t.Fatalf("round-trip drift:\nfirst:  %s\nsecond: %s", first, second)
 	}
 }

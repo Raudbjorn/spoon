@@ -1,25 +1,25 @@
 // Package manifest defines the run-manifest schema for the Spoon
 // performance/accuracy program. A run manifest is the machine-readable
-// record of one experiment run. JSON is the source of truth; this file is
-// the canonical schema.
+// record of one experiment run. JSON is the source of truth; this
+// file is the canonical schema.
 //
-// The manifest covers the W0.1 required fields:
+// W0.1 covers the following required fields:
+//   - provenance (research SHA, Git HEAD, dirty paths, Go/module versions);
+//   - model + tokenizer identity (repository + immutable upstream
+//     revision, artifact SHA-256s, dimension, precision, output
+//     tensor/rank, normalization, prompt prefixes, context,
+//     truncation policy);
+//   - runtime (host/device/runtime versions, batch size, cold/warm
+//     state, concurrency);
+//   - frozen inputs (source fixture hashes, candidate ordering);
+//   - GitHub transport (API version, auth identity class, endpoint
+//     family, cache state);
+//   - measurements (wall time, p50/p95, peak RSS/VRAM, artifact
+//     download size, coverage ledger).
 //
-//   - research SHA, Git HEAD, dirty paths, Go/module versions;
-//   - model/tokenizer repository + immutable revision, per-artifact
-//     SHA-256, dimension, precision, output tensor/rank, normalization,
-//     prompt prefixes, context, truncation policy;
-//   - host/device/runtime versions, batch size, cold/warm state,
-//     concurrency;
-//   - source fixture hashes and candidate ordering;
-//   - GitHub API version, auth identity class, endpoint family, cache
-//     state;
-//   - wall time, p50/p95, peak RSS/VRAM, artifact/download size, every
-//     failed row.
-//
-// Legacy BGE/OpenVINO artifacts predate revision manifests: they are
-// admitted with `SourceRevisionUnavailable: true` plus the binding
-// SHA-256 set; new artifacts must carry an immutable upstream revision.
+// Legacy BGE/OpenVINO artifacts predate revision manifests and are
+// admitted via sourceRevisionUnavailable=true with the binding SHA-256
+// set; new artifacts must carry an immutable upstream revision.
 package manifest
 
 import (
@@ -28,19 +28,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
 )
 
 // SchemaVersion is the canonical W0.1 envelope version.
-const SchemaVersion = "w0.1/v1"
+const SchemaVersion = "w0.1/v2"
 
-// Manifest is the top-level run envelope. JSON tags are stable.
+// LegacyOnlyRepositories is the allowlist of repositories that may
+// carry the sourceRevisionUnavailable exemption. BGE-small-en-v1.5
+// (BAAI) and OpenVINO-exported BGE are the only known legacy
+// baselines in this program; any other model claiming legacy status
+// is rejected.
+var LegacyOnlyRepositories = map[string]bool{
+	"BAAI/bge-small-en-v1.5":          true,
+	"OpenVINO/bge-small-en-v1.5-int8": true,
+	"OpenVINO/bge-small-en-v1.5-fp16": true,
+}
+
+// Manifest is the top-level run envelope.
 type Manifest struct {
 	SchemaVersion    string            `json:"schemaVersion"`
 	Provenance       Provenance        `json:"provenance"`
 	Model            ModelRecord       `json:"model"`
+	Tokenizer        TokenizerRecord   `json:"tokenizer"`
 	Runtime          RuntimeRecord     `json:"runtime"`
 	FrozenInputs     FrozenInputs      `json:"frozenInputs"`
 	GitHubTransport  GitHubTransport   `json:"githubTransport"`
@@ -49,7 +62,8 @@ type Manifest struct {
 	RankedCandidates []RankedCandidate `json:"rankedCandidates"`
 }
 
-// Provenance captures the exact source state under which the run executed.
+// Provenance captures the exact source state under which the run
+// executed.
 type Provenance struct {
 	ResearchSHA    string            `json:"researchSha"`
 	GitHEAD        string            `json:"gitHead"`
@@ -61,7 +75,7 @@ type Provenance struct {
 // ModelRecord is the embedder identity and contract.
 type ModelRecord struct {
 	Repository                string     `json:"repository"`
-	SourceRevision            string     `json:"sourceRevision,omitempty"`
+	SourceRevision            string     `json:"sourceRevision"`
 	SourceRevisionUnavailable bool       `json:"sourceRevisionUnavailable"`
 	LegacyIdentity            string     `json:"legacyIdentity,omitempty"`
 	Artifacts                 []Artifact `json:"artifacts"`
@@ -70,12 +84,30 @@ type ModelRecord struct {
 	OutputTensor              string     `json:"outputTensor"`
 	OutputRank                int        `json:"outputRank"`
 	Normalization             string     `json:"normalization"`
-	QueryPrefix               string     `json:"queryPrefix,omitempty"`
-	PassagePrefix             string     `json:"passagePrefix,omitempty"`
-	MaxTokens                 int        `json:"maxTokens"`
-	Truncation                string     `json:"truncation"`
-	PoolContract              string     `json:"poolContract"`
-	ModelIDString             string     `json:"modelIdString"`
+	// QueryPrefix and PassagePrefix are encoded unconditionally;
+	// empty string means "this model uses no prefix". omitempty
+	// would erase the contract, so neither field uses it.
+	QueryPrefix   string `json:"queryPrefix"`
+	PassagePrefix string `json:"passagePrefix"`
+	MaxTokens     int    `json:"maxTokens"`
+	Truncation    string `json:"truncation"`
+	PoolContract  string `json:"poolContract"`
+	// ModelIDString is the canonical identity tuple:
+	// repo@revision:precision:dim:pool:tensor:maxTokens:truncation:norm:queryPrefix:passagePrefix
+	ModelIDString string `json:"modelIdString"`
+}
+
+// TokenizerRecord captures the tokenizer identity, separate from the
+// model weights. Two runs with different tokenizers must produce
+// different deterministic hashes even when their model weights match.
+type TokenizerRecord struct {
+	Repository                string     `json:"repository"`
+	SourceRevision            string     `json:"sourceRevision"`
+	SourceRevisionUnavailable bool       `json:"sourceRevisionUnavailable"`
+	Artifacts                 []Artifact `json:"artifacts"`
+	// TokenizerIDString is the canonical identity tuple for the
+	// tokenizer: repo@revision:files
+	TokenizerIDString string `json:"tokenizerIdString"`
 }
 
 // Artifact is one downloaded file plus its binding identity.
@@ -87,17 +119,30 @@ type Artifact struct {
 	SourceRevisionUnavailable bool   `json:"sourceRevisionUnavailable"`
 }
 
+// GPUKind enumerates the typed values for the GPU field. Empty means
+// "no GPU"; we require an explicit typed value rather than an empty
+// string so the manifest cannot silently claim an unrecorded device.
+type GPUKind string
+
+const (
+	GPUNone     GPUKind = "none"
+	GPUArcA770  GPUKind = "intel-arc-a770"
+	GPURadeonRX GPUKind = "amd-radeon-rx"
+	GPUNVIDIA   GPUKind = "nvidia"
+	GPUOther    GPUKind = "other"
+)
+
 // RuntimeRecord is the host/device/runtime snapshot.
 type RuntimeRecord struct {
-	HostOS        string `json:"hostOs"`
-	HostKernel    string `json:"hostKernel"`
-	CPU           string `json:"cpu"`
-	GPU           string `json:"gpu"`
-	GoRuntime     string `json:"goRuntime"`
-	PythonRuntime string `json:"pythonRuntime,omitempty"`
-	BatchSize     int    `json:"batchSize"`
-	ColdStart     bool   `json:"coldStart"`
-	Concurrency   int    `json:"concurrency"`
+	HostOS        string  `json:"hostOs"`
+	HostKernel    string  `json:"hostKernel"`
+	CPU           string  `json:"cpu"`
+	GPU           GPUKind `json:"gpu"`
+	GoRuntime     string  `json:"goRuntime"`
+	PythonRuntime string  `json:"pythonRuntime,omitempty"`
+	BatchSize     int     `json:"batchSize"`
+	ColdStart     bool    `json:"coldStart"`
+	Concurrency   int     `json:"concurrency"`
 }
 
 // FrozenInputs binds the determinism-critical inputs.
@@ -107,13 +152,31 @@ type FrozenInputs struct {
 	Seed           int64             `json:"seed"`
 }
 
+// EndpointFamily enumerates the GitHub transport families we record.
+type EndpointFamily string
+
+const (
+	EndpointREST    EndpointFamily = "rest"
+	EndpointGraphQL EndpointFamily = "graphql"
+	EndpointMixed   EndpointFamily = "mixed"
+)
+
+// CacheState enumerates cache states.
+type CacheState string
+
+const (
+	CacheCold  CacheState = "cold"
+	CacheWarm  CacheState = "warm"
+	CacheMixed CacheState = "mixed"
+)
+
 // GitHubTransport captures the API surface used for the run.
 type GitHubTransport struct {
-	APIVersion     string `json:"apiVersion"`
-	AuthClass      string `json:"authClass"`
-	AuthOpaqueID   string `json:"authOpaqueId,omitempty"`
-	EndpointFamily string `json:"endpointFamily"`
-	CacheState     string `json:"cacheState"`
+	APIVersion     string         `json:"apiVersion"`
+	AuthClass      string         `json:"authClass"`
+	AuthOpaqueID   string         `json:"authOpaqueId,omitempty"`
+	EndpointFamily EndpointFamily `json:"endpointFamily"`
+	CacheState     CacheState     `json:"cacheState"`
 }
 
 // Measurements is the runtime cost envelope.
@@ -127,19 +190,21 @@ type Measurements struct {
 	Coverage              Coverage `json:"coverage"`
 }
 
-// Coverage is the per-candidate ledger. The difference between
-// TotalCandidates and SuccessfulRows MUST equal the number of FailureRows;
-// the validator enforces this so dropped failure rows cannot hide.
+// Coverage is the per-candidate ledger. Totals are DERIVED from the
+// ledger, not supplied by the caller; this prevents dropped failure
+// rows from hiding.
 type Coverage struct {
-	TotalCandidates int          `json:"totalCandidates"`
-	SuccessfulRows  int          `json:"successfulRows"`
-	MissingRows     []MissingRow `json:"missingRows"`
-	FailureRows     []FailureRow `json:"failureRows"`
+	// TotalCandidates is the count of FrozenInputs.CandidateOrder.
+	TotalCandidates int `json:"totalCandidates"`
+	// SuccessfulRows is len(RankedCandidates).
+	SuccessfulRows int `json:"successfulRows"`
+	// FailureRows: candidates that attempted but produced no output.
+	FailureRows []FailureRow `json:"failureRows"`
+	// MissingRows: candidates that never reached the scoring stage.
+	MissingRows []MissingRow `json:"missingRows"`
 }
 
-// MissingRow records a candidate that never produced output (e.g. dropped
-// pre-embedding). Distinct from a FailureRow because it never even
-// attempted to run.
+// MissingRow records a candidate that never produced output.
 type MissingRow struct {
 	CandidateID string `json:"candidateId"`
 	Reason      string `json:"reason"`
@@ -149,9 +214,11 @@ type MissingRow struct {
 // usable output. Retained per the W0.1 "any missing candidate output
 // counts as a failure" rule.
 type FailureRow struct {
-	CandidateID string `json:"candidateId"`
-	Kind        string `json:"kind"`
-	Detail      string `json:"detail"`
+	CandidateID string  `json:"candidateId"`
+	Kind        string  `json:"kind"`
+	Detail      string  `json:"detail"`
+	Score       float64 `json:"score"`
+	Tier        int     `json:"tier"`
 }
 
 // RankedCandidate is one row of deterministic output.
@@ -169,11 +236,7 @@ var (
 	opaqueIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
-// Validate enforces every W0.1 invariant. Returns nil on success.
-//
-// The validator is intentionally pure: it does not read filesystem state,
-// query Git, or call network. The same function guards manifest.Render
-// and every call site that writes a run envelope.
+// Validate enforces every W0.1 invariant.
 func Validate(m Manifest) error {
 	if m.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("schemaVersion: got %q, want %q", m.SchemaVersion, SchemaVersion)
@@ -182,6 +245,9 @@ func Validate(m Manifest) error {
 		return err
 	}
 	if err := validateModel(m.Model); err != nil {
+		return err
+	}
+	if err := validateTokenizer(m.Tokenizer); err != nil {
 		return err
 	}
 	if err := validateRuntime(m.Runtime); err != nil {
@@ -193,7 +259,16 @@ func Validate(m Manifest) error {
 	if err := validateGitHubTransport(m.GitHubTransport); err != nil {
 		return err
 	}
-	if err := validateMeasurements(m.Measurements, m.FailedRows); err != nil {
+	if err := validateRanks(m.RankedCandidates); err != nil {
+		return err
+	}
+	if err := validateMeasurements(m.Measurements); err != nil {
+		return err
+	}
+	if err := validateCoveragePartition(m); err != nil {
+		return err
+	}
+	if err := validateFailedRowsConsistency(m); err != nil {
 		return err
 	}
 	return nil
@@ -218,29 +293,54 @@ func validateProvenance(p Provenance) error {
 	return nil
 }
 
+func validateArtifacts(prefix string, artifacts []Artifact, sourceRevisionUnavailable bool) error {
+	if len(artifacts) == 0 {
+		return fmt.Errorf("%s.artifacts: at least one artifact required", prefix)
+	}
+	seenNames := make(map[string]bool, len(artifacts))
+	for i, a := range artifacts {
+		if a.Name == "" {
+			return fmt.Errorf("%s.artifacts[%d].name: required", prefix, i)
+		}
+		if seenNames[a.Name] {
+			return fmt.Errorf("%s.artifacts[%s]: duplicate name", prefix, a.Name)
+		}
+		seenNames[a.Name] = true
+		if !sha256Pattern.MatchString(a.SHA256) {
+			return fmt.Errorf("%s.artifacts[%s].sha256: must be 64-char lowercase hex, got %q", prefix, a.Name, a.SHA256)
+		}
+		if a.Bytes < 0 {
+			return fmt.Errorf("%s.artifacts[%s].bytes: must be >= 0, got %d", prefix, a.Name, a.Bytes)
+		}
+		// Each artifact must explicitly carry the unavailable flag
+		// when the model/tokenizer is legacy.
+		if sourceRevisionUnavailable && !a.SourceRevisionUnavailable {
+			return fmt.Errorf("%s.artifacts[%s]: must carry sourceRevisionUnavailable=true when record is legacy", prefix, a.Name)
+		}
+	}
+	return nil
+}
+
 func validateModel(m ModelRecord) error {
 	if m.Repository == "" {
 		return errors.New("model.repository: required")
 	}
 	if m.SourceRevisionUnavailable {
-		// Legacy artifact path: every artifact must explicitly carry
-		// the unavailable flag, and the legacy identity must be set.
+		if !LegacyOnlyRepositories[m.Repository] {
+			return fmt.Errorf("model.repository: %q is not in the legacy allowlist; cannot use sourceRevisionUnavailable=true", m.Repository)
+		}
 		if m.LegacyIdentity == "" {
 			return errors.New("model.legacyIdentity: required when sourceRevisionUnavailable=true")
 		}
-		for _, a := range m.Artifacts {
-			if !a.SourceRevisionUnavailable {
-				return fmt.Errorf("model.artifacts[%s]: must carry sourceRevisionUnavailable=true when model is legacy", a.Name)
-			}
+		if err := validateArtifacts("model", m.Artifacts, true); err != nil {
+			return err
 		}
 	} else {
 		if !gitHeadPattern.MatchString(m.SourceRevision) {
 			return fmt.Errorf("model.sourceRevision: required lowercase hex (7-40 chars), got %q", m.SourceRevision)
 		}
-		for _, a := range m.Artifacts {
-			if !sha256Pattern.MatchString(a.SHA256) {
-				return fmt.Errorf("model.artifacts[%s].sha256: must be 64-char lowercase hex", a.Name)
-			}
+		if err := validateArtifacts("model", m.Artifacts, false); err != nil {
+			return err
 		}
 	}
 	if m.Dimension <= 0 {
@@ -273,9 +373,45 @@ func validateModel(m ModelRecord) error {
 	return nil
 }
 
+func validateTokenizer(t TokenizerRecord) error {
+	if t.Repository == "" {
+		return errors.New("tokenizer.repository: required")
+	}
+	if t.SourceRevisionUnavailable {
+		if err := validateArtifacts("tokenizer", t.Artifacts, true); err != nil {
+			return err
+		}
+	} else {
+		if !gitHeadPattern.MatchString(t.SourceRevision) {
+			return fmt.Errorf("tokenizer.sourceRevision: required lowercase hex (7-40 chars), got %q", t.SourceRevision)
+		}
+		if err := validateArtifacts("tokenizer", t.Artifacts, false); err != nil {
+			return err
+		}
+	}
+	if t.TokenizerIDString == "" {
+		return errors.New("tokenizer.tokenizerIdString: required")
+	}
+	return nil
+}
+
 func validateRuntime(r RuntimeRecord) error {
 	if r.HostOS == "" {
 		return errors.New("runtime.hostOs: required")
+	}
+	if r.HostKernel == "" {
+		return errors.New("runtime.hostKernel: required")
+	}
+	if r.CPU == "" {
+		return errors.New("runtime.cpu: required")
+	}
+	switch r.GPU {
+	case GPUNone, GPUArcA770, GPURadeonRX, GPUNVIDIA, GPUOther:
+		// ok
+	case "":
+		return errors.New("runtime.gpu: required (use \"none\" for absent hardware)")
+	default:
+		return fmt.Errorf("runtime.gpu: unknown value %q", r.GPU)
 	}
 	if r.GoRuntime == "" {
 		return errors.New("runtime.goRuntime: required")
@@ -298,9 +434,8 @@ func validateFrozenInputs(f FrozenInputs) error {
 			return fmt.Errorf("frozenInputs.fixtureHashes[%s]: must be 64-char lowercase hex, got %q", k, v)
 		}
 	}
-	if len(f.CandidateOrder) == 0 {
-		return errors.New("frozenInputs.candidateOrder: required")
-	}
+	// candidateOrder may be empty for templates or initial-state
+	// envelopes; partition validation still rejects dropped rows.
 	return nil
 }
 
@@ -321,16 +456,49 @@ func validateGitHubTransport(g GitHubTransport) error {
 	default:
 		return fmt.Errorf("githubTransport.authClass: must be one of {anonymous, gh-default, opaque}, got %q", g.AuthClass)
 	}
-	if g.EndpointFamily == "" {
-		return errors.New("githubTransport.endpointFamily: required")
+	if g.APIVersion == "" {
+		return errors.New("githubTransport.apiVersion: required")
 	}
-	if g.CacheState == "" {
+	switch g.EndpointFamily {
+	case EndpointREST, EndpointGraphQL, EndpointMixed:
+		// ok
+	case "":
+		return errors.New("githubTransport.endpointFamily: required")
+	default:
+		return fmt.Errorf("githubTransport.endpointFamily: unknown value %q", g.EndpointFamily)
+	}
+	switch g.CacheState {
+	case CacheCold, CacheWarm, CacheMixed:
+		// ok
+	case "":
 		return errors.New("githubTransport.cacheState: required")
+	default:
+		return fmt.Errorf("githubTransport.cacheState: unknown value %q", g.CacheState)
 	}
 	return nil
 }
 
-func validateMeasurements(m Measurements, topLevel []FailureRow) error {
+func validateRanks(rcs []RankedCandidate) error {
+	seen := make(map[string]bool, len(rcs))
+	for i, r := range rcs {
+		if r.ID == "" {
+			return fmt.Errorf("rankedCandidates[%d].id: required", i)
+		}
+		if seen[r.ID] {
+			return fmt.Errorf("rankedCandidates[%d].id: duplicate %q", i, r.ID)
+		}
+		seen[r.ID] = true
+		if math.IsNaN(r.Score) || math.IsInf(r.Score, 0) {
+			return fmt.Errorf("rankedCandidates[%d].score: must be finite, got %v", i, r.Score)
+		}
+		if r.Tier < 0 {
+			return fmt.Errorf("rankedCandidates[%d].tier: must be >= 0, got %d", i, r.Tier)
+		}
+	}
+	return nil
+}
+
+func validateMeasurements(m Measurements) error {
 	if m.WallTimeMS < 0 {
 		return errors.New("measurements.wallTimeMs: must be >= 0")
 	}
@@ -346,34 +514,102 @@ func validateMeasurements(m Measurements, topLevel []FailureRow) error {
 	if m.PeakRSSMiB < 0 || m.PeakVRAMMiB < 0 {
 		return errors.New("measurements: rss/vram must be >= 0")
 	}
-	// W0.1 failure-row retention rule. TotalCandidates - SuccessfulRows
-	// must equal the count of failure rows in BOTH the coverage section
-	// and the top-level FailedRows (these are duplicate views of the
-	// same ledger, kept side-by-side for review-tool convenience).
-	missing := m.Coverage.MissingRows
-	expected := len(m.Coverage.FailureRows) + len(missing)
-	got := m.Coverage.TotalCandidates - m.Coverage.SuccessfulRows
-	if got != expected {
-		return fmt.Errorf("measurements.coverage: totalCandidates=%d - successfulRows=%d = %d, but coverage reports %d failures + %d missing rows (%d total). Dropped failure rows are forbidden",
-			m.Coverage.TotalCandidates, m.Coverage.SuccessfulRows, got,
-			len(m.Coverage.FailureRows), len(missing), expected)
+	return nil
+}
+
+// validateCoveragePartition derives totals from the candidate-id
+// partition: every frozen candidate must appear exactly once as a
+// ranked row, a failure row, or a missing row. Unknown IDs and
+// duplicates are rejected.
+func validateCoveragePartition(m Manifest) error {
+	expected := make(map[string]bool, len(m.FrozenInputs.CandidateOrder))
+	for _, id := range m.FrozenInputs.CandidateOrder {
+		expected[id] = true
 	}
-	if len(topLevel) != expected {
-		return fmt.Errorf("measurements.coverage: top-level failedRows has %d entries, expected %d (matching the coverage ledger)",
-			len(topLevel), expected)
+	seen := make(map[string]string, len(m.FrozenInputs.CandidateOrder))
+	for _, r := range m.RankedCandidates {
+		if !expected[r.ID] {
+			return fmt.Errorf("coverage partition: ranked id %q is not in frozenInputs.candidateOrder", r.ID)
+		}
+		if prev, dup := seen[r.ID]; dup {
+			return fmt.Errorf("coverage partition: ranked id %q appears twice (prev=%q)", r.ID, prev)
+		}
+		seen[r.ID] = "ranked"
+	}
+	for _, f := range m.Measurements.Coverage.FailureRows {
+		if !expected[f.CandidateID] {
+			return fmt.Errorf("coverage partition: failure id %q is not in frozenInputs.candidateOrder", f.CandidateID)
+		}
+		if prev, dup := seen[f.CandidateID]; dup {
+			return fmt.Errorf("coverage partition: id %q appears in both ranked and failure (prev=%q)", f.CandidateID, prev)
+		}
+		if math.IsNaN(f.Score) || math.IsInf(f.Score, 0) {
+			return fmt.Errorf("coverage partition: failure %q has non-finite score %v", f.CandidateID, f.Score)
+		}
+		seen[f.CandidateID] = "failure"
+	}
+	for _, m := range m.Measurements.Coverage.MissingRows {
+		if !expected[m.CandidateID] {
+			return fmt.Errorf("coverage partition: missing id %q is not in frozenInputs.candidateOrder", m.CandidateID)
+		}
+		if prev, dup := seen[m.CandidateID]; dup {
+			return fmt.Errorf("coverage partition: id %q appears twice (prev=%q)", m.CandidateID, prev)
+		}
+		seen[m.CandidateID] = "missing"
+	}
+	// Every frozen candidate must appear exactly once.
+	if len(seen) != len(expected) {
+		var missing []string
+		for id := range expected {
+			if _, ok := seen[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		sort.Strings(missing)
+		return fmt.Errorf("coverage partition: %d candidate(s) missing from ranked/failure/missing ledger: %v",
+			len(missing), missing)
+	}
+	// Totals must match the partition. We trust the ledger, not the
+	// caller-supplied counts.
+	if got := len(m.RankedCandidates); m.Measurements.Coverage.SuccessfulRows != got {
+		return fmt.Errorf("measurements.coverage.successfulRows=%d does not match len(rankedCandidates)=%d",
+			m.Measurements.Coverage.SuccessfulRows, got)
+	}
+	if got := len(m.FrozenInputs.CandidateOrder); m.Measurements.Coverage.TotalCandidates != got {
+		return fmt.Errorf("measurements.coverage.totalCandidates=%d does not match len(frozenInputs.candidateOrder)=%d",
+			m.Measurements.Coverage.TotalCandidates, got)
+	}
+	return nil
+}
+
+// validateFailedRowsConsistency ensures the top-level FailedRows
+// mirror the coverage ledger (attempted + missing) by candidate ID.
+func validateFailedRowsConsistency(m Manifest) error {
+	want := make(map[string]bool, len(m.Measurements.Coverage.FailureRows)+len(m.Measurements.Coverage.MissingRows))
+	for _, f := range m.Measurements.Coverage.FailureRows {
+		want[f.CandidateID] = true
+	}
+	for _, mi := range m.Measurements.Coverage.MissingRows {
+		want[mi.CandidateID] = true
+	}
+	if len(m.FailedRows) != len(want) {
+		return fmt.Errorf("failedRows: top-level has %d entries, expected %d (matching coverage.ledger)",
+			len(m.FailedRows), len(want))
+	}
+	got := make(map[string]bool, len(m.FailedRows))
+	for _, f := range m.FailedRows {
+		got[f.CandidateID] = true
+		if !want[f.CandidateID] {
+			return fmt.Errorf("failedRows: top-level entry for %q is not in the coverage ledger", f.CandidateID)
+		}
 	}
 	return nil
 }
 
 // --- deterministic subset hashing ---------------------------------------
 
-// DeterministicSubset returns a copy of m that omits every
-// nondeterministic measurement (wall time, p50, p95, RSS/VRAM,
-// artifact-download bytes). Two runs with identical inputs produce
-// identical DeterministicSubset byte-for-byte; timings vary freely.
-//
-// The subset is still a valid Manifest for validation; only the
-// "measured" fields are zeroed.
+// DeterministicSubset returns m with all nondeterministic measurements
+// (wall time, p50, p95, RSS, VRAM) zeroed.
 func DeterministicSubset(m Manifest) Manifest {
 	out := m
 	out.Measurements = Measurements{
@@ -383,49 +619,44 @@ func DeterministicSubset(m Manifest) Manifest {
 	return out
 }
 
-// DeterministicHash returns the SHA-256 of the canonical JSON encoding of
-// the deterministic subset of m. Useful for cache-keying and
-// reproducibility assertions.
-func DeterministicHash(m Manifest) string {
+// DeterministicHash returns the SHA-256 of the canonical JSON encoding
+// of the deterministic subset of m. Returns an error rather than an
+// empty string so encoding failure cannot masquerade as a stable hash.
+func DeterministicHash(m Manifest) (string, error) {
 	subset := DeterministicSubset(m)
 	raw, err := json.Marshal(subset)
 	if err != nil {
-		// Marshalling our own type cannot fail in practice; return the
-		// empty string so callers fall through to ad-hoc handling.
-		return ""
+		return "", fmt.Errorf("DeterministicHash: marshal: %w", err)
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
-// HashString is a small helper for non-Manifest callers that already have
-// a canonical byte slice.
-func HashString(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// SortFailedRows is the canonical ordering for top-level FailedRows so
-// repeated runs emit byte-identical JSON.
+// SortFailedRows sorts FailureRows by (candidate ID, kind).
 func SortFailedRows(rows []FailureRow) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		if rows[i].CandidateID != rows[j].CandidateID {
 			return rows[i].CandidateID < rows[j].CandidateID
 		}
-		return rows[i].Kind < rows[j].Kind
+		if rows[i].Kind != rows[j].Kind {
+			return rows[i].Kind < rows[j].Kind
+		}
+		if rows[i].Score != rows[j].Score {
+			return rows[i].Score < rows[j].Score
+		}
+		return rows[i].Detail < rows[j].Detail
 	})
 }
 
-// SortMissingRows is the canonical ordering for MissingRows.
+// SortMissingRows sorts MissingRows by candidate ID.
 func SortMissingRows(rows []MissingRow) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		return rows[i].CandidateID < rows[j].CandidateID
 	})
 }
 
-// sortStringList returns a sorted copy of the input. nil stays nil and
-// an empty slice stays non-nil so the validator's distinction between
-// "absent" (nil) and "explicit empty" ([]) survives the sort.
+// sortStringList returns a sorted copy. nil stays nil; empty stays
+// non-nil empty.
 func sortStringList(in []string) []string {
 	if in == nil {
 		return nil
@@ -444,16 +675,13 @@ func ProvenanceDirtySorted(p Provenance) Provenance {
 }
 
 // MustNotContainCredentials scans a string for known GitHub credential
-// patterns. Returns a non-nil error if any are found. Used by callers
-// (e.g. the harness) to enforce the W0.1 "no PATs/tokens in artifacts"
-// rule.
+// patterns.
 func MustNotContainCredentials(field, s string) error {
 	for _, prefix := range []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"} {
 		if strings.Contains(s, prefix) {
 			return fmt.Errorf("%s: contains GitHub credential prefix %q", field, prefix)
 		}
 	}
-	// Bearer token pattern.
 	if strings.Contains(s, "Bearer ") || strings.Contains(s, "Basic ") {
 		return fmt.Errorf("%s: contains HTTP credential scheme", field)
 	}

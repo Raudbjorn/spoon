@@ -3,16 +3,22 @@
 // package), and a deterministic JSON encoder so two repeated runs with
 // the same inputs emit byte-identical deterministic output.
 //
-// The harness is intentionally side-effect-free at the import level:
-// every function returns a value or an error. File I/O lives behind
-// Write, which writes atomically (temp file + rename) so an
-// interrupted run cannot leave a half-written manifest on disk.
+// W0.1 collection seam:
+//
+//	HashFixture(path)              SHA-256 of a real file
+//	HashArtifactBytes(name, b)     SHA-256 of an in-memory artifact
+//	ScoreFixture(...)              deterministic fixture scorer
+//	Render(inputs, measurements)   assemble + validate Manifest
 package harness
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,36 +36,112 @@ type Inputs struct {
 	GoVersion        string
 	ModuleVersions   map[string]string
 	Model            manifest.ModelRecord
+	Tokenizer        manifest.TokenizerRecord
 	Runtime          manifest.RuntimeRecord
 	FrozenInputs     manifest.FrozenInputs
 	GitHubTransport  manifest.GitHubTransport
 	RankedCandidates []RankedCandidate
 }
 
-// RankedCandidate is one row of the experiment's deterministic output.
-// Score is the canonical ranking metric; Tier is an optional
-// coarse-grained band (1..3) carried through for downstream heat code.
+// RankedCandidate mirrors manifest.RankedCandidate. Defined here so
+// callers can build the run envelope without importing manifest
+// directly.
 type RankedCandidate struct {
 	ID    string  `json:"id"`
 	Score float64 `json:"score"`
 	Tier  int     `json:"tier"`
 }
 
-// Render assembles a Manifest from deterministic Inputs and the
-// nondeterministic Measurements slice, sorts every collection into a
-// canonical order, validates the result, and returns it. Two calls with
-// identical inputs and identical measurements produce byte-identical
-// JSON (see MarshalCanonical).
+// HashFixture reads a real file from disk and returns its SHA-256
+// (64-char lowercase hex). This is the binding collection seam for
+// the W0.1 acceptance test: the determinism proof must read the
+// actual fixture bytes, not compare duplicated placeholder strings.
+func HashFixture(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("HashFixture: %s: %w", path, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("HashFixture: %s: copy: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashArtifactBytes returns the SHA-256 of an in-memory artifact.
+func HashArtifactBytes(name string, b []byte) string {
+	h := sha256.New()
+	h.Write([]byte(name))
+	h.Write([]byte{0})
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ScoreFunc is a deterministic fixture scorer. It receives the
+// fixture bytes and a candidate identifier and returns the candidate's
+// score. Implementations must be deterministic: same bytes + same id
+// => same score. They must NOT touch the filesystem, network, or
+// wall-clock.
+type ScoreFunc func(candidateID string, fixture []byte) (score float64, tier int, err error)
+
+// ScoreFixtures runs the deterministic scorer across every frozen
+// candidate, returning the corresponding manifest rows. The fixture
+// bytes are loaded once from disk; the scorer is called once per
+// candidate in the order specified by FrozenInputs.CandidateOrder.
+//
+// Errors are classified:
+//
+//   - err is nil => ranked row with the returned score/tier.
+//   - err is non-nil => FailureRow carrying the error message.
+//   - the candidate is in MissingIDs (caller pre-classified) =>
+//     MissingRow.
+//
+// The scorer is the binding determinism boundary: identical fixture
+// bytes and identical candidate IDs must produce identical ranked
+// rows across runs.
+func ScoreFixtures(fixturePath string, candidateOrder []string, missingIDs []string, scorer ScoreFunc) (ranked []RankedCandidate, failures []manifest.FailureRow, missing []manifest.MissingRow, err error) {
+	fixtureBytes, err := os.ReadFile(fixturePath)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("ScoreFixtures: read %s: %w", fixturePath, err)
+	}
+	missingSet := make(map[string]bool, len(missingIDs))
+	for _, id := range missingIDs {
+		missingSet[id] = true
+	}
+	for _, id := range candidateOrder {
+		if missingSet[id] {
+			missing = append(missing, manifest.MissingRow{CandidateID: id, Reason: "pre-classified missing"})
+			continue
+		}
+		score, tier, scoreErr := scorer(id, fixtureBytes)
+		if scoreErr != nil {
+			failures = append(failures, manifest.FailureRow{
+				CandidateID: id,
+				Kind:        "scorer_error",
+				Detail:      scoreErr.Error(),
+				Tier:        0,
+			})
+			continue
+		}
+		ranked = append(ranked, RankedCandidate{ID: id, Score: score, Tier: tier})
+	}
+	return ranked, failures, missing, nil
+}
+
+// Render assembles a Manifest from Inputs and the nondeterministic
+// Measurements, sorts every collection into canonical order, validates
+// the result, and returns it.
 func Render(in Inputs, measurements manifest.Measurements) (manifest.Manifest, error) {
 	if in.GitHubTransport.AuthClass == "opaque" && in.GitHubTransport.AuthOpaqueID == "" {
-		return manifest.Manifest{}, fmt.Errorf("harness: authClass=opaque requires a non-empty authOpaqueId")
+		return manifest.Manifest{}, errors.New("harness: authClass=opaque requires a non-empty authOpaqueId")
 	}
 	if in.GitHubTransport.AuthOpaqueID != "" {
 		if err := identity.MustNotContainAuthMaterial("githubTransport.authOpaqueId", in.GitHubTransport.AuthOpaqueID); err != nil {
 			return manifest.Manifest{}, err
 		}
 	}
-	// Sort ranked candidates deterministically: score desc, then id asc.
+	// Sort ranked candidates by score desc, then id asc.
 	ranked := append([]RankedCandidate(nil), in.RankedCandidates...)
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].Score != ranked[j].Score {
@@ -68,29 +150,60 @@ func Render(in Inputs, measurements manifest.Measurements) (manifest.Manifest, e
 		return ranked[i].ID < ranked[j].ID
 	})
 
+	coverage := measurements.Coverage
+	manifest.SortFailedRows(coverage.FailureRows)
+	manifest.SortMissingRows(coverage.MissingRows)
+	// The top-level FailedRows mirror is constructed from BOTH the
+	// failure ledger and the missing ledger. The validator compares
+	// IDs, not counts.
+	failedRows := buildTopLevelFailedRows(coverage.FailureRows, coverage.MissingRows)
+	manifest.SortFailedRows(failedRows)
+
 	m := manifest.Manifest{
-		SchemaVersion:    manifest.SchemaVersion,
-		Provenance:       manifest.ProvenanceDirtySorted(manifest.Provenance(in.p())),
-		Model:            in.Model,
-		Runtime:          in.Runtime,
-		FrozenInputs:     in.FrozenInputs,
-		GitHubTransport:  in.GitHubTransport,
-		Measurements:     measurements,
-		FailedRows:       append([]manifest.FailureRow(nil), measurements.Coverage.FailureRows...),
+		SchemaVersion: manifest.SchemaVersion,
+		Provenance: manifest.ProvenanceDirtySorted(manifest.Provenance{
+			ResearchSHA: in.ResearchSHA, GitHEAD: in.GitHEAD, DirtyPaths: in.DirtyPaths,
+			GoVersion: in.GoVersion, ModuleVersions: in.ModuleVersions,
+		}),
+		Model:           in.Model,
+		Tokenizer:       in.Tokenizer,
+		Runtime:         in.Runtime,
+		FrozenInputs:    in.FrozenInputs,
+		GitHubTransport: in.GitHubTransport,
+		Measurements: manifest.Measurements{
+			WallTimeMS:            measurements.WallTimeMS,
+			P50MS:                 measurements.P50MS,
+			P95MS:                 measurements.P95MS,
+			PeakRSSMiB:            measurements.PeakRSSMiB,
+			PeakVRAMMiB:           measurements.PeakVRAMMiB,
+			ArtifactDownloadBytes: measurements.ArtifactDownloadBytes,
+			Coverage:              coverage,
+		},
+		FailedRows:       failedRows,
 		RankedCandidates: toManifestCandidates(ranked),
 	}
-	// Sort the top-level FailedRows into canonical order so the JSON
-	// encoding is byte-stable across runs.
-	manifest.SortFailedRows(m.FailedRows)
-	manifest.SortMissingRows(m.Measurements.Coverage.MissingRows)
 	if err := manifest.Validate(m); err != nil {
 		return manifest.Manifest{}, err
 	}
 	return m, nil
 }
 
-// helper: convert harness.RankedCandidate to manifest.RankedCandidate so
-// the schema's encoding tags apply.
+func buildTopLevelFailedRows(failures []manifest.FailureRow, missing []manifest.MissingRow) []manifest.FailureRow {
+	out := make([]manifest.FailureRow, 0, len(failures)+len(missing))
+	for _, f := range failures {
+		out = append(out, f)
+	}
+	for _, mi := range missing {
+		out = append(out, manifest.FailureRow{
+			CandidateID: mi.CandidateID,
+			Kind:        "missing",
+			Detail:      mi.Reason,
+			Tier:        0,
+		})
+	}
+	return out
+}
+
 func toManifestCandidates(in []RankedCandidate) []manifest.RankedCandidate {
 	out := make([]manifest.RankedCandidate, len(in))
 	for i, r := range in {
@@ -99,9 +212,7 @@ func toManifestCandidates(in []RankedCandidate) []manifest.RankedCandidate {
 	return out
 }
 
-// MarshalCanonical emits the manifest as a single line of JSON with
-// sorted map keys. Two renders with equal inputs always produce equal
-// bytes.
+// MarshalCanonical emits the manifest as a single line of JSON.
 func MarshalCanonical(m manifest.Manifest) (string, error) {
 	buf := &bytes.Buffer{}
 	enc := json.NewEncoder(buf)
@@ -109,7 +220,6 @@ func MarshalCanonical(m manifest.Manifest) (string, error) {
 	if err := enc.Encode(m); err != nil {
 		return "", fmt.Errorf("marshal: %w", err)
 	}
-	// Encoder always appends a trailing newline; strip it.
 	out := buf.Bytes()
 	if len(out) > 0 && out[len(out)-1] == '\n' {
 		out = out[:len(out)-1]
@@ -117,14 +227,13 @@ func MarshalCanonical(m manifest.Manifest) (string, error) {
 	return string(out), nil
 }
 
-// DeterministicHash is a re-export of manifest.DeterministicHash for
-// callers who want a single import path.
-func DeterministicHash(m manifest.Manifest) string {
+// DeterministicHash re-exports manifest.DeterministicHash and surfaces
+// the error rather than swallowing it.
+func DeterministicHash(m manifest.Manifest) (string, error) {
 	return manifest.DeterministicHash(m)
 }
 
 // Write renders the manifest and writes it atomically to <dir>/<name>.
-// Returns the final on-disk path.
 func Write(dir, name string, in Inputs, measurements manifest.Measurements) (string, error) {
 	m, err := Render(in, measurements)
 	if err != nil {
@@ -167,31 +276,7 @@ func Write(dir, name string, in Inputs, measurements manifest.Measurements) (str
 	return final, nil
 }
 
-// readAll is exported for tests only.
-func readAll(path string) ([]byte, error) {
+// ReadFile is exported for tests that need to read the written file.
+func ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
-}
-
-// InputsToProvenance converts the harness's Inputs into a
-// manifest.Provenance, applying canonical sorting for the DirtyPaths
-// slice.
-func (in Inputs) p() provenanceRaw {
-	return provenanceRaw{
-		ResearchSHA:    in.ResearchSHA,
-		GitHEAD:        in.GitHEAD,
-		DirtyPaths:     in.DirtyPaths,
-		GoVersion:      in.GoVersion,
-		ModuleVersions: in.ModuleVersions,
-	}
-}
-
-// provenanceRaw is the input-side view of Provenance. It exists so the
-// Render path can apply the canonical sort before the type becomes a
-// manifest.Provenance.
-type provenanceRaw struct {
-	ResearchSHA    string
-	GitHEAD        string
-	DirtyPaths     []string
-	GoVersion      string
-	ModuleVersions map[string]string
 }
