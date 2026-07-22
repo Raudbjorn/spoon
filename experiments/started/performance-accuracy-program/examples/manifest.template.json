@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "w0.1/v1",
+  "provenance": {
+    "researchSha": "37f2b5c430a412b7ea9cb50d3560a2b84f8dc53e84a18817dae771056dde881f",
+    "gitHead": "37c01acd03be78d67a5846410c40fc1a4af3fb15",
+    "dirtyPaths": [],
+    "goVersion": "go1.26.2 linux/amd64",
+    "moduleVersions": {
+      "github.com/svnbjrn/spoon": "new-research/37c01acd"
+    }
+  },
+  "model": {
+    "repository": "BAAI/bge-small-en-v1.5",
+    "sourceRevision": "5dcac1c510c1ca9d15b1e8a6e6f1d4b3b7e1e0aa",
+    "sourceRevisionUnavailable": false,
+    "artifacts": [
+      {
+        "name": "model.onnx",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "bytes": 1048576
+      }
+    ],
+    "dimension": 384,
+    "precision": "fp16",
+    "outputTensor": "last_hidden_state",
+    "outputRank": 3,
+    "normalization": "l2",
+    "maxTokens": 512,
+    "truncation": "end",
+    "poolContract": "mean",
+    "modelIdString": "BAAI/bge-small-en-v1.5@5dcac1c:fp16:384:mean:last_hidden_state:512:end:l2"
+  },
+  "runtime": {
+    "hostOs": "linux",
+    "hostKernel": "7.1.3-273-tkg-bore",
+    "cpu": "AMD Ryzen 9 7900X3D",
+    "gpu": "Intel Arc A770",
+    "goRuntime": "go1.26.2",
+    "batchSize": 1,
+    "coldStart": true,
+    "concurrency": 1
+  },
+  "frozenInputs": {
+    "fixtureHashes": {
+      "judgments_bubbletea.json": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+    },
+    "candidateOrder": ["repo/a", "repo/b", "repo/c"],
+    "seed": 42
+  },
+  "githubTransport": {
+    "apiVersion": "2022-11-28",
+    "authClass": "gh-default",
+    "endpointFamily": "rest",
+    "cacheState": "cold"
+  },
+  "measurements": {
+    "wallTimeMs": 0,
+    "p50Ms": 0,
+    "p95Ms": 0,
+    "peakRssMib": 0,
+    "peakVramMib": 0,
+    "artifactDownloadBytes": 0,
+    "coverage": {
+      "totalCandidates": 0,
+      "successfulRows": 0,
+      "missingRows": [],
+      "failureRows": []
+    }
+  },
+  "failedRows": [],
+  "rankedCandidates": []
+}
