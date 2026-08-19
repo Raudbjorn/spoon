@@ -22,6 +22,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/eval"
 	"github.com/svnbjrn/spoon/internal/forksops"
 	gh "github.com/svnbjrn/spoon/internal/github"
+	"github.com/svnbjrn/spoon/internal/heat"
 )
 
 func runEval(args []string) int { return runEvalWith(args, os.Stdout, os.Stderr) }
@@ -34,6 +35,7 @@ func runEvalWith(args []string, stdout, stderr io.Writer) int {
 
 func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string) int {
 	var repoArg, judgmentsPath string
+	rankProb := false
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
 	forgeHost := effective.Forge.Host.Value
 	opts := forksops.Options{
@@ -55,6 +57,11 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 			judgmentsPath = args[i]
 		case "--no-cluster":
 			opts.Cluster.Enabled = false
+		case "--rank-prob":
+			// Prototype: bootstrap a rank-probability + SUCRA confidence over
+			// the heat scores and attach it to the report. Off by default so the
+			// standard eval output is unchanged.
+			rankProb = true
 		case "--cluster-top":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--cluster-top requires a value", agentio.RemediationBadInput("forks", "eval")).Emit(stderr)
@@ -159,6 +166,7 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 	// drain the upstream channel, but the cost is bounded by the
 	// per-fork budget reserve — see forksops.Stream's ctx wiring.
 	rows := make([]eval.ScoredFork, 0, len(jtmt.Forks))
+	var rankInputs []heat.RankInput // only populated when --rank-prob is set
 	for r := range ch {
 		if r.ClusterSkip != nil {
 			emitClusterWarning(stderr, r.ClusterSkip)
@@ -175,9 +183,30 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 			Novelty:   r.Heat.NoveltyScore,
 			Score:     r.Heat.Score,
 		})
+		if rankProb {
+			rankInputs = append(rankInputs, heat.RankInput{
+				ID:         r.Fork.ID,
+				Score:      r.Heat.Score,
+				Components: r.Heat.Components,
+			})
+		}
 	}
 	report := eval.Compute(repo, rows, jtmt)
-	if err := writeDataJSON(stdout, report); err != nil {
+
+	// Default output is the bare report (unchanged). --rank-prob wraps it with
+	// the bootstrap rank-probability section so existing consumers are not
+	// affected unless they ask for it.
+	var payload any = report
+	if rankProb {
+		payload = struct {
+			Report          any                    `json:"report"`
+			RankProbability []heat.RankProbability `json:"rankProbability"`
+		}{
+			Report:          report,
+			RankProbability: heat.BootstrapRankProbability(rankInputs, heat.DefaultRankProbabilityOptions()),
+		}
+	}
+	if err := writeDataJSON(stdout, payload); err != nil {
 		return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 	}
 	return 0
