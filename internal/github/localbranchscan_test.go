@@ -509,12 +509,25 @@ func TestScanBranchesLocal_RealGit_PicksNewestBranch(t *testing.T) {
 	run(workPath, "remote", "add", "fork", forkPath)
 	run(workPath, "push", "-q", "fork", "main") // fork's default branch == upstream, frozen
 
+	// Each feature branch writes real tracked content, so its tip tree
+	// diverges from the merge-base tree -- an empty commit would be dropped by
+	// the net-zero (tree-OID) filter as carrying nothing to integrate.
+	writeFile := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(workPath, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		run(workPath, "add", "-A")
+	}
+
 	run(workPath, "checkout", "-q", "-b", "feature-old")
+	writeFile("old.txt", "older attempt\n")
 	commitAt(workPath, "2025-01-01T00:00:00", "c2: older attempt")
 	run(workPath, "push", "-q", "fork", "feature-old")
 
 	run(workPath, "checkout", "-q", "main")
 	run(workPath, "checkout", "-q", "-b", "feature-new")
+	writeFile("new.txt", "newer work\n")
 	commitAt(workPath, "2026-06-01T00:00:00", "c3: newer work")
 	run(workPath, "push", "-q", "fork", "feature-new")
 
@@ -564,4 +577,124 @@ func (f fileURLRunner) Run(ctx context.Context, dir string, args ...string) ([]b
 		}
 	}
 	return execGitRunner{}.Run(ctx, dir, rewritten...)
+}
+
+func TestTipTreeMatchesBase_NetZeroDetected(t *testing.T) {
+	fr := &fakeGitRunner{responses: map[string]fakeResponse{
+		"rev-parse fork/feat^{tree}": {out: []byte("tree_same\n")},
+		"rev-parse sha_mb^{tree}":    {out: []byte("tree_same\n")},
+	}}
+	match, err := tipTreeMatchesBase(context.Background(), fr, "/scratch", "sha_mb", "feat")
+	if err != nil {
+		t.Fatalf("tipTreeMatchesBase: %v", err)
+	}
+	if !match {
+		t.Error("identical tip and base tree OIDs must report a net-zero match")
+	}
+}
+
+func TestTipTreeMatchesBase_DivergentContent(t *testing.T) {
+	fr := &fakeGitRunner{responses: map[string]fakeResponse{
+		"rev-parse fork/feat^{tree}": {out: []byte("tree_a\n")},
+		"rev-parse sha_mb^{tree}":    {out: []byte("tree_b\n")},
+	}}
+	match, err := tipTreeMatchesBase(context.Background(), fr, "/scratch", "sha_mb", "feat")
+	if err != nil {
+		t.Fatalf("tipTreeMatchesBase: %v", err)
+	}
+	if match {
+		t.Error("different tree OIDs must not report a net-zero match")
+	}
+}
+
+// An unresolved (empty) OID must surface as an error so the caller fails open
+// and keeps the branch, rather than treating "" == "" as a spurious match.
+func TestTipTreeMatchesBase_EmptyOIDIsError(t *testing.T) {
+	fr := &fakeGitRunner{} // every rev-parse returns the default empty output
+	if _, err := tipTreeMatchesBase(context.Background(), fr, "/scratch", "sha_mb", "feat"); err == nil {
+		t.Fatal("want an error when a tree OID resolves empty, got nil")
+	}
+}
+
+// Same injection guard probeAhead carries: the untrusted branch name only ever
+// reaches git prefixed "fork/" and suffixed "^{tree}", so it cannot be read as
+// an option (the resulting arg cannot start with "-").
+func TestTipTreeMatchesBase_HostileBranchNameNeverBarePositionalArg(t *testing.T) {
+	const hostile = "--output=/tmp/pwned"
+	fr := &fakeGitRunner{responses: map[string]fakeResponse{
+		"rev-parse fork/" + hostile + "^{tree}": {out: []byte("tree_same\n")},
+		"rev-parse sha_mb^{tree}":               {out: []byte("tree_same\n")},
+	}}
+	if _, err := tipTreeMatchesBase(context.Background(), fr, "/scratch", "sha_mb", hostile); err != nil {
+		t.Fatalf("tipTreeMatchesBase: %v", err)
+	}
+	for _, cmd := range fr.cmds {
+		for _, arg := range cmd {
+			if arg == hostile {
+				t.Fatalf("hostile branch name appeared as a bare positional arg in %v", cmd)
+			}
+			if strings.HasPrefix(arg, "--output") {
+				t.Fatalf("hostile branch name was interpretable as a git option in %v", cmd)
+			}
+		}
+	}
+}
+
+// A branch ahead by commit count but whose tip tree equals the merge-base tree
+// carries no net content: it must be dropped before any REST tipUpstreamed/
+// FetchCompare call, leaving a clean (nil, nil) "no side-branch work" result.
+func TestScanBranchesLocal_DropsNetZeroBranch(t *testing.T) {
+	srv := scanTestServer(t, "up/stream", map[string]branchMeta{}) // any REST hit is an unknown-branch failure
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	fr := &fakeGitRunner{responses: map[string]fakeResponse{
+		forkTipsKey: forkTipsResponse(
+			"feature-x", "sha_x", "2026-06-01T00:00:00Z",
+		),
+		"merge-base upstream/main fork/feature-x": {out: []byte("sha_mb\n")},
+		"rev-list --count sha_mb..fork/feature-x": {out: []byte("2\n")},
+		"rev-parse fork/feature-x^{tree}":         {out: []byte("tree_same\n")},
+		"rev-parse sha_mb^{tree}":                 {out: []byte("tree_same\n")},
+	}}
+
+	scan, err := c.scanBranchesLocalWith(context.Background(), "up", "stream", "main", testFork(),
+		localScanOpts{runner: fr, gitAvailable: true})
+	if err != nil {
+		t.Fatalf("scanBranchesLocalWith: %v", err)
+	}
+	if scan != nil {
+		t.Errorf("net-zero branch must be dropped, got scan for %q", scan.Branch)
+	}
+}
+
+// A rev-parse failure during the tree check must not lose a genuine fork: the
+// filter fails open and the branch proceeds to the normal winner path.
+func TestScanBranchesLocal_TreeCheckErrorKeepsBranch(t *testing.T) {
+	srv := scanTestServer(t, "up/stream", map[string]branchMeta{
+		"feature-new": {ahead: 2, tipSHA: "sha_new", mergedPR: 0},
+	})
+	defer srv.Close()
+	c := newTestClient(t, srv)
+
+	fr := &fakeGitRunner{responses: map[string]fakeResponse{
+		forkTipsKey: forkTipsResponse(
+			"feature-new", "sha_new", "2026-06-01T00:00:00Z",
+		),
+		"merge-base upstream/main fork/feature-new":     {out: []byte("sha_mb_new\n")},
+		"rev-list --count sha_mb_new..fork/feature-new": {out: []byte("2\n")},
+		"rev-parse fork/feature-new^{tree}":             {err: errors.New("fatal: bad revision")},
+	}}
+
+	scan, err := c.scanBranchesLocalWith(context.Background(), "up", "stream", "main", testFork(),
+		localScanOpts{runner: fr, gitAvailable: true})
+	if err != nil {
+		t.Fatalf("scanBranchesLocalWith: %v", err)
+	}
+	if scan == nil {
+		t.Fatal("tree-check error must keep the branch, got nil scan")
+	}
+	if scan.Branch != "feature-new" {
+		t.Errorf("selected branch = %q, want feature-new (kept despite tree-check error)", scan.Branch)
+	}
 }
