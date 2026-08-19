@@ -254,8 +254,8 @@ type Model struct {
 	embedRunTotal       int
 	embedRunNote        string
 	embedMsgs           chan tea.Msg
-	embedProgressCtx    context.Context
-	embedProgressCancel context.CancelFunc
+	embedRunCtx         context.Context
+	embedRunCancel      context.CancelFunc
 
 	// autoIndexDone latches the automatic pass to once per fork list. Raising
 	// the tier ceiling re-enriches and produces a second enrichmentDoneMsg,
@@ -513,23 +513,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.embedRunNote = fmt.Sprintf("embedding %d forks...", msg.forks)
 		// Arm the progress pump only now, so a session that never embeds
 		// anything never spawns the goroutine.
-		return m, waitForClusterMsg(m.embedMsgs, m.embedProgressCtx)
+		return m, waitForClusterMsg(m.embedMsgs, m.embedRunCtx)
 
 	case embedProgressMsg:
 		if !m.embedRunning || msg.run != m.embedRunID {
 			return m, nil
 		}
 		m.embedRunNote = fmt.Sprintf("%s %d/%d", msg.provider, msg.indexed, msg.pending)
-		return m, waitForClusterMsg(m.embedMsgs, m.embedProgressCtx)
+		return m, waitForClusterMsg(m.embedMsgs, m.embedRunCtx)
 
 	case embedRunDoneMsg:
 		if msg.run != m.embedRunID {
 			return m, nil
 		}
 		m.embedRunning = false
-		if m.embedProgressCancel != nil {
-			m.embedProgressCancel()
-			m.embedProgressCancel = nil
+		if m.embedRunCancel != nil {
+			m.embedRunCancel()
+			m.embedRunCancel = nil
 		}
 		m.embedRunNote = ""
 		m.errMsg = describeEmbedResult(msg)

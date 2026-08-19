@@ -195,12 +195,16 @@ func (m *Model) startEmbedRunWith(all, useFast, useVoyage bool) tea.Cmd {
 	run := m.embedRunID
 	m.embedRunTotal = len(work)
 	m.embedMsgs = progress
-	m.embedProgressCtx, m.embedProgressCancel = context.WithCancel(parentCtx)
+	m.embedRunCtx, m.embedRunCancel = context.WithCancel(parentCtx)
+	runCtx := m.embedRunCtx
 
 	return tea.Batch(
 		func() tea.Msg { return embedRunStartedMsg{forks: len(work), run: run} },
 		func() tea.Msg {
-			ctx := context.Background()
+			// The run context, not context.Background(): quitting the TUI cancels
+			// lifecycleCtx, which cancels this, so in-flight embedding (and any
+			// billed Voyage calls) stops rather than running on past the UI.
+			ctx := runCtx
 
 			// Documents first. A fork the TUI has never persisted a document
 			// for has nothing to embed, and until recently that was every fork
