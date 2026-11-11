@@ -1,0 +1,243 @@
+package github
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/svnbjrn/spoon/internal/forge"
+)
+
+const relatedWorkBudget = 5 * time.Minute
+const maxRelatedRepos = 20
+const relatedAPIReserve = 0.10
+
+var relatedRepoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$`)
+
+// ParseRelatedRepos validates explicit names before any network or store access.
+func ParseRelatedRepos(values []string) ([]string, error) {
+	var result []string
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !relatedRepoPattern.MatchString(value) {
+			return nil, fmt.Errorf("--related-repo requires OWNER/REPO: %q", value)
+		}
+		name := strings.ToLower(value)
+		repo := strings.SplitN(name, "/", 2)[1]
+		if repo == "." || repo == ".." {
+			return nil, fmt.Errorf("invalid related repository: %q", value)
+		}
+		if !seen[name] {
+			result = append(result, name)
+			seen[name] = true
+		}
+	}
+	if len(result) > maxRelatedRepos {
+		return nil, fmt.Errorf("at most %d distinct --related-repo values are supported", maxRelatedRepos)
+	}
+	return result, nil
+}
+
+// ValidateRelatedTarget prevents broadcasting explicit candidates across topic runs.
+func ValidateRelatedTarget(repo, forgeFlag, forgeHost string) error {
+	if repo == "" || strings.HasPrefix(repo, "topic:") {
+		return fmt.Errorf("--related-repo requires one explicit GitHub upstream")
+	}
+	if forgeFlag != "" && forgeFlag != "github" {
+		return fmt.Errorf("--related-repo supports public github.com repositories only")
+	}
+	parsed, err := forge.Parse(forge.Config{RepoURL: repo, ForgeHost: forgeHost})
+	if err != nil {
+		return err
+	}
+	if parsed.Provider != forge.ProviderGitHub || !strings.EqualFold(parsed.Host, "github.com") {
+		return fmt.Errorf("--related-repo supports public github.com repositories only")
+	}
+	return nil
+}
+
+// ConfigureRelatedRepos configures a single invocation; callers must call it before listing.
+func (p *GHProvider) ConfigureRelatedRepos(values []string) error {
+	names, err := ParseRelatedRepos(values)
+	if err != nil {
+		return err
+	}
+	if len(names) > 0 && p.status.Host != "" && !strings.EqualFold(p.status.Host, "github.com") {
+		return fmt.Errorf("--related-repo supports github.com only")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.related = names
+	p.relatedRemaining = make(map[string]time.Duration)
+	p.relatedEvidence = make(map[string]*forge.RelationshipEvidence)
+	if p.relatedGate == nil {
+		p.relatedGate = make(chan struct{}, 1)
+	}
+	return nil
+}
+
+func (p *GHProvider) RelatedReposEnabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.related) > 0
+}
+
+func (p *GHProvider) inspectRelatedRepo(ctx context.Context, req relatedGitRequest) relatedGitResult {
+	select {
+	case p.relatedGate <- struct{}{}:
+	case <-ctx.Done():
+		return relatedGitResult{Status: "unverified", Reason: ctx.Err().Error()}
+	}
+	defer func() { <-p.relatedGate }()
+	p.mu.RLock()
+	remaining, ok := p.relatedRemaining[req.Candidate]
+	inspect := p.relatedInspect
+	p.mu.RUnlock()
+	if !ok {
+		remaining = relatedWorkBudget
+	}
+	if remaining <= 0 {
+		return relatedGitResult{Status: "unverified", Reason: "related repository Git budget exhausted"}
+	}
+	req.Budget = remaining
+	if inspect == nil {
+		inspect = inspectRelated
+	}
+	result := inspect(ctx, req)
+	p.mu.Lock()
+	p.relatedRemaining[req.Candidate] = remaining - result.Elapsed
+	p.mu.Unlock()
+	return result
+}
+
+type relatedMetadata struct {
+	ForkInfo
+	Private *bool `json:"private"`
+	IsFork  *bool `json:"fork"`
+}
+
+func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native []ForkInfo, report *forge.AcquisitionReport, out chan<- forge.ForkMsg) *forge.AcquisitionReport {
+	p.mu.Lock()
+	names := append([]string(nil), p.related...)
+	p.relatedEvidence = make(map[string]*forge.RelationshipEvidence)
+	baseline := p.sourceOwner + "/" + p.sourceRepo
+	baselineBranch := p.sourceDefaultBranch
+	p.mu.Unlock()
+	if len(names) == 0 {
+		return report
+	}
+	if report == nil {
+		report = &forge.AcquisitionReport{}
+	}
+	upstream := strings.ToLower(owner + "/" + repo)
+	nativeNames := map[string]bool{upstream: true}
+	nativeIDs := map[int64]bool{}
+	for _, f := range native {
+		nativeNames[strings.ToLower(f.FullName)] = true
+		if f.ID != 0 {
+			nativeIDs[f.ID] = true
+		}
+	}
+	var root relatedMetadata
+	var rootErr error
+	if p.Headroom() < relatedAPIReserve {
+		rootErr = forge.ErrRateReserve
+	} else {
+		rootErr = p.client.Get(ctx, "repos/"+upstream, &root)
+	}
+	p.mu.Lock()
+	p.relatedUpstreamDefault = root.DefaultBranch
+	p.mu.Unlock()
+	if baseline == "/" {
+		baseline, baselineBranch = upstream, root.DefaultBranch
+	}
+	for _, name := range names {
+		outcome := forge.RelatedRepoOutcome{Repository: name, ObservedAt: time.Now().UTC()}
+		switch {
+		case ctx.Err() != nil:
+			outcome.Status, outcome.Reason = "unverified", ctx.Err().Error()
+		case nativeNames[name]:
+			outcome.Status, outcome.Reason = "duplicate", "already present in the native inventory or is the upstream"
+		case rootErr != nil:
+			outcome.Status, outcome.Reason = "unverified", "upstream metadata unavailable: "+rootErr.Error()
+		case p.Headroom() < relatedAPIReserve:
+			outcome.Status, outcome.Reason = "unverified", "rate-limit reserve reached"
+		case root.Private == nil || *root.Private:
+			outcome.Status, outcome.Reason = "unsupported", "shared-ancestry verification requires a public upstream"
+		default:
+			var meta relatedMetadata
+			if err := p.client.Get(ctx, "repos/"+name, &meta); err != nil {
+				outcome.Status, outcome.Reason = "unverified", "candidate metadata unavailable: "+err.Error()
+			} else if meta.Private == nil || *meta.Private {
+				outcome.Status, outcome.Reason = "unsupported", "only public candidates are supported"
+			} else if nativeIDs[meta.ID] || nativeNames[strings.ToLower(meta.FullName)] {
+				outcome.Status, outcome.Reason = "duplicate", "repository identity already present"
+			} else if meta.IsFork == nil {
+				outcome.Status, outcome.Reason = "unverified", "candidate fork metadata is missing"
+			} else if *meta.IsFork {
+				outcome.Status, outcome.Reason = "unsupported", "repository is marked as a native fork"
+			} else if canonical, err := ParseRelatedRepos([]string{meta.FullName}); err != nil || meta.ID == 0 || meta.DefaultBranch == "" {
+				outcome.Status, outcome.Reason = "unverified", "candidate metadata is incomplete"
+			} else {
+				candidate := canonical[0]
+				outcome.Repository = candidate
+				result := p.inspectRelatedRepo(ctx, relatedGitRequest{Upstream: upstream, UpstreamDefault: root.DefaultBranch, Candidate: candidate, Baseline: baseline, BaselineBranch: baselineBranch, CandidateDefault: meta.DefaultBranch})
+				outcome.Status, outcome.Reason = result.Status, result.Reason
+				if !result.ObservedAt.IsZero() {
+					outcome.ObservedAt = result.ObservedAt
+				}
+				if result.Evidence != nil && result.Status == "verified" {
+					parts := strings.SplitN(meta.FullName, "/", 2)
+					meta.Owner.Login, meta.Name = parts[0], parts[1]
+					t1 := forkInfoToT1(meta.ForkInfo, nil, "", "")
+					t1.Relationship = result.Evidence
+					p.mu.Lock()
+					p.relatedEvidence[candidate] = result.Evidence
+					p.mu.Unlock()
+					nativeIDs[meta.ID] = true
+					nativeNames[candidate] = true
+					select {
+					case out <- forge.ForkMsg{Fork: t1}:
+					case <-ctx.Done():
+						return report
+					}
+				}
+			}
+		}
+		report.Related = append(report.Related, outcome)
+	}
+	return report
+}
+
+func (p *GHProvider) compareRelated(ctx context.Context, fork forge.T1Data) (forge.T2Data, error) {
+	p.mu.RLock()
+	baseline, branch := p.sourceOwner+"/"+p.sourceRepo, p.sourceDefaultBranch
+	evidence := p.relatedEvidence[strings.ToLower(fork.ID)]
+	upstreamDefault := p.relatedUpstreamDefault
+	p.mu.RUnlock()
+	unavailable := func(reason string) (forge.T2Data, error) {
+		return forge.T2Data{UnavailableReason: reason, CompareSource: "local_git", BaselineRepo: baseline, BaselineBranch: branch}, nil
+	}
+	if baseline == "/" {
+		return unavailable("upstream comparison baseline unavailable")
+	}
+	if evidence == nil || fork.Relationship == nil || *evidence != *fork.Relationship {
+		return unavailable("related repository requires current-run ancestry verification")
+	}
+	result := p.inspectRelatedRepo(ctx, relatedGitRequest{Upstream: evidence.UpstreamRepo, UpstreamDefault: upstreamDefault, Candidate: evidence.CandidateRepo, Baseline: baseline, BaselineBranch: branch, CandidateDefault: fork.DefaultBranch, Compare: true, Expected: evidence})
+	if result.T2 != nil {
+		result.T2.RelationshipInvalidated = result.Invalidated
+		result.T2.RelationshipCheckedAt = result.ObservedAt
+		return *result.T2, nil
+	}
+	reason := result.Reason
+	if reason == "" {
+		reason = "related comparison unavailable"
+	}
+	t2, err := unavailable(reason)
+	t2.RelationshipInvalidated = result.Invalidated
+	t2.RelationshipCheckedAt = result.ObservedAt
+	return t2, err
+}

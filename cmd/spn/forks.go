@@ -143,6 +143,7 @@ func doForksList(args []string, stdout, stderr io.Writer, effective config.Effec
 func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	deps = deps.withDefaults()
 	var repo, botList string
+	var relatedRepos []string
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
 	forgeHost := effective.Forge.Host.Value
 	details := detailOptions{}
@@ -233,6 +234,12 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			webDiffEnabled = true
 		case "--local-branch-scan":
 			localBranchScanEnabled = true
+		case "--related-repo":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--related-repo requires OWNER/REPO", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			relatedRepos = append(relatedRepos, args[i])
 		case "--no-batch-compare":
 			opts.NoBatchCompare = true
 		case "--no-tree-commit-info":
@@ -541,6 +548,17 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if repo == "" {
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
+	if len(relatedRepos) > 0 {
+		var err error
+		relatedRepos, err = gh.ParseRelatedRepos(relatedRepos)
+		if err == nil {
+			err = gh.ValidateRelatedTarget(repo, forgeFlag, forgeHost)
+		}
+		if err != nil {
+			return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		opts.Cluster.DisableCache = true
+	}
 	if botList != "" {
 		opts.BotAllowlist = map[string]bool{}
 		for _, b := range strings.Split(botList, ",") {
@@ -841,6 +859,15 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if e != nil {
 		return emitDataError(stderr, e)
 	}
+	if len(relatedRepos) > 0 {
+		configurer, ok := provider.(interface{ ConfigureRelatedRepos([]string) error })
+		if !ok {
+			return agentio.NewError(agentio.CodeBadInput, "provider does not support --related-repo", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		if err := configurer.ConfigureRelatedRepos(relatedRepos); err != nil {
+			return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+	}
 	enableWebDiffIfRequested(provider, webDiffEnabled)
 	enableLocalBranchScanIfRequested(provider, localBranchScanEnabled)
 	opts.NoLastTouch = !enableTreeCommitInfoIfRequested(provider, treeCommitInfoEnabled)
@@ -875,6 +902,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		*opts.Report = forge.AcquisitionReport{}
 	}
 	ch, streamErr := forksops.Stream(ctx, provider, owner, name, opts)
+	defer invalidateRelatedOutcomes(ctx, db, auth, owner, name, opts.Report, stderr)
 	if streamErr != nil {
 		var rejected *gh.AllBackendsRejectedError
 		if errors.As(streamErr, &rejected) {
@@ -991,6 +1019,9 @@ func persistForkSnapshot(ctx context.Context, db *store.Store, auth forge.AuthIn
 	host := auth.Host
 	if host == "" {
 		host = forge.DefaultHost(auth.Provider)
+	}
+	if r.RelationshipInvalidated {
+		return false, db.InvalidateRelated(ctx, auth.Provider.String(), host, owner, name, r.Fork.Owner+"/"+r.Fork.Name, r.RelationshipCheckedAt, r.Fork.Relationship)
 	}
 	firstSeen := r.Fork.CreatedAt
 	if firstSeen.IsZero() {
@@ -1360,6 +1391,15 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 		"visibility":  visibilityToJSON(r),
 		"momentum":    momentumToJSON(r.Momentum),
 	}
+	if r.Fork.Relationship != nil {
+		out["relationship"] = r.Fork.Relationship
+	}
+	if r.RelationshipInvalidated {
+		out["relationship_invalidated"] = true
+	}
+	if r.ComparisonUnavailable != "" {
+		out["comparison_unavailable"] = r.ComparisonUnavailable
+	}
 	if r.QueryMethod != "" {
 		out["queryScore"] = r.QueryScore
 		out["queryMethod"] = r.QueryMethod
@@ -1429,6 +1469,13 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 		}
 		if r.T2.CompareSource != "" {
 			t2["source"] = r.T2.CompareSource
+		}
+		if r.T2.BaselineRepo != "" {
+			t2["baseline_repo"] = r.T2.BaselineRepo
+			t2["baseline_branch"] = r.T2.BaselineBranch
+			t2["upstream_head_sha"] = r.T2.UpstreamHeadSHA
+			t2["head_sha"] = r.T2.HeadSHA
+			t2["base_sha"] = r.T2.BaseSHA
 		}
 		if r.T2FilesUnfetched {
 			t2["files_unfetched"] = true
@@ -1650,6 +1697,8 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 		"t3_contributors", "t3_commit_span_days",
 		"cluster_name", "cluster_score",
 		"expected_rank", "p_score", "p_top_k", "p_first", "rank_lo", "rank_hi",
+		"relationship", "related_upstream", "common_ancestor_sha", "related_upstream_branch", "related_candidate_branch", "related_upstream_head_sha", "related_candidate_head_sha",
+		"comparison_baseline", "comparison_branch", "comparison_upstream_head_sha", "relationship_invalidated", "comparison_unavailable",
 	}
 	if err := w.writeRecord(header); err != nil {
 		return agentio.NewError(agentio.CodeInternal, "write csv header: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
@@ -1691,8 +1740,18 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 }
 
 func forkToCSVRow(r forksops.Result) []string {
+	kind, upstream, ancestor, upstreamBranch, candidateBranch, upstreamHead, candidateHead := "", "", "", "", "", "", ""
+	invalidated := ""
+	if proof := r.Fork.Relationship; proof != nil {
+		invalidated = strconv.FormatBool(r.RelationshipInvalidated)
+		kind, upstream, ancestor = proof.Kind, proof.UpstreamRepo, proof.CommonAncestorSHA
+		upstreamBranch, candidateBranch = proof.UpstreamBranch, proof.CandidateBranch
+		upstreamHead, candidateHead = proof.UpstreamHeadSHA, proof.CandidateHeadSHA
+	}
+	baseline, baselineBranch, baselineHead := "", "", ""
 	t2Ahead, t2Behind, t2MNA := "", "", ""
 	if r.T2 != nil {
+		baseline, baselineBranch, baselineHead = r.T2.BaselineRepo, r.T2.BaselineBranch, r.T2.UpstreamHeadSHA
 		t2Ahead = strconv.Itoa(r.T2.AheadCount)
 		t2Behind = strconv.Itoa(r.T2.BehindCount)
 		t2MNA = strconv.Itoa(r.T2.MNA)
@@ -1741,6 +1800,8 @@ func forkToCSVRow(r forksops.Result) []string {
 		pFirst,
 		rankLo,
 		rankHi,
+		kind, upstream, ancestor, upstreamBranch, candidateBranch, upstreamHead, candidateHead,
+		baseline, baselineBranch, baselineHead, invalidated, r.ComparisonUnavailable,
 	}
 }
 
@@ -1868,7 +1929,7 @@ func fmtProb(v float64) string {
 }
 
 func emitAcquisitionReport(stderr io.Writer, report *forge.AcquisitionReport) {
-	if report == nil || report.Method == "" {
+	if report == nil || (report.Method == "" && len(report.Related) == 0) {
 		return
 	}
 	summary := fmt.Sprintf("%s acquisition via %s; %d unique forks across %d pages",
@@ -1878,6 +1939,24 @@ func emitAcquisitionReport(stderr io.Writer, report *forge.AcquisitionReport) {
 		"message": summary,
 		"details": report,
 	}})
+}
+
+func invalidateRelatedOutcomes(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name string, report *forge.AcquisitionReport, stderr io.Writer) {
+	if db == nil || report == nil {
+		return
+	}
+	host := auth.Host
+	if host == "" {
+		host = forge.DefaultHost(auth.Provider)
+	}
+	for _, outcome := range report.Related {
+		if outcome.Status != "unrelated" {
+			continue
+		}
+		if err := db.InvalidateRelated(ctx, auth.Provider.String(), host, owner, name, outcome.Repository, outcome.ObservedAt, nil); err != nil {
+			_ = agentio.WriteNDJSON(stderr, map[string]any{"warning": map[string]any{"code": "store_invalidation_failed", "message": err.Error()}})
+		}
+	}
 }
 
 // emitClusterWarning writes a structured warning to stderr (one JSON object

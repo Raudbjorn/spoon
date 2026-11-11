@@ -45,6 +45,7 @@ type ExportData struct {
 
 // ExportListing summarises the fork-list acquisition for an export.
 type ExportListing struct {
+	Related []forge.RelatedRepoOutcome `json:"related,omitempty"`
 	// Listed is the number of unique forks spoon listed for the repo.
 	Listed int `json:"listed"`
 	// Expected is the provider's own count of direct forks; 0 when unknown.
@@ -69,10 +70,11 @@ func exportListing(report *forge.AcquisitionReport, surviving, unreachable int) 
 		return nil
 	}
 	listed := report.UniqueRows
-	if listed == 0 {
+	if listed == 0 && len(report.Related) == 0 {
 		listed = surviving + unreachable
 	}
 	return &ExportListing{
+		Related:        report.Related,
 		Listed:         listed,
 		Expected:       report.ExpectedRows,
 		RepeatsDropped: report.DuplicateRows,
@@ -91,15 +93,18 @@ type ExportParent struct {
 
 // ExportFork is the per-fork export data.
 type ExportFork struct {
-	FullName   string `json:"full_name"`
-	URL        string `json:"url"`
-	CompareURL string `json:"compare_url"`
-	Owner      string `json:"owner"`
-	Stars      int    `json:"stars"`
-	Forks      int    `json:"forks"`
-	OpenIssues int    `json:"open_issues"`
-	Language   string `json:"language,omitempty"`
-	PushedAt   string `json:"pushed_at"`
+	Relationship            *forge.RelationshipEvidence `json:"relationship,omitempty"`
+	ComparisonUnavailable   string                      `json:"comparison_unavailable,omitempty"`
+	RelationshipInvalidated bool                        `json:"relationship_invalidated,omitempty"`
+	FullName                string                      `json:"full_name"`
+	URL                     string                      `json:"url"`
+	CompareURL              string                      `json:"compare_url"`
+	Owner                   string                      `json:"owner"`
+	Stars                   int                         `json:"stars"`
+	Forks                   int                         `json:"forks"`
+	OpenIssues              int                         `json:"open_issues"`
+	Language                string                      `json:"language,omitempty"`
+	PushedAt                string                      `json:"pushed_at"`
 	// CreatedAt is omitted rather than emitted as the zero time. Not every
 	// provider path supplies it, and "0001-01-01T00:00:00Z" reads as real data.
 	CreatedAt string `json:"created_at,omitempty"`
@@ -200,11 +205,15 @@ type ExportComponent struct {
 
 // ExportDiv is the divergence data from compare.
 type ExportDiv struct {
-	Ahead        int `json:"ahead"`
-	Behind       int `json:"behind"`
-	FilesChanged int `json:"files_changed"`
-	Additions    int `json:"additions"`
-	Deletions    int `json:"deletions"`
+	BaselineRepo    string `json:"baseline_repo,omitempty"`
+	BaselineBranch  string `json:"baseline_branch,omitempty"`
+	UpstreamHeadSHA string `json:"upstream_head_sha,omitempty"`
+	Source          string `json:"source,omitempty"`
+	Ahead           int    `json:"ahead"`
+	Behind          int    `json:"behind"`
+	FilesChanged    int    `json:"files_changed"`
+	Additions       int    `json:"additions"`
+	Deletions       int    `json:"deletions"`
 
 	// The fields below are already computed during T2 and feed the heat score,
 	// but were previously dropped on the way to the export. They are what a
@@ -359,20 +368,26 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 			}
 
 			ef := ExportFork{
-				FullName:   sf.Fork.ID,
-				URL:        sf.Fork.URL,
-				Owner:      sf.Fork.Owner,
-				Stars:      sf.Fork.Stars,
-				Forks:      sf.Fork.SubForkCount,
-				OpenIssues: sf.Fork.OpenIssues,
-				Language:   sf.Fork.Language,
-				PushedAt:   sf.Fork.PushedAt.Format(time.RFC3339),
-				CreatedAt:  formatOptionalTime(sf.Fork.CreatedAt),
-				Enriched:   sf.Enriched,
-				Heat:       efHeat,
-				Rank:       exportRank(sf.Rank),
+				Relationship:            sf.Fork.Relationship,
+				ComparisonUnavailable:   sf.ComparisonUnavailable,
+				RelationshipInvalidated: sf.RelationshipInvalidated,
+				FullName:                sf.Fork.ID,
+				URL:                     sf.Fork.URL,
+				Owner:                   sf.Fork.Owner,
+				Stars:                   sf.Fork.Stars,
+				Forks:                   sf.Fork.SubForkCount,
+				OpenIssues:              sf.Fork.OpenIssues,
+				Language:                sf.Fork.Language,
+				PushedAt:                sf.Fork.PushedAt.Format(time.RFC3339),
+				CreatedAt:               formatOptionalTime(sf.Fork.CreatedAt),
+				Enriched:                sf.Enriched,
+				Heat:                    efHeat,
+				Rank:                    exportRank(sf.Rank),
 				CompareURL: forge.CompareURL(auth.Provider, auth.Host,
 					compareBase, compareBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
+			}
+			if sf.Fork.IsRelated() {
+				ef.CompareURL = ""
 			}
 
 			ef.Divergence = forgeT2ToExportDiv(sf.T2)

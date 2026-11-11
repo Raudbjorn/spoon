@@ -285,6 +285,13 @@ func (m Model) viewTable() string {
 
 func (m Model) renderBadges(sf ScoredFork) string {
 	var badges []string
+	if sf.Fork.IsRelated() {
+		if sf.RelationshipInvalidated {
+			badges = append(badges, "STALE")
+		} else {
+			badges = append(badges, "RELATED")
+		}
+	}
 	if sf.Heat.LoneWolfV2 != nil && sf.Heat.LoneWolfV2.Detected {
 		badges = append(badges, lipgloss.NewStyle().Foreground(m.themeContext().Palette.AccentRust).Render("WOLF"))
 	}
@@ -315,11 +322,19 @@ func (m Model) renderBadges(sf ScoredFork) string {
 // Only includes badges that actually appear, so the legend stays compact.
 func (m Model) badgeLegend() string {
 	var hasWolf, hasPR, hasSubFork, hasBranch, hasRelease, hasDupe bool
+	var hasRelated, hasStale bool
 	// Over the visible forks only: the legend explains glyphs on screen, so
 	// advertising one no rendered row carries is noise -- and it would also
 	// cost a frame row that pageSize has budgeted away.
 	for _, i := range m.visibleIdx() {
 		sf := m.forks[i]
+		if sf.Fork.IsRelated() {
+			if sf.RelationshipInvalidated {
+				hasStale = true
+			} else {
+				hasRelated = true
+			}
+		}
 		if sf.Heat.LoneWolfV2 != nil && sf.Heat.LoneWolfV2.Detected {
 			hasWolf = true
 		}
@@ -341,6 +356,12 @@ func (m Model) badgeLegend() string {
 	}
 
 	var parts []string
+	if hasRelated {
+		parts = append(parts, "RELATED shared ancestry")
+	}
+	if hasStale {
+		parts = append(parts, "STALE ancestry needs re-verification")
+	}
 	if hasWolf {
 		parts = append(parts, "WOLF lone wolf")
 	}
@@ -473,22 +494,46 @@ func (m Model) renderStatusBar() string {
 
 	if m.parent != nil {
 		variable = append(variable, m.parent.FullName)
+		nativeCount := len(m.forks)
+		for _, sf := range m.forks {
+			if sf.Fork.IsRelated() {
+				nativeCount--
+			}
+		}
 		if m.filter != "" {
 			// Both numbers, so a filter can never quietly shrink the fork
 			// count into looking like the repo has fewer forks than it does.
 			appendTail(1, fmt.Sprintf("%d/%d forks", m.visibleCount(), len(m.forks)))
 			variable = append(variable, fmt.Sprintf("filter: %q", m.filter))
-		} else if a := m.acquisition; a != nil && a.ExpectedRows > len(m.forks)+m.unreachable {
+		} else if a := m.acquisition; a != nil && a.ExpectedRows > nativeCount+m.unreachable {
 			// Say when the list itself is short: forks missing from it can
 			// never be ranked, and nothing else on screen would show it.
 			// Rows dropped as gone were listed, so they do not count as
 			// missing (they get their own "gone" figure below).
-			appendTail(1, fmt.Sprintf("%d of %d forks listed", len(m.forks)+m.unreachable, a.ExpectedRows))
+			appendTail(1, fmt.Sprintf("%d of %d forks listed", nativeCount+m.unreachable, a.ExpectedRows))
 		} else {
 			appendTail(1, fmt.Sprintf("%d forks", len(m.forks)))
 		}
 		if m.unreachable > 0 {
 			appendTail(1, fmt.Sprintf("%d gone", m.unreachable))
+		}
+		if a := m.acquisition; a != nil && len(a.Related) > 0 {
+			verified := 0
+			firstFailure := ""
+			for _, outcome := range a.Related {
+				if outcome.Status == "verified" {
+					verified++
+				} else if outcome.Status != "duplicate" && firstFailure == "" {
+					firstFailure = outcome.Repository + ": " + outcome.Status
+					if outcome.Reason != "" {
+						firstFailure += " (" + outcome.Reason + ")"
+					}
+				}
+			}
+			appendTail(1, fmt.Sprintf("related: %d/%d verified", verified, len(a.Related)))
+			if firstFailure != "" {
+				appendTail(1, firstFailure)
+			}
 		}
 	}
 

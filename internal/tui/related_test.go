@@ -1,0 +1,184 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/store"
+)
+
+type relatedRestoreForge struct {
+	restoreFakeForge
+	enabled bool
+}
+
+func (f *relatedRestoreForge) RelatedReposEnabled() bool { return f.enabled }
+
+func TestRelatedCacheMembershipIsPerInvocation(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "spoon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	now := time.Now().UTC()
+	parent := &forge.ParentData{FullName: "up/repo", DefaultBranch: "main"}
+	for _, t1 := range []forge.T1Data{
+		{ID: "native/fork", Owner: "native", Name: "fork"},
+		{ID: "other/copy", Owner: "other", Name: "copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}},
+	} {
+		snapshot := store.SnapshotFromForge(store.RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "repo", FirstSeen: now, LastSeen: now, Parent: parent, ForksSyncedAt: now}, t1, nil, 0, 1, now)
+		if err := db.UpsertSnapshot(context.Background(), snapshot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, enabled := range []bool{false, true} {
+		m := &Model{provider: &relatedRestoreForge{enabled: enabled}, db: db, auth: forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}, input: "up/repo"}
+		msg := m.startFetch()()
+		if enabled {
+			if _, ok := msg.(parentFetchedMsg); !ok {
+				t.Fatalf("explicit candidates bypassed live verification: %T", msg)
+			}
+		} else {
+			cached, ok := msg.(cachedLoadMsg)
+			if !ok || len(cached.forks) != 1 || cached.forks[0].ID != "native/fork" {
+				t.Fatalf("cached related membership leaked: %#v", msg)
+			}
+		}
+	}
+}
+
+func TestRelatedUnavailableRemainsUnknownInTUIAndExport(t *testing.T) {
+	proof := &forge.RelationshipEvidence{Kind: "shared_ancestry", UpstreamRepo: "up/repo", CandidateRepo: "other/copy", CommonAncestorSHA: "abc"}
+	m := movementModel(1)
+	m.parent = &forge.ParentData{FullName: "up/repo", DefaultBranch: "main"}
+	m.forks[0].Fork = forge.T1Data{ID: "other/copy", Relationship: proof}
+	m.pendingUpdates = []tier2ResultMsg{{forkID: "other/copy", t2: forge.T2Data{UnavailableReason: "incomplete_history"}}}
+	m.processPendingUpdates()
+	if m.forks[0].T2 != nil || m.forks[0].Enriched || m.forks[0].ComparisonUnavailable != "incomplete_history" {
+		t.Fatalf("unavailable became a comparison: %+v", m.forks[0])
+	}
+	if !strings.Contains(m.detailBody(), "verified shared ancestry") || !strings.Contains(m.detailBody(), "incomplete_history") {
+		t.Fatalf("missing detail evidence: %s", m.detailBody())
+	}
+	if m.openCompare() != nil || !strings.Contains(m.errMsg, "local") {
+		t.Fatal("related row offered a GitHub network compare URL")
+	}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "other/copy", Status: "verified"}}}
+	path := filepath.Join(t.TempDir(), "export.json")
+	if msg := m.doExport(m.forks, path)().(exportDoneMsg); msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported ExportData
+	if err := json.Unmarshal(raw, &exported); err != nil {
+		t.Fatal(err)
+	}
+	f := exported.Forks[0]
+	if f.Relationship == nil || f.CompareURL != "" || f.Divergence != nil || f.ComparisonUnavailable != "incomplete_history" {
+		t.Fatalf("export=%+v", f)
+	}
+	if exported.Listing.Listed != 0 || len(exported.Listing.Related) != 1 {
+		t.Fatalf("native count includes relative: %+v", exported.Listing)
+	}
+}
+
+func TestRelatedLocalCompareDoesNotSpendAPIReserve(t *testing.T) {
+	fake := &orderFakeForge{tierFakeForge: tierFakeForge{headroom: 0}}
+	m := queueTestModel(fake)
+	cmds := m.dispatchQueued([]enrichEntry{{fork: forge.T1Data{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}}})
+	msg := cmds[0]().(tier2ResultMsg)
+	if msg.budgetSkipped || msg.err != nil || !msg.t2.Performed {
+		t.Fatalf("local compare blocked by API budget: %+v", msg)
+	}
+	if needsBranchSweep(forge.T1Data{Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}) {
+		t.Fatal("related row entered GitHub network branch sweep")
+	}
+}
+
+type relatedBatchForge struct{ orderFakeForge }
+
+func (f *relatedBatchForge) BatchCompare(context.Context, []forge.T1Data, map[string]*forge.T2Data, float64) (map[string]forge.ForkDivergence, forge.BatchStats, error) {
+	panic("related rows must bypass network divergence batches")
+}
+
+func TestRelatedBypassesGhostFilterAndBatchReserve(t *testing.T) {
+	fake := &relatedBatchForge{orderFakeForge: orderFakeForge{tierFakeForge: tierFakeForge{headroom: 0}}}
+	m := queueTestModel(fake)
+	m.parent = &forge.ParentData{}
+	m.scoreForks([]forge.T1Data{{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}})
+	if len(m.forks) != 1 {
+		t.Fatal("native date-equality heuristic removed verified shared ancestry")
+	}
+	var got bool
+	for _, msg := range runBatch(m.startEnrichment()) {
+		if update, ok := msg.(tier2ResultMsg); ok {
+			got = true
+			if update.budgetSkipped || update.err != nil || !update.t2.Performed {
+				t.Fatalf("local compare blocked before dispatch: %+v", update)
+			}
+		}
+	}
+	if !got {
+		t.Fatal("local related compare was not dispatched")
+	}
+}
+
+func TestRelatedInvalidationIsDisplayedAndCannotBeReindexed(t *testing.T) {
+	m := movementModel(1)
+	m.forks[0].Fork = forge.T1Data{ID: "other/copy", Owner: "other", Name: "copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "other/copy", Status: "verified"}}}
+	m.pendingUpdates = []tier2ResultMsg{{forkID: "other/copy", t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now().UTC(), UnavailableReason: "witness_changed"}}}
+	m.processPendingUpdates()
+	if !m.forks[0].RelationshipInvalidated || m.forks[0].T2 != nil || len(m.embedTargets(true)) != 0 {
+		t.Fatalf("invalidated proof remains usable: %+v", m.forks[0])
+	}
+	if !strings.Contains(m.detailBody(), "no longer verified") || m.acquisition.Related[0].Status != "changed" || !strings.Contains(m.renderBadges(m.forks[0]), "STALE") {
+		t.Fatal("invalidated membership still presented as verified")
+	}
+}
+
+func TestRelatedLateInitialListCannotResurrectInvalidation(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "spoon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m := movementModel(1)
+	m.db, m.parent = db, &forge.ParentData{FullName: "up/repo"}
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	m.setMaxTier(2)
+	m.forks[0].Fork = forge.T1Data{ID: "other/copy", Owner: "other", Name: "copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", VerifiedAt: time.Now().UTC()}}
+	m.persistCompare(0, nil)
+	lateWrite := m.persistForkList()
+	m.pendingUpdates = []tier2ResultMsg{{forkID: "other/copy", t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now().UTC(), UnavailableReason: "witness_changed"}}}
+	m.processPendingUpdates()
+	if lateWrite != nil {
+		if msg := lateWrite(); msg != nil {
+			t.Fatalf("late list write: %+v", msg)
+		}
+	}
+	snapshot, err := db.LoadRepoSnapshotExact(context.Background(), "github", "github.com", "up", "repo", "", "", "")
+	if err != nil || snapshot != nil && len(snapshot.Forks) != 0 {
+		t.Fatalf("late write resurrected invalidated membership: %+v, err=%v", snapshot, err)
+	}
+}
+
+func TestRelatedChangedOutcomePreservesCanonicalCasing(t *testing.T) {
+	m := movementModel(1)
+	m.forks[0].Fork = forge.T1Data{ID: "Other/Copy", Owner: "Other", Name: "Copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "other/copy", Status: "verified"}}}
+	m.pendingUpdates = []tier2ResultMsg{{forkID: "Other/Copy", t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now(), UnavailableReason: "witness_changed"}}}
+	m.processPendingUpdates()
+	if m.acquisition.Related[0].Status != "changed" {
+		t.Fatalf("historical proof still reported verified: %+v", m.acquisition.Related)
+	}
+}

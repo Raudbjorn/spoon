@@ -175,8 +175,12 @@ func (s *RepoSnapshot) Fork(id string) *CachedFork {
 // The returned T2 carries no file patch text (see LoadRepoSnapshot); diff
 // stats, commits and triage scalars are complete.
 func (s *RepoSnapshot) ValidT2(t1 forge.T1Data) *forge.T2Data {
+	// Related repositories require fresh branch-head verification each run.
+	if t1.IsRelated() {
+		return nil
+	}
 	cf := s.Fork(t1.ID)
-	if cf == nil || cf.T2 == nil || !cf.T1.PushedAt.Equal(t1.PushedAt) {
+	if cf == nil || cf.T1.IsRelated() || cf.T2 == nil || !cf.T1.PushedAt.Equal(t1.PushedAt) {
 		return nil
 	}
 	t2 := *cf.T2
@@ -697,6 +701,7 @@ var migrations = []struct {
 	{version: 6, stmts: schemaV6},
 	{version: 7, stmts: schemaV7},
 	{version: 8, stmts: schemaV8, dataOnly: true},
+	{version: 9, stmts: schemaV9},
 }
 
 // createdTable and addedColumn match the exact shapes every step in the
@@ -983,6 +988,9 @@ func (s Snapshot) ForkKey() string {
 func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 	repoKey := RepoKey(snap.Repo.Provider, snap.Repo.Host, snap.Repo.Owner, snap.Repo.Name)
 	forkKey := ForkKey(repoKey, snap.Fork.ForgeID)
+	if stale, err := staleRelatedSnapshotTx(ctx, tx, forkKey, snap); err != nil || stale {
+		return err
+	}
 	topics := append([]string(nil), snap.Fork.Topics...)
 	sort.Strings(topics)
 	topicsJSON, err := json.Marshal(topics)
@@ -1032,6 +1040,9 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE repos SET api_version=?,acquisition_method=?,auth_scope_id=? WHERE repo_key=?`, snap.Repo.APIVersion, snap.Repo.AcquisitionMethod, snap.Repo.AuthScopeID, repoKey); err != nil {
 			return fmt.Errorf("update repo scope: %w", err)
 		}
+	}
+	if err := invalidateChangedRelatedTx(ctx, tx, repoKey, forkKey, snap); err != nil {
+		return err
 	}
 	if !snap.T2Present && snap.T1 != nil {
 		// Pin legacy comparison identity before a listing changes its default branch.
@@ -1180,7 +1191,7 @@ func SnapshotFromForge(repo RepoRecord, t1 forge.T1Data, t2 *forge.T2Data, heat 
 		},
 		T1: &t1,
 	}
-	if t2 != nil {
+	if t2 != nil && (!t1.IsRelated() || t2.Performed) {
 		snap.T2Present = true
 		snap.T2 = t2
 		snap.CompareFiles = FilesFromForge(t2.Diffs)
@@ -1253,6 +1264,9 @@ func insertFile(ctx context.Context, tx *wtx, table, forkKey, sha string, f File
 // the last one is the head). A truncated list — e.g. GitHub caps compare
 // commits at 250 — yields "": its last element is not the head.
 func headSHA(t2 *forge.T2Data) string {
+	if t2 != nil && t2.CompareSource == "local_git" {
+		return t2.HeadSHA
+	}
 	if t2 == nil || len(t2.Commits) == 0 || len(t2.Commits) != t2.AheadCount {
 		return ""
 	}

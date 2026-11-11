@@ -110,7 +110,7 @@ type TouchSummary struct {
 // Such forks are zero-ahead in all but pathological cases (1 of 1855 observed
 // on impeccable), so callers deprioritise them; they are never skipped.
 func NeverPushed(f forge.T1Data) bool {
-	return !f.CreatedAt.IsZero() && !f.PushedAt.After(f.CreatedAt)
+	return !f.IsRelated() && !f.CreatedAt.IsZero() && !f.PushedAt.After(f.CreatedAt)
 }
 
 func touchOne(m pathmatch.Matcher, c repo.Centrality, r Result) TouchMatch {

@@ -72,6 +72,18 @@ func (m Model) detailBody() string {
 	}
 
 	writeLine(lipgloss.NewStyle().Bold(true).Render("Fork: " + sf.Fork.ID))
+	if proof := sf.Fork.Relationship; proof != nil {
+		if sf.RelationshipInvalidated {
+			writeLine(styles.warn.Render("Relationship: previous shared ancestry; no longer verified"))
+		} else {
+			writeLine("Relationship: verified shared ancestry")
+		}
+		writeLine("Shared commit: " + proof.CommonAncestorSHA)
+		writeLine("Witness: " + proof.UpstreamRepo + ":" + proof.UpstreamBranch + " / " + proof.CandidateBranch)
+	}
+	if sf.ComparisonUnavailable != "" {
+		writeLine(styles.warn.Render("Comparison unavailable: " + sf.ComparisonUnavailable))
+	}
 
 	scoreStr := lipgloss.NewStyle().Foreground(m.heatColor(sf.Heat.Score)).Bold(true).Render(fmt.Sprintf("%.0f/100", sf.Heat.Score))
 	writeLine(ui.StatCard(ctx, "heat "+m.renderHeatBar(sf.Heat.Score), scoreStr, true, boxWidth-4))

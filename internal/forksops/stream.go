@@ -240,6 +240,7 @@ const touchingNeverPushedDemotion = 1e6
 // ClusterOptions is the spn-side options struct for the cluster pipeline.
 // Mirrors cluster.PipelineOptions but keeps the test seam unexported.
 type ClusterOptions struct {
+	DisableCache   bool
 	Enabled        bool
 	TopN           int
 	Epsilon        float64
@@ -310,11 +311,14 @@ type Coverage struct {
 // Result is a single fork's outcome. Fork is always populated; Err and the
 // T2/T3 pointers may be nil depending on tier and per-fork errors.
 type Result struct {
-	Fork forge.T1Data
-	T2   *forge.T2Data
-	T3   *forge.T3Data
-	Heat heat.HeatResult
-	Err  *Error
+	RelationshipCheckedAt   time.Time
+	RelationshipInvalidated bool
+	ComparisonUnavailable   string
+	Fork                    forge.T1Data
+	T2                      *forge.T2Data
+	T3                      *forge.T3Data
+	Heat                    heat.HeatResult
+	Err                     *Error
 
 	// T2FromCache marks a compare served by Options.CachedT2 rather than
 	// fetched live. Persistence must then leave the stored compare rows alone:
@@ -541,7 +545,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 				if msg.Err != nil {
 					continue
 				}
-				if heat.IsGhostFork(msg.Fork.PushedAt, parent.PushedAt, msg.Fork.IsArchived) {
+				if !msg.Fork.IsRelated() && heat.IsGhostFork(msg.Fork.PushedAt, parent.PushedAt, msg.Fork.IsArchived) {
 					continue
 				}
 				t1Forks = append(t1Forks, msg.Fork)
@@ -626,7 +630,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		cachedT2 := make(map[string]*forge.T2Data)
 		if tier >= 2 && opts.CachedT2 != nil {
 			for i, s := range all {
-				if eligible(s.fork.ID, i) {
+				if eligible(s.fork.ID, i) && !s.fork.IsRelated() {
 					if t2 := opts.CachedT2(s.fork); t2 != nil {
 						copy := *t2
 						cachedT2[s.fork.ID] = &copy
@@ -656,7 +660,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		}
 		if bp, hasBatch := provider.(forge.BatchCompareProvider); tier >= 2 && !opts.NoBatchCompare && hasBatch && provider.Headroom() >= reserve {
 			for i, s := range all {
-				if !eligible(s.fork.ID, i) {
+				if !eligible(s.fork.ID, i) || s.fork.IsRelated() {
 					continue
 				}
 				pending = append(pending, s.fork)
@@ -919,7 +923,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 							}
 						}
 					}
-					if enrich && tier >= 2 && r.T2 == nil && !opts.ReserveDisabled && provider.Headroom() < ReserveHeadroom {
+					if enrich && tier >= 2 && r.T2 == nil && !s.fork.IsRelated() && !opts.ReserveDisabled && provider.Headroom() < ReserveHeadroom {
 						enrich = false
 						r.BudgetSkip = &StageSkip{
 							Stage:  "compare",
@@ -971,20 +975,28 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 								r.Err = &Error{Code: "upstream_error", Message: terr.Error(), Details: map[string]any{"fork": s.fork.ID, "stage": "compare"}}
 							}
 						} else {
-							r.T2 = &t2
-							compareREST.Add(1)
-							if t2.FilesComplete {
+							if !t2.Performed && s.fork.IsRelated() {
+								r.ComparisonUnavailable = t2.UnavailableReason
+								r.RelationshipInvalidated = t2.RelationshipInvalidated
+								r.RelationshipCheckedAt = t2.RelationshipCheckedAt
+							} else {
+								r.T2 = &t2
+								if !s.fork.IsRelated() {
+									compareREST.Add(1)
+								}
+							}
+							if t2.FilesComplete && !s.fork.IsRelated() {
 								compareDiffFallback.Add(1)
 							}
 						}
 					}
-					if tier >= 3 && enrich && r.Err == nil && !opts.ReserveDisabled && provider.Headroom() < ReserveHeadroom {
+					if tier >= 3 && enrich && !r.RelationshipInvalidated && r.Err == nil && !opts.ReserveDisabled && provider.Headroom() < ReserveHeadroom {
 						r.T3Skip = &StageSkip{
 							Stage:  "contributors",
 							ForkID: s.fork.ID,
 							Reason: "rate-limit reserve reached; re-run after the window resets to enrich",
 						}
-					} else if tier >= 3 && enrich && r.Err == nil {
+					} else if tier >= 3 && enrich && !r.RelationshipInvalidated && r.Err == nil {
 						t3, terr := provider.Contributors(ctx, s.fork)
 						if terr != nil {
 							var rl *gh.RateLimitError
@@ -1308,6 +1320,7 @@ func clusterEnv(ctx context.Context, provider forge.Forge, parent *forge.ParentD
 		pin = opts.CentralityHeadSHA
 	}
 	pipelineOpts := cluster.PipelineOptions{
+		DisableCache:      opts.DisableCache,
 		Enabled:           opts.Enabled,
 		TopN:              opts.TopN,
 		Epsilon:           opts.Epsilon,
@@ -1331,13 +1344,16 @@ func runForksClusterPipeline(
 	opts ClusterOptions,
 	logger io.Writer,
 ) *ClusterSkip {
-	enriched := make([]cluster.EnrichedFork, len(collected))
+	enriched := make([]cluster.EnrichedFork, 0, len(collected))
 	for i := range collected {
-		enriched[i] = cluster.EnrichedFork{
+		if collected[i].RelationshipInvalidated {
+			continue
+		}
+		enriched = append(enriched, cluster.EnrichedFork{
 			T1:   collected[i].Fork,
 			T2:   collected[i].T2,
 			Heat: &collected[i].Heat,
-		}
+		})
 	}
 
 	inputs, pipelineOpts := clusterEnv(ctx, provider, parent, owner, repoName, opts)
@@ -1531,6 +1547,9 @@ func scoreQuery(ctx context.Context, opts Options, collected []Result, logger io
 	idx := make([]int, 0, len(collected))
 	docs := make([]string, 0, len(collected))
 	for i := range collected {
+		if collected[i].RelationshipInvalidated {
+			continue
+		}
 		d := embed.QueryDigest(collected[i].T2)
 		if d == "" {
 			continue
@@ -1563,6 +1582,9 @@ func scoreQuery(ctx context.Context, opts Options, collected []Result, logger io
 func scorePriors(opts Options, collected []Result) {
 	for i := range collected {
 		r := &collected[i]
+		if r.RelationshipInvalidated {
+			continue
+		}
 		digest := strings.ToLower(embed.QueryDigest(r.T2))
 		var paths []string
 		if r.T2 != nil {

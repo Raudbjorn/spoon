@@ -121,6 +121,45 @@ spoon topic:terminal                            # GitHub topic â†’ repo picker â
 
 Run `spoon --help` for the full flag list.
 
+### Repositories with shared ancestry
+
+Use repeatable `--related-repo OWNER/REPO` flags to include public GitHub
+repositories that retained upstream Git history but are not marked as forks:
+
+```sh
+spoon upstream/project --related-repo other/project
+spn forks list upstream/project --related-repo other/project --related-repo third/copy
+```
+
+Candidates are per invocation, limited to 20, and supported only for one
+`github.com` upstream on Unix systems (including Linux and macOS). Git must be
+installed; other platforms report the candidate as unsupported. Spoon verifies a shared commit
+reachable from current branches in both repositories; matching files, names or
+an accessible historical object are insufficient. A relationship through an
+upstream side branch qualifies, but the selected comparison baseline stays the
+same. Divergence remains unknown when that baseline cannot be compared.
+
+Verification uses anonymous HTTPS in temporary Git repositories, one Git
+operation at a time, with up to five minutes of Git work per candidate. It
+inspects at most 200 branch heads and 100,000 reachable commits per repository.
+A monitored 1 GiB scratch threshold can overshoot between checks. The existing
+32 MiB diff and 64 KiB retained per-file patch limits also apply. Timeouts and
+limits mean **unverified**, not unrelated; shallow history never becomes exact
+divergence merely because a common ancestor was found.
+
+Verified repositories use the normal scoring, filtering and export paths with
+separate relationship evidence. Candidate outcomes are reported separately from
+native fork coverage. Local comparisons have no GitHub network-compare link.
+If a witness branch moves before comparison, the displayed proof becomes
+historical (`relationship_invalidated` in exports), comparison stays unknown,
+and its cached derived data is removed.
+An additive SQLite migration records invalidation cutoffs, preventing delayed
+older writes from restoring disproven membership after a restart.
+Cached related rows are historical evidence and require verification on each
+invocation; omitting the flag excludes them. No candidate list is saved, and
+automatic discovery, private repositories and cross-host ancestry are not part
+of this version.
+
 ### TUI keybindings
 
 The table below covers the main fork browser. The executable source of truth is
