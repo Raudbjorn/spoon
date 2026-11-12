@@ -81,7 +81,30 @@ func (p *GHProvider) ConfigureRelatedRepos(values []string) error {
 func (p *GHProvider) RelatedReposEnabled() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	return len(p.related) > 0 || p.relatedDiscovery
+}
+
+// ExplicitRelatedReposEnabled distinguishes pinned user inputs from discovery.
+func (p *GHProvider) ExplicitRelatedReposEnabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return len(p.related) > 0
+}
+
+func (p *GHProvider) ConfigureRelatedDiscovery(enabled bool) error {
+	if enabled && p.status.Host != "" && !strings.EqualFold(p.status.Host, "github.com") {
+		return fmt.Errorf("shared-ancestry discovery supports github.com only")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.relatedDiscovery = enabled
+	return nil
+}
+
+func (p *GHProvider) RelatedDiscoveryEnabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.relatedDiscovery
 }
 
 func (p *GHProvider) inspectRelatedRepo(ctx context.Context, req relatedGitRequest) relatedGitResult {
@@ -93,6 +116,8 @@ func (p *GHProvider) inspectRelatedRepo(ctx context.Context, req relatedGitReque
 	defer func() { <-p.relatedGate }()
 	p.mu.RLock()
 	remaining, ok := p.relatedRemaining[req.Candidate]
+	automatic := p.relatedAutomatic[req.Candidate]
+	automaticRemaining := p.relatedAutomaticRemaining
 	inspect := p.relatedInspect
 	p.mu.RUnlock()
 	if !ok {
@@ -102,12 +127,21 @@ func (p *GHProvider) inspectRelatedRepo(ctx context.Context, req relatedGitReque
 		return relatedGitResult{Status: "unverified", Reason: "related repository Git budget exhausted"}
 	}
 	req.Budget = remaining
+	if automatic {
+		if automaticRemaining <= 0 {
+			return relatedGitResult{Status: "unverified", Reason: "automatic discovery Git budget exhausted"}
+		}
+		req.Budget = min(req.Budget, automaticRemaining)
+	}
 	if inspect == nil {
 		inspect = inspectRelated
 	}
 	result := inspect(ctx, req)
 	p.mu.Lock()
 	p.relatedRemaining[req.Candidate] = remaining - result.Elapsed
+	if automatic {
+		p.relatedAutomaticRemaining -= result.Elapsed
+	}
 	p.mu.Unlock()
 	return result
 }
@@ -121,17 +155,22 @@ type relatedMetadata struct {
 func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native []ForkInfo, report *forge.AcquisitionReport, out chan<- forge.ForkMsg) *forge.AcquisitionReport {
 	p.mu.Lock()
 	names := append([]string(nil), p.related...)
+	discover := p.relatedDiscovery
 	p.relatedEvidence = make(map[string]*forge.RelationshipEvidence)
+	p.relatedRemaining = make(map[string]time.Duration)
+	p.relatedAutomatic = make(map[string]bool)
+	p.relatedAutomaticRemaining = relatedDiscoveryVerificationBudget
 	baseline := p.sourceOwner + "/" + p.sourceRepo
 	baselineBranch := p.sourceDefaultBranch
 	p.mu.Unlock()
-	if len(names) == 0 {
+	if len(names) == 0 && !discover {
 		return report
 	}
 	if report == nil {
 		report = &forge.AcquisitionReport{}
 	}
 	upstream := strings.ToLower(owner + "/" + repo)
+	requestedUpstream := upstream
 	nativeNames := map[string]bool{upstream: true}
 	nativeIDs := map[int64]bool{}
 	for _, f := range native {
@@ -153,11 +192,59 @@ func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native
 	if baseline == "/" {
 		baseline, baselineBranch = upstream, root.DefaultBranch
 	}
+	if root.ID != 0 {
+		nativeIDs[root.ID] = true
+	}
+	if root.FullName != "" {
+		nativeNames[strings.ToLower(root.FullName)] = true
+		if validRelatedFullName(root.FullName) {
+			upstream = strings.ToLower(root.FullName)
+			if strings.EqualFold(baseline, requestedUpstream) {
+				baseline = upstream
+			}
+		}
+	}
+	p.mu.Lock()
+	p.relatedUpstreamRequested = requestedUpstream
+	p.mu.Unlock()
+	manualCount := len(names)
+	manualIdentities := make(map[string]bool, manualCount)
 	for _, name := range names {
+		manualIdentities[name] = true
+	}
+	if discover {
+		additional, discovery := p.discoverRelated(ctx, upstream, root, rootErr, names, nativeNames, nativeIDs)
+		report.RelatedDiscovery = discovery
+		names = append(names, additional...)
+	}
+	var automaticCtx context.Context
+	for i, name := range names {
+		candidateCtx := ctx
+		automaticBudgetExhausted := false
+		if i >= manualCount {
+			if automaticCtx == nil {
+				var cancel context.CancelFunc
+				automaticCtx, cancel = context.WithTimeout(ctx, relatedDiscoveryVerificationBudget)
+				defer cancel()
+			}
+			candidateCtx = automaticCtx
+			p.mu.RLock()
+			automaticBudgetExhausted = p.relatedAutomaticRemaining <= 0
+			p.mu.RUnlock()
+			if candidateCtx.Err() != nil {
+				report.RelatedDiscovery.VerificationSkipped++
+				markDiscoveryPartial(report.RelatedDiscovery, "verification_time_limit", true)
+			} else if automaticBudgetExhausted {
+				report.RelatedDiscovery.VerificationSkipped++
+				markDiscoveryPartial(report.RelatedDiscovery, "verification_git_budget", true)
+			}
+		}
 		outcome := forge.RelatedRepoOutcome{Repository: name, ObservedAt: time.Now().UTC()}
 		switch {
-		case ctx.Err() != nil:
-			outcome.Status, outcome.Reason = "unverified", ctx.Err().Error()
+		case candidateCtx.Err() != nil:
+			outcome.Status, outcome.Reason = "unverified", candidateCtx.Err().Error()
+		case automaticBudgetExhausted:
+			outcome.Status, outcome.Reason = "unverified", "automatic discovery Git budget exhausted"
 		case nativeNames[name]:
 			outcome.Status, outcome.Reason = "duplicate", "already present in the native inventory or is the upstream"
 		case rootErr != nil:
@@ -168,7 +255,7 @@ func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native
 			outcome.Status, outcome.Reason = "unsupported", "shared-ancestry verification requires a public upstream"
 		default:
 			var meta relatedMetadata
-			if err := p.client.Get(ctx, "repos/"+name, &meta); err != nil {
+			if err := p.client.Get(candidateCtx, "repos/"+name, &meta); err != nil {
 				outcome.Status, outcome.Reason = "unverified", "candidate metadata unavailable: "+err.Error()
 			} else if meta.Private == nil || *meta.Private {
 				outcome.Status, outcome.Reason = "unsupported", "only public candidates are supported"
@@ -183,7 +270,14 @@ func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native
 			} else {
 				candidate := canonical[0]
 				outcome.Repository = candidate
-				result := p.inspectRelatedRepo(ctx, relatedGitRequest{Upstream: upstream, UpstreamDefault: root.DefaultBranch, Candidate: candidate, Baseline: baseline, BaselineBranch: baselineBranch, CandidateDefault: meta.DefaultBranch})
+				if i < manualCount {
+					manualIdentities[candidate] = true
+				} else if !manualIdentities[candidate] {
+					p.mu.Lock()
+					p.relatedAutomatic[candidate] = true
+					p.mu.Unlock()
+				}
+				result := p.inspectRelatedRepo(candidateCtx, relatedGitRequest{Upstream: upstream, UpstreamDefault: root.DefaultBranch, Candidate: candidate, Baseline: baseline, BaselineBranch: baselineBranch, CandidateDefault: meta.DefaultBranch})
 				outcome.Status, outcome.Reason = result.Status, result.Reason
 				if !result.ObservedAt.IsZero() {
 					outcome.ObservedAt = result.ObservedAt
@@ -206,6 +300,12 @@ func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native
 				}
 			}
 		}
+		if i >= manualCount && candidateCtx.Err() != nil {
+			markDiscoveryPartial(report.RelatedDiscovery, "verification_time_limit", true)
+		}
+		if i >= manualCount && outcome.Status == "unverified" {
+			markDiscoveryPartial(report.RelatedDiscovery, "candidate_verification_incomplete", false)
+		}
 		report.Related = append(report.Related, outcome)
 	}
 	return report
@@ -216,6 +316,9 @@ func (p *GHProvider) compareRelated(ctx context.Context, fork forge.T1Data) (for
 	baseline, branch := p.sourceOwner+"/"+p.sourceRepo, p.sourceDefaultBranch
 	evidence := p.relatedEvidence[strings.ToLower(fork.ID)]
 	upstreamDefault := p.relatedUpstreamDefault
+	if evidence != nil && strings.EqualFold(baseline, p.relatedUpstreamRequested) {
+		baseline = evidence.UpstreamRepo
+	}
 	p.mu.RUnlock()
 	unavailable := func(reason string) (forge.T2Data, error) {
 		return forge.T2Data{UnavailableReason: reason, CompareSource: "local_git", BaselineRepo: baseline, BaselineBranch: branch}, nil

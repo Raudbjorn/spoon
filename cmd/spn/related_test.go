@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/agentio"
+	"github.com/svnbjrn/spoon/internal/cluster"
+	"github.com/svnbjrn/spoon/internal/embed"
 	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/forksops"
 	"github.com/svnbjrn/spoon/internal/store"
@@ -19,11 +23,187 @@ import (
 type relatedFakeForge struct {
 	fakeForge
 	configured []string
+	discovery  bool
+	authHost   string
+}
+
+func (f *relatedFakeForge) Auth(context.Context) (forge.AuthInfo, error) {
+	return forge.AuthInfo{Provider: forge.ProviderGitHub, Host: f.authHost, Tier: forge.AuthCLI, Concurrency: 2}, nil
 }
 
 func (f *relatedFakeForge) ConfigureRelatedRepos(repos []string) error {
 	f.configured = repos
 	return nil
+}
+
+func (f *relatedFakeForge) ConfigureRelatedDiscovery(enabled bool) error {
+	f.discovery = enabled
+	return nil
+}
+
+func (f *relatedFakeForge) ListForks(ctx context.Context, owner, name string) (<-chan forge.ForkMsg, error) {
+	if !f.discovery {
+		return f.fakeForge.ListForks(ctx, owner, name)
+	}
+	ch := make(chan forge.ForkMsg, len(f.forks)+1)
+	for _, fork := range f.forks {
+		ch <- forge.ForkMsg{Fork: fork}
+	}
+	ch <- forge.ForkMsg{Report: &forge.AcquisitionReport{
+		RelatedDiscovery: &forge.RelatedDiscoveryReport{
+			Enabled: true, Scope: "github_default_branch_index", Status: "searched", Candidates: len(f.forks), Queries: 1, Pages: 1,
+		},
+	}}
+	close(ch)
+	return ch, nil
+}
+
+func TestRelatedDiscoveryDefaultAndOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		enabled  bool
+		manual   bool
+		authHost string
+	}{
+		{"default", []string{"up/repo"}, true, false, ""},
+		{"opt out", []string{"up/repo", "--no-related-discovery"}, false, false, ""},
+		{"manual with opt out", []string{"up/repo", "--no-related-discovery", "--related-repo", "other/copy"}, false, true, ""},
+		{"gitlab URL", []string{"gitlab.com/up/repo"}, false, false, ""},
+		{"gitea flag", []string{"up/repo", "--forge", "gitea"}, false, false, ""},
+		{"enterprise host", []string{"up/repo", "--forge-host", "github.example.com"}, false, false, ""},
+		{"enterprise effective auth", []string{"up/repo"}, false, false, "github.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSpoonRun(t)
+			fake := &relatedFakeForge{authHost: tc.authHost, fakeForge: fakeForge{parent: forge.ParentData{FullName: "up/repo", DefaultBranch: "main"}}}
+			old := providerFactory
+			t.Cleanup(func() { providerFactory = old })
+			providerFactory = func(context.Context, string, string, string) (forge.Forge, string, *agentio.Error) {
+				return fake, "up/repo", nil
+			}
+			args := append([]string{"list"}, tc.args...)
+			args = append(args, "--tier", "1", "--no-embed", "--no-voyage", "--no-cluster")
+			var stdout, stderr bytes.Buffer
+			if code := runForksWith(args, &stdout, &stderr); code != 0 {
+				t.Fatalf("code=%d stderr=%s", code, stderr.String())
+			}
+			if fake.discovery != tc.enabled || (len(fake.configured) > 0) != tc.manual {
+				t.Fatalf("discovery=%v manual=%v", fake.discovery, fake.configured)
+			}
+			if tc.enabled && !strings.Contains(stderr.String(), `"relatedDiscovery"`) {
+				t.Fatalf("empty native report dropped discovery evidence: %s", stderr.String())
+			}
+		})
+	}
+}
+
+type relatedCacheEmbedder struct {
+	stubEmbedder
+	calls atomic.Int32
+}
+
+func (e *relatedCacheEmbedder) Embed(ctx context.Context, texts []string) ([]embed.Vector, error) {
+	e.calls.Add(1)
+	return e.stubEmbedder.Embed(ctx, texts)
+}
+
+func TestRelatedDiscoveryBypassesAndPreservesNativeClusterCache(t *testing.T) {
+	isolateSpoonRun(t)
+	now := time.Now()
+	fake := &relatedFakeForge{fakeForge: *makeClusterForks(now, now.Add(-7*24*time.Hour))}
+	oldProvider, oldEmbedder := providerFactory, embedderHookForTest
+	t.Cleanup(func() { providerFactory, embedderHookForTest = oldProvider, oldEmbedder })
+	providerFactory = func(context.Context, string, string, string) (forge.Forge, string, *agentio.Error) {
+		return fake, "up/stream", nil
+	}
+	embedder := &relatedCacheEmbedder{stubEmbedder: stubEmbedder{dim: 8}}
+	embedderHookForTest = embedder
+	run := func(extra ...string) {
+		t.Helper()
+		args := append([]string{"list", "up/stream", "--tier", "2", "--no-embed", "--no-voyage"}, extra...)
+		var stdout, stderr bytes.Buffer
+		if code := runForksWith(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("code=%d stderr=%s", code, stderr.String())
+		}
+	}
+	run("--no-related-discovery")
+	cachePath := cluster.CachePath("github", "up", "stream")
+	before, err := os.ReadFile(cachePath)
+	if err != nil || embedder.calls.Load() == 0 {
+		t.Fatalf("native fixture did not create cluster cache: %v; embed calls=%d", err, embedder.calls.Load())
+	}
+	embedder.calls.Store(0)
+	run("--no-related-discovery")
+	if embedder.calls.Load() != 0 {
+		t.Fatal("native fixture did not reuse the populated cluster cache")
+	}
+	// Identical candidate counts intentionally exercise the cache-hit condition:
+	// automatic membership may change even when the capped count stays equal.
+	for _, extra := range [][]string{nil, {"--no-related-discovery", "--related-repo", "known/copy"}} {
+		embedder.calls.Store(0)
+		run(extra...)
+		if embedder.calls.Load() == 0 {
+			t.Fatalf("related run reused native assignments: args=%v", extra)
+		}
+		after, err := os.ReadFile(cachePath)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("related run replaced native cluster cache: args=%v err=%v", extra, err)
+		}
+	}
+}
+
+func TestRelatedDiscoveryExportsWithoutManualCandidates(t *testing.T) {
+	isolateSpoonRun(t)
+	now := time.Now().UTC()
+	fake := &relatedFakeForge{fakeForge: fakeForge{
+		parent: forge.ParentData{FullName: "up/repo", DefaultBranch: "main", PushedAt: now},
+		forks: []forge.T1Data{{ID: "discovered/copy", Owner: "discovered", Name: "copy", PushedAt: now.Add(time.Hour),
+			Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", CommonAncestorSHA: "abc"}}},
+	}}
+	old := providerFactory
+	t.Cleanup(func() { providerFactory = old })
+	providerFactory = func(context.Context, string, string, string) (forge.Forge, string, *agentio.Error) {
+		return fake, "up/repo", nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runForksWith([]string{"list", "up/repo", "--tier", "1", "--no-embed", "--no-voyage", "--no-cluster"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	var row map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &row); err != nil || row["relationship"] == nil || row["id"] != "discovered/copy" {
+		t.Fatalf("discovered row missing: stdout=%s err=%v", stdout.String(), err)
+	}
+	if !fake.discovery || len(fake.configured) != 0 || !strings.Contains(stderr.String(), `"candidates":1`) {
+		t.Fatalf("discovery=%v manual=%v stderr=%s", fake.discovery, fake.configured, stderr.String())
+	}
+}
+
+func TestRelatedDiscoveryDiagnosticPreservesPartialCoverage(t *testing.T) {
+	discovery := &forge.RelatedDiscoveryReport{
+		Enabled: true, Status: "partial", Scope: "github_default_branch_index", Candidates: 2,
+		Queries: 4, Pages: 6, Truncated: true, Incomplete: true, Reasons: []string{"rate_reserve", "page_limit"},
+	}
+	var stderr bytes.Buffer
+	emitAcquisitionReport(&stderr, &forge.AcquisitionReport{RelatedDiscovery: discovery})
+	var envelope struct {
+		Info struct {
+			Message string                  `json:"message"`
+			Details forge.AcquisitionReport `json:"details"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	got := envelope.Info.Details.RelatedDiscovery
+	if got == nil || !got.Incomplete || !got.Truncated || got.Status != "partial" || got.Candidates != 2 {
+		t.Fatalf("partial coverage lost: %s", stderr.String())
+	}
+	for _, text := range []string{"best effort", "default-branch index", "rate_reserve", "page_limit"} {
+		if !strings.Contains(envelope.Info.Message, text) {
+			t.Fatalf("missing %q in %s", text, envelope.Info.Message)
+		}
+	}
 }
 
 func TestRelatedInputsRejectBeforeProvider(t *testing.T) {

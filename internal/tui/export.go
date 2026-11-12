@@ -45,7 +45,8 @@ type ExportData struct {
 
 // ExportListing summarises the fork-list acquisition for an export.
 type ExportListing struct {
-	Related []forge.RelatedRepoOutcome `json:"related,omitempty"`
+	Related          []forge.RelatedRepoOutcome    `json:"related,omitempty"`
+	RelatedDiscovery *forge.RelatedDiscoveryReport `json:"related_discovery,omitempty"`
 	// Listed is the number of unique forks spoon listed for the repo.
 	Listed int `json:"listed"`
 	// Expected is the provider's own count of direct forks; 0 when unknown.
@@ -74,12 +75,13 @@ func exportListing(report *forge.AcquisitionReport, surviving, unreachable int) 
 		listed = surviving + unreachable
 	}
 	return &ExportListing{
-		Related:        report.Related,
-		Listed:         listed,
-		Expected:       report.ExpectedRows,
-		RepeatsDropped: report.DuplicateRows,
-		Unreachable:    unreachable,
-		Method:         report.Method,
+		Related:          report.Related,
+		RelatedDiscovery: report.RelatedDiscovery,
+		Listed:           listed,
+		Expected:         report.ExpectedRows,
+		RepeatsDropped:   report.DuplicateRows,
+		Unreachable:      unreachable,
+		Method:           report.Method,
 	}
 }
 

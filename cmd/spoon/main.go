@@ -63,6 +63,7 @@ func main() {
 
 	var repo string
 	var relatedRepos []string
+	noRelatedDiscovery := false
 	noColor := false
 	refresh := false
 	forgeFlag := ""
@@ -97,6 +98,8 @@ func main() {
 			noColor = true
 		case "--refresh", "--no-cache":
 			refresh = true
+		case "--no-related-discovery":
+			noRelatedDiscovery = true
 		case "--related-repo":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --related-repo requires OWNER/REPO")
@@ -261,6 +264,14 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	if err := configureRelatedDiscovery(provider, auth, repo, forgeHost, noRelatedDiscovery); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	relatedEnabled := false
+	if configured, ok := provider.(interface{ RelatedReposEnabled() bool }); ok {
+		relatedEnabled = configured.RelatedReposEnabled()
+	}
 
 	tuiClusterOpts := tui.ClusterOptions{
 		Enabled:           !noCluster,
@@ -269,7 +280,7 @@ func main() {
 		EpsilonSet:        clusterEpsilonSet,
 		MinClusterSize:    clusterMinSize,
 		Refresh:           refresh,
-		DisableCache:      len(relatedRepos) > 0,
+		DisableCache:      relatedEnabled,
 		CentralityBackend: backendFor(fullMDG),
 		StrictMDG:         strictMDG,
 	}
@@ -347,6 +358,22 @@ func backendFor(fullMDG bool) string {
 		return "mdg"
 	}
 	return ""
+}
+
+func configureRelatedDiscovery(provider forge.Forge, auth forge.AuthInfo, repo, forgeHost string, disabled bool) error {
+	configured, ok := provider.(interface{ ConfigureRelatedDiscovery(bool) error })
+	if !ok {
+		return nil
+	}
+	// Empty input opens the single-repository picker. Topic mode keeps its
+	// existing scope; discovery is limited to public github.com repositories.
+	enabled := !disabled && !strings.HasPrefix(repo, "topic:") && auth.Provider == forge.ProviderGitHub &&
+		(auth.Host == "" || strings.EqualFold(auth.Host, "github.com")) &&
+		(forgeHost == "" || strings.EqualFold(forgeHost, "github.com"))
+	if repo != "" {
+		enabled = enabled && gh.ValidateRelatedTarget(repo, auth.Provider.String(), forgeHost) == nil
+	}
+	return configured.ConfigureRelatedDiscovery(enabled)
 }
 
 // createProvider detects the forge provider from the repo URL and flags,
@@ -438,6 +465,8 @@ Flags:
   --related-repo OWNER/REPO
                           Verify and include a public GitHub relative (repeatable,
                           max 20; up to five minutes of Git work per candidate).
+  --no-related-discovery  Skip automatic shared-ancestry discovery on github.com;
+                          explicit --related-repo candidates are still checked.
   --refresh, --no-cache    Bypass cache (re-fetch all data)
   --heat-weights path      Path to JSON weight override file
   --tier N                 Max enrichment tier 1-3 (default 3). 1 fetches no

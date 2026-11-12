@@ -177,6 +177,7 @@ Nouns and verbs:
                     [--rpm N] [--files] [--commits] [--commit-files]
                     [--commit-file-budget N] [--web-diff] [--local-branch-scan]
                     [--related-repo OWNER/REPO] (repeatable; max 20 public GitHub repos)
+                    [--no-related-discovery] (skip automatic discovery; keep explicit candidates)
                     [--no-batch-compare] [--no-tree-commit-info]
                     [--no-cluster] [--cluster-top N] [--cluster-epsilon F] [--cluster-min-size N]
                     [--no-embed] [--heat-weights W] [--strict-mdg] [--full-mdg] [--no-mdg]

@@ -36,16 +36,17 @@ func (p Provider) String() string {
 // It is emitted as a terminal message on the ForkMsg channel and copied to
 // the caller-owned Report field in forksops.Options after the channel closes.
 type AcquisitionReport struct {
-	Related       []RelatedRepoOutcome `json:"related,omitempty"`
-	Method        string               `json:"method"`        // "graphql" | "graphql+rest" | "rest"
-	Scope         string               `json:"scope"`         // "direct" in step 2
-	APIVersion    string               `json:"apiVersion"`    // pinned REST version e.g. "2022-11-28"
-	AuthMode      string               `json:"authMode"`      // "authenticated" | "anonymous"
-	FallbackChain []string             `json:"fallbackChain"` // e.g. ["graphql"] or ["graphql","rest"]
-	Pages         int                  `json:"pages"`         // upstream page callbacks (raw count)
-	RawRows       int                  `json:"rawRows"`       // total fork records before dedup
-	UniqueRows    int                  `json:"uniqueRows"`    // unique database IDs
-	DuplicateRows int                  `json:"duplicateRows"` // raw - unique
+	RelatedDiscovery *RelatedDiscoveryReport `json:"relatedDiscovery,omitempty"`
+	Related          []RelatedRepoOutcome    `json:"related,omitempty"`
+	Method           string                  `json:"method"`        // "graphql" | "graphql+rest" | "rest"
+	Scope            string                  `json:"scope"`         // "direct" in step 2
+	APIVersion       string                  `json:"apiVersion"`    // pinned REST version e.g. "2022-11-28"
+	AuthMode         string                  `json:"authMode"`      // "authenticated" | "anonymous"
+	FallbackChain    []string                `json:"fallbackChain"` // e.g. ["graphql"] or ["graphql","rest"]
+	Pages            int                     `json:"pages"`         // upstream page callbacks (raw count)
+	RawRows          int                     `json:"rawRows"`       // total fork records before dedup
+	UniqueRows       int                     `json:"uniqueRows"`    // unique database IDs
+	DuplicateRows    int                     `json:"duplicateRows"` // raw - unique
 	// ExpectedRows is the provider's own count of direct forks (GitHub
 	// forks.totalCount), 0 when unknown. UniqueRows below it means the
 	// listing missed forks rather than the network having fewer.
@@ -60,6 +61,24 @@ type AcquisitionReport struct {
 	MaxDepth     int    `json:"maxDepth"`
 	CapReason    string `json:"capReason,omitempty"`  // "max_nodes"|"max_depth"|"max_pages"|"max_elapsed"|""
 	Unresolved   int    `json:"unresolved,omitempty"` // discovered nodes not visited
+}
+
+// RelatedDiscoveryReport describes a bounded, best-effort search separately
+// from native fork coverage. Even Status "searched" is not a completeness
+// claim: GitHub indexes only default-branch commits, and only sampled upstream
+// ancestors are queried. Pages counts attempted logical page requests.
+type RelatedDiscoveryReport struct {
+	Enabled             bool     `json:"enabled"`
+	Scope               string   `json:"scope"`
+	Status              string   `json:"status"`
+	Queries             int      `json:"queries"`
+	Pages               int      `json:"pages"`
+	RawMatches          int      `json:"rawMatches"`
+	Candidates          int      `json:"candidates"`
+	VerificationSkipped int      `json:"verificationSkipped"`
+	Truncated           bool     `json:"truncated"`
+	Incomplete          bool     `json:"incomplete"`
+	Reasons             []string `json:"reasons,omitempty"`
 }
 
 // BoundedOptions controls a bounded whole-network traversal.

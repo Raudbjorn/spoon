@@ -15,10 +15,13 @@ import (
 
 type relatedRestoreForge struct {
 	restoreFakeForge
-	enabled bool
+	enabled  bool
+	explicit bool
 }
 
-func (f *relatedRestoreForge) RelatedReposEnabled() bool { return f.enabled }
+func (f *relatedRestoreForge) RelatedReposEnabled() bool         { return f.enabled || f.explicit }
+func (f *relatedRestoreForge) ExplicitRelatedReposEnabled() bool { return f.explicit }
+func (f *relatedRestoreForge) RelatedDiscoveryEnabled() bool     { return f.enabled }
 
 func TestRelatedCacheMembershipIsPerInvocation(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "spoon.db"))
@@ -37,18 +40,77 @@ func TestRelatedCacheMembershipIsPerInvocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, enabled := range []bool{false, true} {
-		m := &Model{provider: &relatedRestoreForge{enabled: enabled}, db: db, auth: forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}, input: "up/repo"}
+	for _, provider := range []*relatedRestoreForge{{}, {enabled: true}, {explicit: true}} {
+		m := &Model{provider: provider, db: db, auth: forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}, input: "up/repo"}
 		msg := m.startFetch()()
-		if enabled {
+		if provider.RelatedReposEnabled() {
 			if _, ok := msg.(parentFetchedMsg); !ok {
-				t.Fatalf("explicit candidates bypassed live verification: %T", msg)
+				t.Fatalf("related discovery or explicit candidates bypassed live acquisition: %T", msg)
 			}
 		} else {
 			cached, ok := msg.(cachedLoadMsg)
 			if !ok || len(cached.forks) != 1 || cached.forks[0].ID != "native/fork" {
 				t.Fatalf("cached related membership leaked: %#v", msg)
 			}
+		}
+	}
+}
+
+func TestRelatedDiscoveryAllowsChangingUpstream(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		m := movementModel(1)
+		m.provider = &relatedRestoreForge{enabled: true, explicit: explicit}
+		m.view = viewTable
+		m.handleTableKey("n")
+		if explicit && (m.view != viewTable || !strings.Contains(m.errMsg, "--related-repo")) {
+			t.Fatalf("manual candidates were reused for another upstream: view=%v error=%s", m.view, m.errMsg)
+		}
+		if !explicit && m.view != viewInput {
+			t.Fatalf("automatic discovery blocked normal repository navigation: view=%v", m.view)
+		}
+	}
+}
+
+func TestRelatedDiscoveryExportPreservesLimits(t *testing.T) {
+	discovery := &forge.RelatedDiscoveryReport{Enabled: true, Status: "partial", Scope: "github_default_branch_index", Candidates: 3, Truncated: true, Reasons: []string{"candidate_limit"}}
+	listing := exportListing(&forge.AcquisitionReport{RelatedDiscovery: discovery}, 0, 0)
+	data, err := json.Marshal(listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listing.RelatedDiscovery != discovery || !strings.Contains(string(data), `"related_discovery"`) || !strings.Contains(string(data), `"truncated":true`) {
+		t.Fatalf("discovery evidence lost: %s", data)
+	}
+}
+
+func TestRelatedDiscoveryStatusDoesNotClaimCompleteCoverage(t *testing.T) {
+	m := movementModel(1)
+	m.parent = &forge.ParentData{FullName: "up/repo"}
+	m.width = 300
+	m.acquisition = &forge.AcquisitionReport{RelatedDiscovery: &forge.RelatedDiscoveryReport{
+		Enabled: true, Status: "partial", Candidates: 3, Reasons: []string{"search_incomplete"},
+	}}
+	status := m.renderStatusBar()
+	for _, want := range []string{"related discovery: partial", "3 candidates", "best effort", "search_incomplete"} {
+		if !strings.Contains(status, want) {
+			t.Fatalf("status omits %q: %s", want, status)
+		}
+	}
+}
+
+func TestRelatedDiscoveryLoadingAndRefreshAreVisible(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		m := movementModel(1)
+		m.provider = &relatedRestoreForge{enabled: enabled}
+		m.width = 200
+		m.handleParentFetched(parentFetchedMsg{parent: forge.ParentData{FullName: "up/repo"}})
+		if strings.Contains(m.loadMsg, "discovering related") != enabled {
+			t.Fatalf("discovery=%v load=%s", enabled, m.loadMsg)
+		}
+		m.loading, m.refresh = true, true
+		status := m.renderStatusBar()
+		if !strings.Contains(status, "Refreshing") || strings.Contains(status, "related discovery") != enabled {
+			t.Fatalf("discovery=%v refresh=%s", enabled, status)
 		}
 	}
 }

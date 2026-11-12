@@ -114,35 +114,10 @@ func inspectRelatedWith(ctx context.Context, req relatedGitRequest, opts related
 		result.Reason = err.Error()
 		return
 	}
-	monitorDone := make(chan struct{})
-	monitorStopped := make(chan struct{})
-	diskExceeded := make(chan struct{}, 1)
-	go func() {
-		defer close(monitorStopped)
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-monitorDone:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if relatedScratchExceeded(dir, opts.maxScratchBytes) {
-					diskExceeded <- struct{}{}
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	stopMonitor := monitorRelatedScratch(ctx, cancel, dir, opts.maxScratchBytes)
 	defer func() {
-		close(monitorDone)
-		<-monitorStopped
-		select {
-		case <-diskExceeded:
+		if stopMonitor() {
 			result.Reason = "scratch_space_limit"
-		default:
 		}
 	}()
 	upstreamDefault := req.UpstreamDefault
@@ -674,4 +649,30 @@ func parseRelatedCommits(data []byte) ([]forge.AheadCommit, error) {
 		commits = append(commits, forge.AheadCommit{SHA: fields[i], AuthorEmail: fields[i+1], Timestamp: ts, Message: fields[i+3]})
 	}
 	return commits, nil
+}
+
+// The returned stop joins the monitor before its scratch directory can be removed.
+func monitorRelatedScratch(ctx context.Context, cancel context.CancelFunc, dir string, limit int64) func() bool {
+	done, stopped := make(chan struct{}), make(chan struct{})
+	exceeded := false
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if relatedScratchExceeded(dir, limit) {
+					exceeded = true
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() bool { close(done); <-stopped; return exceeded }
 }

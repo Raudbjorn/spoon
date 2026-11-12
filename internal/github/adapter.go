@@ -18,14 +18,19 @@ var _ forge.Forge = (*GHProvider)(nil)
 
 // GHProvider wraps the existing GitHub client to implement forge.Forge.
 type GHProvider struct {
-	client                 *Client
-	status                 AuthStatus
-	related                []string
-	relatedRemaining       map[string]time.Duration
-	relatedEvidence        map[string]*forge.RelationshipEvidence
-	relatedUpstreamDefault string
-	relatedGate            chan struct{}
-	relatedInspect         func(context.Context, relatedGitRequest) relatedGitResult
+	client                    *Client
+	status                    AuthStatus
+	related                   []string
+	relatedDiscovery          bool
+	relatedSeeds              func(context.Context, relatedGitRequest) relatedSeedResult
+	relatedRemaining          map[string]time.Duration
+	relatedAutomatic          map[string]bool
+	relatedAutomaticRemaining time.Duration
+	relatedEvidence           map[string]*forge.RelationshipEvidence
+	relatedUpstreamDefault    string
+	relatedUpstreamRequested  string
+	relatedGate               chan struct{}
+	relatedInspect            func(context.Context, relatedGitRequest) relatedGitResult
 
 	// Cached after Parent() call; used by Compare().
 	mu                  sync.RWMutex

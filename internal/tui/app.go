@@ -733,6 +733,9 @@ func (m *Model) handleParentFetched(msg parentFetchedMsg) (tea.Model, tea.Cmd) {
 	m.parent = &msg.parent
 	m.cached = msg.snap
 	m.loadMsg = fmt.Sprintf("Fetching forks of %s...", m.parent.FullName)
+	if relatedDiscoveryEnabled(m.provider) {
+		m.loadMsg = fmt.Sprintf("Fetching forks and discovering related repositories for %s...", m.parent.FullName)
+	}
 	return m, m.fetchForks()
 }
 
@@ -1164,7 +1167,7 @@ func (m *Model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 			m.view = viewDetail
 		}
 	case keymap.NewRepository:
-		if relatedReposEnabled(m.provider) {
+		if explicitRelatedReposEnabled(m.provider) {
 			m.errMsg = "Start a new invocation to change upstream with --related-repo"
 			m.errMsgTime = time.Now()
 			return m, nil

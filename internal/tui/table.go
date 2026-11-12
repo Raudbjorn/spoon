@@ -486,10 +486,14 @@ func (m Model) renderStatusBar() string {
 	// visible during the network round-trip (startFetch gates the wipe on
 	// !m.refresh). Without this segment the user sees the same fork count
 	// and cannot tell whether a refresh is in flight or the network is
-	// hung. Priority 0 puts it ahead of the fork-count segment so the
-	// way around.
+	// hung. Priority 3 keeps it ahead of fork counts and enrichment progress
+	// when the status bar cannot fit every segment.
 	if m.loading && m.refresh {
-		appendTail(0, "Refreshing...")
+		if relatedDiscoveryEnabled(m.provider) {
+			appendTail(3, "Refreshing forks and related discovery...")
+		} else {
+			appendTail(3, "Refreshing...")
+		}
 	}
 
 	if m.parent != nil {
@@ -516,6 +520,13 @@ func (m Model) renderStatusBar() string {
 		}
 		if m.unreachable > 0 {
 			appendTail(1, fmt.Sprintf("%d gone", m.unreachable))
+		}
+		if a := m.acquisition; a != nil && a.RelatedDiscovery != nil {
+			discovery := a.RelatedDiscovery
+			appendTail(1, fmt.Sprintf("related discovery: %s, %d candidates (best effort)", discovery.Status, discovery.Candidates))
+			if len(discovery.Reasons) > 0 {
+				appendTail(1, strings.Join(discovery.Reasons, ", "))
+			}
 		}
 		if a := m.acquisition; a != nil && len(a.Related) > 0 {
 			verified := 0

@@ -113,6 +113,7 @@ func computeAuthScopeID(provider, host string, tokens []string) string {
 const (
 	resourceREST apiResource = iota
 	resourceGraphQL
+	resourceSearch
 )
 
 type budgetState struct {
@@ -127,6 +128,8 @@ type backend struct {
 	Login         string
 	REST          budgetState
 	GraphQLBudget budgetState
+	SearchBudget  budgetState
+	SearchUntil   time.Time
 	Successes     uint64
 	Failures      uint64
 	Disabled      bool      // statistical circuit-breaker (recoverable)
@@ -445,6 +448,8 @@ func aggregateRateLimit(backends []*backend, resource apiResource) RateLimit {
 		rl := b.REST.RateLimit
 		if resource == resourceGraphQL {
 			rl = b.GraphQLBudget.RateLimit
+		} else if resource == resourceSearch {
+			rl = b.SearchBudget.RateLimit
 		}
 		out.Limit += rl.Limit
 		out.Remaining += rl.Remaining
@@ -529,13 +534,20 @@ func restGet(ctx context.Context, rc *gogithub.Client, path, accept string) (*ht
 // can land on a different backend, not silently reuse the one just disabled.
 func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Response, error) {
 	c.ensurePool()
+	resource := restResource(path)
+	reserve, _ := ctx.Value(searchReserveKey{}).(float64)
 	var (
 		resp *http.Response
 		b    *backend
 	)
 	err := c.doWithRetry(ctx, func() error {
 		var berr error
-		if b, berr = c.pool.nextBackend(time.Now()); berr != nil {
+		if resource == resourceSearch {
+			b, berr = c.nextSearchBackend(reserve)
+		} else {
+			b, berr = c.pool.nextBackend(time.Now())
+		}
+		if berr != nil {
 			return berr
 		}
 		rc := b.Rest
@@ -544,10 +556,30 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 		}
 		var requestErr error
 		for attempt := range 3 {
-			if err := c.waitRequest(ctx, b.REST.Limiter); err != nil {
+			lim := b.REST.Limiter
+			if resource == resourceSearch {
+				var err error
+				lim, err = c.searchRequestState(b, reserve, false)
+				if err != nil {
+					return err
+				}
+			}
+			if err := c.waitRequest(ctx, lim); err != nil {
 				return err
 			}
+			if resource == resourceSearch {
+				if _, err := c.searchRequestState(b, reserve, true); err != nil {
+					return err
+				}
+			}
 			resp, requestErr = restGet(ctx, rc, path, accept)
+			if resource == resourceSearch {
+				if requestErr == nil {
+					c.updateSearchRateLimit(b, resp.Header)
+				} else if _, headers, ok := httpFailure(requestErr); ok {
+					c.updateSearchRateLimit(b, headers)
+				}
+			}
 			if requestErr == nil || !isGatewayOrTransportError(requestErr) || attempt == 2 {
 				break
 			}
@@ -557,7 +589,13 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 		}
 		if requestErr != nil {
 			if rl := detectRateLimitFromHTTPError(requestErr); rl != nil {
-				c.pool.disableUntil(b, rl.ResetAt, false)
+				if resource == resourceSearch {
+					c.pool.mu.Lock()
+					b.SearchUntil = rl.ResetAt
+					c.pool.mu.Unlock()
+				} else {
+					c.pool.disableUntil(b, rl.ResetAt, false)
+				}
 				return rl
 			}
 			if statusCode(requestErr) == http.StatusUnauthorized {
@@ -573,7 +611,9 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 		return nil, err
 	}
 	c.pool.reportSuccess(b)
-	c.updateRateLimitFor(b, resp)
+	if resource != resourceSearch {
+		c.updateRateLimitFor(b, resp)
+	}
 	return resp, nil
 }
 

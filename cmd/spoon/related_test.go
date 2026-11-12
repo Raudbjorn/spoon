@@ -6,7 +6,63 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/svnbjrn/spoon/internal/forge"
+	gh "github.com/svnbjrn/spoon/internal/github"
 )
+
+type discoveryConfigForge struct {
+	forge.Forge
+	enabled bool
+}
+
+func TestSpoonDiscoveryOptOutRetainsManualCandidates(t *testing.T) {
+	provider := gh.NewGHProvider(nil, gh.AuthStatus{})
+	if err := provider.ConfigureRelatedRepos([]string{"known/copy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureRelatedDiscovery(provider, forge.AuthInfo{Provider: forge.ProviderGitHub}, "up/repo", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if provider.RelatedDiscoveryEnabled() || !provider.ExplicitRelatedReposEnabled() || !provider.RelatedReposEnabled() {
+		t.Fatal("automatic opt-out removed explicit candidates")
+	}
+}
+
+func (f *discoveryConfigForge) ConfigureRelatedDiscovery(enabled bool) error {
+	f.enabled = enabled
+	return nil
+}
+
+func TestSpoonRelatedDiscoveryScope(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider forge.Provider
+		host     string
+		repo     string
+		disabled bool
+		want     bool
+	}{
+		{"default", forge.ProviderGitHub, "github.com", "up/repo", false, true},
+		{"picker", forge.ProviderGitHub, "github.com", "", false, true},
+		{"opt out", forge.ProviderGitHub, "github.com", "up/repo", true, false},
+		{"topic", forge.ProviderGitHub, "github.com", "topic:go", false, false},
+		{"enterprise", forge.ProviderGitHub, "github.example.com", "up/repo", false, false},
+		{"enterprise URL", forge.ProviderGitHub, "", "https://github.example.com/up/repo", false, false},
+		{"gitlab", forge.ProviderGitLab, "gitlab.com", "up/repo", false, false},
+		{"gitea", forge.ProviderGitea, "codeberg.org", "up/repo", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &discoveryConfigForge{}
+			if err := configureRelatedDiscovery(fake, forge.AuthInfo{Provider: tc.provider, Host: tc.host}, tc.repo, tc.host, tc.disabled); err != nil {
+				t.Fatal(err)
+			}
+			if fake.enabled != tc.want {
+				t.Fatalf("enabled=%v, want %v", fake.enabled, tc.want)
+			}
+		})
+	}
+}
 
 func TestSpoonRelatedFlagsRejectBeforeAcquisition(t *testing.T) {
 	if os.Getenv("SPOON_RELATED_FLAG_HELPER") == "1" {
@@ -22,6 +78,7 @@ func TestSpoonRelatedFlagsRejectBeforeAcquisition(t *testing.T) {
 	for _, args := range [][]string{
 		{"up/repo", "--related-repo"},
 		{"up/repo", "--related-repo", "../bad"},
+		{"up/repo", "--no-related-discovery", "--related-repo", "../bad"},
 		{"topic:go", "--related-repo", "other/copy"},
 		{"gitlab.com/up/repo", "--related-repo", "other/copy"},
 		{"up/repo", "second/repo", "--related-repo", "other/copy"},

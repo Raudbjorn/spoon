@@ -144,6 +144,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	deps = deps.withDefaults()
 	var repo, botList string
 	var relatedRepos []string
+	noRelatedDiscovery := false
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
 	forgeHost := effective.Forge.Host.Value
 	details := detailOptions{}
@@ -234,6 +235,8 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			webDiffEnabled = true
 		case "--local-branch-scan":
 			localBranchScanEnabled = true
+		case "--no-related-discovery":
+			noRelatedDiscovery = true
 		case "--related-repo":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--related-repo requires OWNER/REPO", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -859,6 +862,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if e != nil {
 		return emitDataError(stderr, e)
 	}
+	auth, _ := provider.Auth(ctx)
 	if len(relatedRepos) > 0 {
 		configurer, ok := provider.(interface{ ConfigureRelatedRepos([]string) error })
 		if !ok {
@@ -867,6 +871,17 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		if err := configurer.ConfigureRelatedRepos(relatedRepos); err != nil {
 			return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 		}
+	}
+	if configurer, ok := provider.(interface{ ConfigureRelatedDiscovery(bool) error }); ok {
+		// Unsupported forges keep their normal acquisition path. This is after
+		// the topic/multi-repository paths, so only one upstream is searched.
+		enabled := !noRelatedDiscovery && auth.Provider == forge.ProviderGitHub &&
+			(auth.Host == "" || strings.EqualFold(auth.Host, "github.com")) &&
+			gh.ValidateRelatedTarget(repo, forgeFlag, forgeHost) == nil
+		if err := configurer.ConfigureRelatedDiscovery(enabled); err != nil {
+			return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		opts.Cluster.DisableCache = opts.Cluster.DisableCache || enabled
 	}
 	enableWebDiffIfRequested(provider, webDiffEnabled)
 	enableLocalBranchScanIfRequested(provider, localBranchScanEnabled)
@@ -879,7 +894,6 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if owner == "" || name == "" {
 		return agentio.NewError(agentio.CodeBadInput, "invalid repo: "+repo, agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
-	auth, _ := provider.Auth(ctx)
 	if ghp, ok := provider.(*gh.GHProvider); ok {
 		if client := ghp.Client(); client != nil {
 			opts.Cluster.SiblingSearcher = gh.NewGHSiblingSearcher(client)
@@ -1929,11 +1943,18 @@ func fmtProb(v float64) string {
 }
 
 func emitAcquisitionReport(stderr io.Writer, report *forge.AcquisitionReport) {
-	if report == nil || (report.Method == "" && len(report.Related) == 0) {
+	if report == nil || (report.Method == "" && len(report.Related) == 0 && report.RelatedDiscovery == nil) {
 		return
 	}
 	summary := fmt.Sprintf("%s acquisition via %s; %d unique forks across %d pages",
 		report.Method, strings.Join(report.FallbackChain, "/"), report.UniqueRows, report.Pages)
+	if discovery := report.RelatedDiscovery; discovery != nil {
+		summary += fmt.Sprintf("; related discovery %s (best effort, default-branch index): %d candidates, %d queries, %d pages",
+			discovery.Status, discovery.Candidates, discovery.Queries, discovery.Pages)
+		if len(discovery.Reasons) > 0 {
+			summary += "; " + strings.Join(discovery.Reasons, ", ")
+		}
+	}
 	_ = agentio.WriteNDJSON(stderr, map[string]any{"info": map[string]any{
 		"code":    "acquisition_report",
 		"message": summary,
