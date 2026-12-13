@@ -193,7 +193,10 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	}
 
 	// 2. Compute (or load) centrality (directory proxy or MDG, per opts).
-	c, cOK := loadOrComputeCentrality(ctx, opts, inputs, logger)
+	c, cOK, centralityErr := loadOrComputeCentrality(ctx, opts, inputs, logger)
+	if centralityErr != nil {
+		return nil, centralityErr
+	}
 
 	// 3. Gate top-N forks for embedding.
 	candidates := SelectClusterCandidates(inputs.Forks, opts.TopN)
@@ -455,15 +458,19 @@ func loadOrComputeCentrality(
 	opts PipelineOptions,
 	inputs PipelineInputs,
 	logger io.Writer,
-) (repo.Centrality, bool) {
+) (repo.Centrality, bool, error) {
 	if opts.CentralityBackend == "mdg" {
-		c, ok := loadOrComputeMDG(ctx, opts, inputs, logger)
+		c, ok, err := loadOrComputeMDG(ctx, opts, inputs, logger)
 		if ok {
-			return c, true
+			return c, true, nil
+		}
+		if opts.StrictMDG {
+			return nil, false, err
 		}
 		fmt.Fprintln(logger, "[cluster] MDG centrality unavailable; falling back to directory proxy")
 	}
-	return loadOrComputeDirCentrality(ctx, inputs, logger)
+	dc, ok := loadOrComputeDirCentrality(ctx, inputs, logger)
+	return dc, ok, nil
 }
 
 // loadOrComputeDirCentrality is the existing directory-proxy path, extracted
@@ -496,8 +503,8 @@ func loadOrComputeDirCentrality(
 }
 
 // loadOrComputeMDG attempts to build and cache an MDG-backed centrality.
-// Returns (nil, false) on any failure; the dispatcher treats that as a signal
-// to fall back to the directory proxy.
+// Returns (nil, false, err) on any failure; the dispatcher treats that as a signal
+// to fall back to the directory proxy (or surface the error if StrictMDG is set).
 //
 // When opts.CentralityHeadSHA is empty, the cache is neither consulted nor
 // populated — the computed result is returned without persistence.
@@ -506,7 +513,7 @@ func loadOrComputeMDG(
 	opts PipelineOptions,
 	inputs PipelineInputs,
 	logger io.Writer,
-) (repo.Centrality, bool) {
+) (repo.Centrality, bool, error) {
 	provider := inputs.Provider
 	if provider == "" {
 		provider = "github"
@@ -515,7 +522,7 @@ func loadOrComputeMDG(
 	// SHA at build time, and an empty SHA can't match.
 	if opts.CentralityHeadSHA != "" {
 		if cached, ok := mdg.LoadMDGCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo, opts.CentralityHeadSHA); ok {
-			return &mdgCachedAdapter{cache: cached}, true
+			return &mdgCachedAdapter{cache: cached}, true, nil
 		}
 	}
 	// We need a repo on disk.
@@ -525,13 +532,13 @@ func loadOrComputeMDG(
 		tmp, err := os.MkdirTemp("", "spoon-mdg-")
 		if err != nil {
 			fmt.Fprintf(logger, "[cluster] mdg tempdir: %v\n", err)
-			return nil, false
+			return nil, false, fmt.Errorf("create tempdir: %w", err)
 		}
 		cleanup = func() { _ = os.RemoveAll(tmp) }
 		if err := mdg.ShallowClone(ctx, provider, inputs.UpstreamOwner, inputs.UpstreamRepo, tmp); err != nil {
 			fmt.Fprintf(logger, "[cluster] mdg shallow clone failed: %v\n", err)
 			cleanup()
-			return nil, false
+			return nil, false, fmt.Errorf("shallow clone: %w", err)
 		}
 		repoPath = tmp
 	}
@@ -541,7 +548,7 @@ func loadOrComputeMDG(
 		inputs.UpstreamOwner, inputs.UpstreamRepo, opts.CentralityHeadSHA, mdg.BuildOptions{})
 	if err != nil {
 		fmt.Fprintf(logger, "[cluster] mdg build failed: %v\n", err)
-		return nil, false
+		return nil, false, fmt.Errorf("build centrality: %w", err)
 	}
 	// Persist cache for next run. Skip persistence when HeadSHA is empty —
 	// without it, the next load() can never match.
@@ -558,7 +565,7 @@ func loadOrComputeMDG(
 			fmt.Fprintf(logger, "[cluster] mdg cache save failed: %v (non-fatal)\n", err)
 		}
 	}
-	return c, true
+	return c, true, nil
 }
 
 // mdgCachedAdapter wraps a cached MDGCache as a repo.Centrality. It serves

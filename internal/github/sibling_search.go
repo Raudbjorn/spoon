@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -98,21 +99,42 @@ func (s *GHSiblingSearcher) SearchSiblings(
 		// No upstream README → no signal. P2 requires both sides.
 		return 0, 0, nil
 	}
-	// Fetch the candidates' READMEs. Skip empty results.
+	// Fetch the candidates' READMEs in parallel with a worker pool.
+	// Sequential fetching of ~50 READMEs is too slow (30-60s); parallel
+	// fetching with 10 workers brings it down to 3-6s while respecting
+	// rate limits.
+	type readmeResult struct {
+		readme string
+	}
+	results := make([]readmeResult, len(resp.Items))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 10) // max 10 concurrent fetches
+	for i, hit := range resp.Items {
+		wg.Add(1)
+		go func(idx int, fullName string) {
+			defer wg.Done()
+			sem <- struct{}{}        // acquire
+			defer func() { <-sem }() // release
+			owner, name, ok := splitFullName(fullName)
+			if !ok {
+				return
+			}
+			readme, ferr := readmeFetcher.FetchReadme(ctx, owner, name)
+			if ferr != nil || strings.TrimSpace(readme) == "" {
+				return
+			}
+			results[idx].readme = readme
+		}(i, hit.FullName)
+	}
+	wg.Wait()
 	texts := make([]string, 0, 1+len(resp.Items))
 	texts = append(texts, upstreamReadme)
 	kept := 0
-	for _, hit := range resp.Items {
-		owner, name, ok := splitFullName(hit.FullName)
-		if !ok {
-			continue
+	for _, r := range results {
+		if r.readme != "" {
+			texts = append(texts, r.readme)
+			kept++
 		}
-		readme, ferr := readmeFetcher.FetchReadme(ctx, owner, name)
-		if ferr != nil || strings.TrimSpace(readme) == "" {
-			continue
-		}
-		texts = append(texts, readme)
-		kept++
 	}
 	if kept == 0 {
 		return 0, 0, nil

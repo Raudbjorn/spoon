@@ -433,34 +433,31 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 						if int(ownerProfileCalls.Load()) < ownerCap &&
 							(opts.ReserveDisabled || provider.Headroom() >= ReserveHeadroom) {
 							if ghp, ok := provider.(*gh.GHProvider); ok {
-								rec, cached, ferr := ghp.Client().FetchUserRepos(
-									ctx, s.fork.Owner, opts.OwnerCacheTTL,
-								)
-								if rec != nil {
-									s.fork.OwnerProfile = &forge.OwnerProfile{
-										Login:            rec.Login,
-										TotalPublicRepos: rec.TotalPublicRepos,
-										ForkCount:        rec.ForkCount,
-										SignalForkCount:  rec.SignalForkCount,
-										NonForkRepoCount: rec.NonForkRepoCount,
+								if client := ghp.Client(); client != nil {
+									rec, cached, ferr := client.FetchUserRepos(
+										ctx, s.fork.Owner, opts.OwnerCacheTTL,
+									)
+									if rec != nil {
+										s.fork.OwnerProfile = &forge.OwnerProfile{
+											Login:            rec.Login,
+											TotalPublicRepos: rec.TotalPublicRepos,
+											ForkCount:        rec.ForkCount,
+											SignalForkCount:  rec.SignalForkCount,
+											NonForkRepoCount: rec.NonForkRepoCount,
+										}
+										r.Fork.OwnerProfile = s.fork.OwnerProfile
 									}
-									// Mirror onto r.Fork so the emitted Result
-									// matches what scoring saw. The worker
-									// snapshot for the result was already taken
-									// above; copying here keeps the public
-									// record and the in-flight fork in sync.
-									r.Fork.OwnerProfile = s.fork.OwnerProfile
+									var rl *gh.RateLimitError
+									if !cached && !errors.As(ferr, &rl) {
+										ownerProfileCalls.Add(1)
+									}
 								}
-								// Only count a real API call against the cap:
-								//   - cache hit (cached=true): no rate-budget
-								//     was burned, so the slot is free
-								//   - rate-limit 403: the attempt failed
-								//     before consuming a slot; we want the
-								//     slot to remain for the next fork
-								var rl *gh.RateLimitError
-								if !cached && !errors.As(ferr, &rl) {
-									ownerProfileCalls.Add(1)
-								}
+							}
+						} else {
+							r.OwnerProfileSkip = &StageSkip{
+								Stage:  "owner-profile",
+								ForkID: s.fork.ID,
+								Reason: fmt.Sprintf("owner-profile fetch skipped (cap=%d reached or headroom too low)", ownerCap),
 							}
 						}
 					}
