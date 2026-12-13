@@ -31,8 +31,9 @@ type ForkFeatures struct {
 // BuildFeatures composes the four modality strings from T2Data plus an
 // optional README delta string. DiffChunk is constructed largest-hunk-first
 // (a hunk here is a single FileDiff entry, ranked by Additions+Deletions)
-// until maxDiffChars is reached; maxDiffChars defaults to 4000 when zero.
-// NormalizeDiff is applied to the assembled diff before storing.
+// until maxDiffChars is reached; maxDiffChars defaults to defaultMaxDiffChars
+// (2000) when zero. NormalizeDiff is applied to the assembled diff before
+// storing.
 func BuildFeatures(t2 forge.T2Data, readme string, maxDiffChars int) ForkFeatures {
 	if maxDiffChars <= 0 {
 		maxDiffChars = defaultMaxDiffChars
