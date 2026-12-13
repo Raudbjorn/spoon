@@ -97,6 +97,7 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 		},
 	}
 	var embedderBackend, openvinoModel, openvinoDevice, openvinoPooling string
+	var ovmsURL, ovmsModel string
 	query := ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -228,6 +229,18 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 			if _, ok := embed.ParsePooling(openvinoPooling); !ok {
 				return agentio.NewError(agentio.CodeBadInput, "--openvino-pooling must be 'cls', 'mean', or 'last'", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
+		case "--ovms-url":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--ovms-url requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			ovmsURL = args[i]
+		case "--ovms-model":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--ovms-model requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			ovmsModel = args[i]
 		case "--full-mdg":
 			opts.Cluster.CentralityBackend = "mdg"
 		case "--no-mdg":
@@ -257,25 +270,28 @@ func doForksList(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// Resolve and construct the embedder backend (flag > env > config) so a
-	// misconfigured openvino setup fails fast with a structured error.
-	embedderBackend, ovCfg := resolveSpnEmbedderConfig(embedderBackend, openvinoModel, openvinoDevice, openvinoPooling, stderr)
+	// Resolve and construct the embedder backend (flag > env > config >
+	// OVMS auto-detect) so a misconfigured openvino/ovms setup fails fast
+	// with a structured error. The OVMS readiness probe only runs when an
+	// embedder will actually be used (clustering on, no test hook).
+	autodetect := opts.Cluster.Enabled && embedderHookForTest == nil
+	embedderBackend, ovCfg, ovmsCfg := resolveSpnEmbedderConfig(embedderBackend, openvinoModel, openvinoDevice, openvinoPooling, ovmsURL, ovmsModel, autodetect, stderr)
 	if embedderHookForTest == nil {
-		embedder, embedderID, closeEmbedder, err := embed.SelectBackend(embedderBackend, ovCfg)
+		embedder, embedderID, closeEmbedder, err := embed.SelectBackend(embedderBackend, ovCfg, ovmsCfg)
 		if err != nil {
 			return agentio.NewError(agentio.CodeBadInput, err.Error(),
-				"Check --embedder-backend/--openvino-model (or $SPOON_EMBEDDER_BACKEND/$SPOON_OPENVINO_MODEL), or omit them to use the built-in embedder.").Emit(stderr)
+				"Check --embedder-backend/--openvino-model/--ovms-url (or $SPOON_EMBEDDER_BACKEND/$SPOON_OPENVINO_MODEL/$SPOON_OVMS_URL), or pass --embedder-backend builtin for the zero-setup embedder.").Emit(stderr)
 		}
 		defer closeEmbedder()
 		if embedderBackend != "" && embedderBackend != embed.BackendBuiltin {
 			opts.Cluster.Embedder = embedder
 			opts.Cluster.EmbedderID = embedderID
 			// Zero-shot categories need a semantic embedder.
-			opts.Cluster.Categorize = embedderBackend == embed.BackendOpenVINO
+			opts.Cluster.Categorize = embed.IsSemantic(embedderBackend)
 		}
 	}
 	if opts.Cluster.Epsilon == 0 {
-		if embedderBackend == embed.BackendOpenVINO {
+		if embed.IsSemantic(embedderBackend) {
 			opts.Cluster.Epsilon = 0.35
 		} else {
 			opts.Cluster.Epsilon = 0.55
@@ -618,8 +634,12 @@ func emitClusterWarning(stderr io.Writer, skip *forksops.ClusterSkip) {
 }
 
 // resolveSpnEmbedderConfig layers the embedder backend settings: flag > env >
-// config file. A bad config file warns (structured) and is otherwise ignored.
-func resolveSpnEmbedderConfig(backend, model, device, pooling string, stderr io.Writer) (string, embed.OpenVINOConfig) {
+// config file > OVMS auto-detect. A bad config file warns (structured) and is
+// otherwise ignored. With autodetect set and no backend configured anywhere,
+// a running local OVMS (probed via /v2/health/ready) is preferred over the
+// builtin lexical embedder; the choice is announced as a structured stderr
+// notice — never a silent behavior change. SPOON_NO_OVMS=1 disables it.
+func resolveSpnEmbedderConfig(backend, model, device, pooling, ovmsURL, ovmsModel string, autodetect bool, stderr io.Writer) (string, embed.OpenVINOConfig, embed.OVMSConfig) {
 	var fileCfg config.EmbedderConfig
 	if cfg, cerr := config.LoadDefault(); cerr != nil {
 		envelope := map[string]any{"warning": map[string]any{
@@ -638,7 +658,19 @@ func resolveSpnEmbedderConfig(backend, model, device, pooling string, stderr io.
 	if pooling != "" {
 		p, _ = embed.ParsePooling(pooling)
 	}
-	return backend, embed.OpenVINOConfig{ModelPath: model, Device: device, Pooling: p}
+	ovmsCfg := embed.OVMSConfig{
+		BaseURL: config.Coalesce(ovmsURL, os.Getenv("SPOON_OVMS_URL"), fileCfg.URL),
+		Model:   config.Coalesce(ovmsModel, os.Getenv("SPOON_OVMS_MODEL"), fileCfg.Model),
+	}
+	if backend == "" && autodetect && os.Getenv("SPOON_NO_OVMS") != "1" && embed.DetectOVMS(ovmsCfg) {
+		backend = embed.BackendOVMS
+		envelope := map[string]any{"notice": map[string]any{
+			"code":    "ovms_autodetected",
+			"message": "using OVMS embeddings (" + ovmsCfg.EmbedderID() + "); pass --embedder-backend builtin or set SPOON_NO_OVMS=1 to opt out",
+		}}
+		_ = json.NewEncoder(stderr).Encode(envelope)
+	}
+	return backend, embed.OpenVINOConfig{ModelPath: model, Device: device, Pooling: p}, ovmsCfg
 }
 
 // newQueryScorer builds the query relevance scorer: the OpenVINO

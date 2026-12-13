@@ -1,8 +1,15 @@
 # Spoon's OpenVINO features
 
-Spoon runs every model-backed feature **in-process** — there is no external
-service, no model server. The OpenVINO runtime (linked behind build tags)
-powers four features:
+> **Embedding has three backends:** the zero-setup `builtin` lexical
+> embedder; the in-process `openvino` encoder described below; and `ovms`,
+> an HTTP client for a local [OpenVINO Model Server](./ovms-backend.md) that
+> needs no build tag and no model files. When no backend is configured and a
+> local OVMS is serving, spoon auto-detects and uses it. The rest of this
+> document covers the **in-process** features.
+
+Spoon runs every other model-backed feature **in-process** — no external
+service. The OpenVINO runtime (linked behind build tags) powers four
+features:
 
 | Feature | What it does | Model (default) | Build tag |
 |---|---|---|---|

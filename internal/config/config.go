@@ -35,13 +35,15 @@ type ModelConfig struct {
 	Device string `json:"device,omitempty"`
 }
 
-// EmbedderConfig selects and configures the in-process embedding backend
-// used for fork clustering. Both backends run inside the spoon process;
-// there are no external services.
+// EmbedderConfig selects and configures the embedding backend used for fork
+// clustering: in-process (builtin, openvino) or a local OpenVINO Model
+// Server (ovms). When Backend is empty everywhere (flag, env, this file),
+// spoon probes for a running OVMS and uses it, falling back to builtin.
 type EmbedderConfig struct {
-	// Backend is "builtin" (zero-setup lexical embedder, the default) or
-	// "openvino" (transformer encoder via the OpenVINO runtime; requires a
-	// binary built with -tags openvino).
+	// Backend is "builtin" (zero-setup lexical embedder), "openvino"
+	// (in-process transformer encoder; requires a binary built with
+	// -tags openvino), or "ovms" (HTTP to a local OpenVINO Model Server).
+	// Empty → auto-detect a running OVMS, else builtin.
 	Backend string `json:"backend,omitempty"`
 	// ModelPath is the OVMS-style model directory for the openvino backend
 	// (openvino_model.xml + openvino_tokenizer.xml).
@@ -52,6 +54,12 @@ type EmbedderConfig struct {
 	// Pooling overrides the hidden-state pooling: "cls", "mean", or
 	// "last". Empty → the model dir's graph.pbtxt, else CLS.
 	Pooling string `json:"pooling,omitempty"`
+	// URL is the base URL for the ovms backend
+	// (default http://127.0.0.1:8978).
+	URL string `json:"url,omitempty"`
+	// Model is the served model name for the ovms backend
+	// (default nomic-ai/nomic-embed-text-v1.5).
+	Model string `json:"model,omitempty"`
 }
 
 // ForgeConfig records the default forge provider.
@@ -166,7 +174,7 @@ func (c *Config) normalizeLegacy() {
 
 var (
 	validProviders = map[string]bool{"": true, "github": true, "gitlab": true}
-	validBackends  = map[string]bool{"": true, "builtin": true, "lexical": true, "openvino": true}
+	validBackends  = map[string]bool{"": true, "builtin": true, "lexical": true, "openvino": true, "ovms": true}
 	validPoolings  = map[string]bool{"": true, "cls": true, "mean": true, "last": true}
 )
 
@@ -176,7 +184,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("forge.provider %q must be 'github' or 'gitlab'", c.Forge.Provider)
 	}
 	if !validBackends[strings.ToLower(c.Embedder.Backend)] {
-		return fmt.Errorf("embedder.backend %q must be 'builtin' or 'openvino'", c.Embedder.Backend)
+		return fmt.Errorf("embedder.backend %q must be 'builtin', 'openvino', or 'ovms'", c.Embedder.Backend)
 	}
 	if !validPoolings[strings.ToLower(c.Embedder.Pooling)] {
 		return fmt.Errorf("embedder.pooling %q must be 'cls', 'mean', or 'last'", c.Embedder.Pooling)

@@ -60,8 +60,9 @@ Nouns and verbs:
   pr status <pr-ref>
   forks list <repo> [--tier 1|2|3] [--top N] [--budget N] [--shortlist N] [--bot-allowlist L] [--refresh] [--csv] [--forge github|gitlab] [--forge-host H]
                     [--no-cluster] [--cluster-top N] [--cluster-epsilon F] [--cluster-min-size N]
-                    [--embedder-backend builtin|openvino] [--openvino-model PATH]
+                    [--embedder-backend builtin|openvino|ovms] [--openvino-model PATH]
                     [--openvino-device DEV] [--openvino-pooling cls|mean|last]
+                    [--ovms-url URL] [--ovms-model NAME]
                     [--query "intent"] [--full-mdg] [--no-mdg] [--patterns]
         --budget N caps the expensive per-fork compare/contributors calls to N,
         choosing which forks to spend them on by an optimal-stopping ("secretary
@@ -71,12 +72,16 @@ Nouns and verbs:
         cache. --top N instead deep-scans the top N by surface score.
         --shortlist N emits only the top N forks by Robbins expected rank (lower
         = more likely best), adding expectedRank + rankConfidence to each.
-        Flags go AFTER 'forks list <repo>'. Clustering runs in-process:
-        the default 'builtin' lexical embedder needs nothing installed;
+        Flags go AFTER 'forks list <repo>'. Clustering backends: the
+        'builtin' lexical embedder needs nothing installed;
         '--embedder-backend openvino --openvino-model DIR' runs a
-        transformer encoder on an Intel GPU (binary must be built with
-        -tags openvino). Run 'spoon setup' once to download default models
-        and persist the configuration.
+        transformer encoder in-process on an Intel GPU (binary must be
+        built with -tags openvino); '--embedder-backend ovms' POSTs to a
+        local OpenVINO Model Server (--ovms-url, default
+        http://127.0.0.1:8978) — no build tag or model files needed. When
+        no backend is set and a local OVMS answers ready, it is used
+        automatically (set SPOON_NO_OVMS=1 to opt out). Run 'spoon setup'
+        once to download default in-process models and persist config.
         --query "intent" scores every enriched fork against a free-text
         intent (cross-encoder reranker when configured, lexical fallback
         otherwise), sorts by relevance, and adds queryScore/queryMethod to

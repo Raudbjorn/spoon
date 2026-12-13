@@ -51,6 +51,8 @@ func main() {
 	openvinoModel := ""
 	openvinoDevice := ""
 	openvinoPooling := ""
+	ovmsURL := ""
+	ovmsModel := ""
 
 	// MDG centrality backend. Off by default; --full-mdg opts in. --no-mdg
 	// reverts to off (useful for users who set the env var elsewhere).
@@ -181,6 +183,20 @@ func main() {
 				fmt.Fprintln(os.Stderr, "Error: --openvino-pooling must be 'cls', 'mean', or 'last'")
 				os.Exit(1)
 			}
+		case "--ovms-url":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --ovms-url requires a value")
+				os.Exit(1)
+			}
+			i++
+			ovmsURL = args[i]
+		case "--ovms-model":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --ovms-model requires a value")
+				os.Exit(1)
+			}
+			i++
+			ovmsModel = args[i]
 		case "--full-mdg":
 			fullMDG = true
 		case "--no-mdg":
@@ -204,11 +220,11 @@ func main() {
 
 	ctx := context.Background()
 
-	// Resolve the embedder backend (flag > env > config > builtin) and
-	// construct it up front so a misconfigured openvino setup fails fast
-	// instead of silently degrading clustering mid-run.
-	embedderBackend, ovCfg := resolveEmbedderConfig(embedderBackend, openvinoModel, openvinoDevice, openvinoPooling)
-	embedder, embedderID, closeEmbedder, err := embed.SelectBackend(embedderBackend, ovCfg)
+	// Resolve the embedder backend (flag > env > config > OVMS auto-detect >
+	// builtin) and construct it up front so a misconfigured openvino/ovms
+	// setup fails fast instead of silently degrading clustering mid-run.
+	embedderBackend, ovCfg, ovmsCfg := resolveEmbedderConfig(embedderBackend, openvinoModel, openvinoDevice, openvinoPooling, ovmsURL, ovmsModel, !noCluster)
+	embedder, embedderID, closeEmbedder, err := embed.SelectBackend(embedderBackend, ovCfg, ovmsCfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -237,7 +253,7 @@ func main() {
 		tuiClusterOpts.Embedder = embedder
 		tuiClusterOpts.EmbedderID = embedderID
 		// Zero-shot categories need a semantic embedder.
-		tuiClusterOpts.Categorize = embedderBackend == embed.BackendOpenVINO
+		tuiClusterOpts.Categorize = embed.IsSemantic(embedderBackend)
 	}
 	if !noCluster {
 		polisher, closePolisher, lerr := newLabelPolisher()
@@ -289,8 +305,14 @@ func newLabelPolisher() (cluster.LabelPolisher, func(), error) {
 }
 
 // resolveEmbedderConfig layers the embedder backend settings: flag > env >
-// config file. Returns the resolved backend name and OpenVINO config.
-func resolveEmbedderConfig(backend, model, device, pooling string) (string, embed.OpenVINOConfig) {
+// config file > OVMS auto-detect. Returns the resolved backend name and the
+// per-backend configs. When no backend is set anywhere, a running local
+// OVMS (probed via /v2/health/ready, instant when absent) is preferred over
+// the builtin lexical embedder; the choice is announced on stderr — never a
+// silent behavior change. The probe only runs with autodetect set (it is
+// skipped under --no-cluster, where no embedder is used) and
+// SPOON_NO_OVMS=1 disables it.
+func resolveEmbedderConfig(backend, model, device, pooling, ovmsURL, ovmsModel string, autodetect bool) (string, embed.OpenVINOConfig, embed.OVMSConfig) {
 	var fileCfg config.EmbedderConfig
 	if cfg, cerr := config.LoadDefault(); cerr != nil {
 		fmt.Fprintf(os.Stderr, "warning: ignoring spoon config: %v\n", cerr)
@@ -305,14 +327,22 @@ func resolveEmbedderConfig(backend, model, device, pooling string) (string, embe
 	if pooling != "" {
 		p, _ = embed.ParsePooling(pooling)
 	}
-	return backend, embed.OpenVINOConfig{ModelPath: model, Device: device, Pooling: p}
+	ovmsCfg := embed.OVMSConfig{
+		BaseURL: config.Coalesce(ovmsURL, os.Getenv("SPOON_OVMS_URL"), fileCfg.URL),
+		Model:   config.Coalesce(ovmsModel, os.Getenv("SPOON_OVMS_MODEL"), fileCfg.Model),
+	}
+	if backend == "" && autodetect && os.Getenv("SPOON_NO_OVMS") != "1" && embed.DetectOVMS(ovmsCfg) {
+		backend = embed.BackendOVMS
+		fmt.Fprintf(os.Stderr, "note: using OVMS embeddings (%s); pass --embedder-backend builtin or set SPOON_NO_OVMS=1 to opt out\n", ovmsCfg.EmbedderID())
+	}
+	return backend, embed.OpenVINOConfig{ModelPath: model, Device: device, Pooling: p}, ovmsCfg
 }
 
 // defaultEpsilonFor returns the per-backend default cosine-distance cutoff:
-// neural embeddings (openvino) separate at a tighter scale than the lexical
-// embedder.
+// dense-encoder embeddings (openvino, ovms) separate at a tighter scale
+// than the lexical embedder.
 func defaultEpsilonFor(backend string) float64 {
-	if backend == embed.BackendOpenVINO {
+	if embed.IsSemantic(backend) {
 		return 0.35
 	}
 	return 0.55
@@ -449,12 +479,16 @@ Flags:
   --no-cluster             Disable the embedding + clustering pass
   --cluster-top N          Max forks fed to the embedder (default 50)
   --cluster-epsilon F      Cosine distance cutoff (default 0.55 builtin,
-                           0.35 openvino)
+                           0.35 openvino/ovms)
   --cluster-min-size N     Minimum cluster size (default 3)
-  --embedder-backend NAME  'builtin' (default; zero-setup lexical embedder)
-                           or 'openvino' (in-process transformer encoder on
+  --embedder-backend NAME  'builtin' (zero-setup lexical embedder),
+                           'openvino' (in-process transformer encoder on
                            an Intel GPU; needs a binary built with
-                           -tags openvino). Env: $SPOON_EMBEDDER_BACKEND
+                           -tags openvino), or 'ovms' (HTTP to a local
+                           OpenVINO Model Server). Unset: a running OVMS
+                           is auto-detected and used, else builtin
+                           (SPOON_NO_OVMS=1 disables the auto-detect).
+                           Env: $SPOON_EMBEDDER_BACKEND
   --openvino-model PATH    Model dir with openvino_model.xml +
                            openvino_tokenizer.xml (export via
                            'ovms --pull --task embeddings' or optimum-cli).
@@ -463,6 +497,12 @@ Flags:
                            Env: $SPOON_OPENVINO_DEVICE
   --openvino-pooling MODE  cls|mean|last (default: the model dir's
                            graph.pbtxt, else cls)
+  --ovms-url URL           OVMS base URL for the ovms backend
+                           (default http://127.0.0.1:8978).
+                           Env: $SPOON_OVMS_URL
+  --ovms-model NAME        Served model name for the ovms backend (default
+                           nomic-ai/nomic-embed-text-v1.5).
+                           Env: $SPOON_OVMS_MODEL
   --full-mdg               Build a real Module Dependency Graph for the upstream
                            using personalized PageRank centrality. Phase A
                            supports Go repositories; other languages silently
@@ -513,14 +553,20 @@ Concepts:
                      token, or the glab CLI / GITLAB_TOKEN.
 
   Clustering         spoon turns each fork into a vector and groups similar
-                     forks. Two in-process backends (no external services):
-                       builtin   (default) deterministic lexical embedder
-                                 over paths/commits/README/diff. Zero setup.
+                     forks. Three backends:
+                       builtin   deterministic lexical embedder over
+                                 paths/commits/README/diff. Zero setup.
                        openvino  a transformer encoder (e.g. arctic-embed)
-                                 run via the OpenVINO runtime on an Intel
-                                 GPU. Needs 'go build -tags openvino', an
-                                 exported model dir (--openvino-model), and
-                                 the OpenVINO + tokenizers runtime libs.
+                                 run in-process via the OpenVINO runtime on
+                                 an Intel GPU. Needs 'go build -tags
+                                 openvino', an exported model dir
+                                 (--openvino-model), and the OpenVINO +
+                                 tokenizers runtime libs.
+                       ovms      HTTP to a local OpenVINO Model Server's
+                                 /v3/embeddings. No build tag, no model
+                                 files; the server owns the GPU. Default
+                                 whenever a local OVMS answers ready and no
+                                 backend is configured.
                      Tune with --cluster-epsilon / --cluster-min-size;
                      disable with --no-cluster.
 

@@ -133,6 +133,7 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
+	setupOVMS(cfg, stdout, f.noColor)
 	ovOK := setupOpenVINO(ctx, f, cfg, interactive, stdin, stdout)
 
 	// --- Persist config -------------------------------------------------------
@@ -298,6 +299,38 @@ func colorize(text, ansiCode string, noColor bool) string {
 		return text
 	}
 	return ansiCode + text + "\033[0m"
+}
+
+// setupOVMS probes for a local OpenVINO Model Server and, when one is
+// serving and no embedder backend is configured, adopts the zero-setup
+// 'ovms' backend — no model download, the server owns the GPU. A configured
+// backend (openvino/builtin/ovms) is always respected; this only fills the
+// unset case, matching the rest of setup's flag > config > default ordering.
+// When no server answers it prints nothing, so the common no-OVMS path stays
+// quiet.
+func setupOVMS(cfg *config.Config, out io.Writer, noColor bool) {
+	ovmsCfg := embed.OVMSConfig{BaseURL: cfg.Embedder.URL, Model: cfg.Embedder.Model}
+	if !embed.DetectOVMS(ovmsCfg) {
+		return
+	}
+	e, err := embed.NewOVMSEmbedder(ovmsCfg)
+	if err != nil {
+		printCheck(out, "OVMS (model server)", false, []string{
+			"A server answered ready but a probe embedding failed: " + err.Error(),
+			"Check the served model name (--ovms-model / embedder.model).",
+		}, noColor)
+		return
+	}
+	lines := []string{
+		fmt.Sprintf("Serving at %s — %s, %d-dim embeddings.", embed.DefaultOVMSBaseURL, embed.DefaultOVMSModel, e.Dim()),
+	}
+	if cfg.Embedder.Backend == "" {
+		cfg.Embedder.Backend = embed.BackendOVMS
+		lines = append(lines, "Adopted as the embedder backend (no model download needed).")
+	} else {
+		lines = append(lines, "An embedder backend is already configured ("+cfg.Embedder.Backend+"); leaving it as is.")
+	}
+	printCheck(out, "OVMS (model server)", true, lines, noColor)
 }
 
 // setupOpenVINO reports and provisions the in-process OpenVINO features.
