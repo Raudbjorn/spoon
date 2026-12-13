@@ -45,6 +45,7 @@ func main() {
 	var heatWeights map[string]float64
 	clusterTop := 50
 	clusterEpsilon := 0.0 // 0.55 (lexical) unless set explicitly
+	clusterEpsilonSet := false
 	clusterMinSize := 3
 
 	// MDG centrality backend. Off by default; --full-mdg opts in. --no-mdg
@@ -124,6 +125,7 @@ func main() {
 				os.Exit(1)
 			}
 			clusterEpsilon = f
+			clusterEpsilonSet = true
 		case "--cluster-min-size":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --cluster-min-size requires a value")
@@ -163,9 +165,8 @@ func main() {
 	// The interactive TUI clusters with the built-in lexical embedder
 	// (zero-setup, portable, no native runtime). Semantic search and
 	// persistence — the fastembed paths — live in the `spn` agent CLI.
-	if clusterEpsilon == 0 {
-		clusterEpsilon = 0.55
-	}
+	// EpsilonSet is threaded to the cluster pipeline so an explicit
+	// --cluster-epsilon 0 (singleton clusters) survives defaulting.
 
 	// Detect provider from repo URL and flags
 	provider, auth, repoArg, err := createProvider(ctx, repo, forgeFlag, forgeHost)
@@ -178,6 +179,7 @@ func main() {
 		Enabled:           !noCluster,
 		TopN:              clusterTop,
 		Epsilon:           clusterEpsilon,
+		EpsilonSet:        clusterEpsilonSet,
 		MinClusterSize:    clusterMinSize,
 		Refresh:           refresh,
 		CentralityBackend: backendFor(fullMDG),

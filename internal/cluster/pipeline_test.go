@@ -756,6 +756,48 @@ func TestRunPipeline_ZeroValueOptionDefaults(t *testing.T) {
 	}
 }
 
+// TestRunPipeline_ExplicitZeroEpsilon pins that an explicit --cluster-epsilon 0
+// (EpsilonSet=true) survives every defaulting layer: it must NOT be skipped as
+// invalid_config (Config.Validate now accepts 0) and must force every fork into
+// the noise pseudo-cluster (no pair of distinct embeddings is within distance 0).
+// The pre-fix behavior re-defaulted 0 → 0.55 and clustered these forks normally.
+func TestRunPipeline_ExplicitZeroEpsilon(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// Distinct first letters → distinct stub-embedder axes → orthogonal vectors
+	// → cosine distance 1.0 > 0 → no edges at epsilon 0 → all singletons → noise.
+	forks := []EnrichedFork{
+		makePipelineFork("o/a1", 3, []string{"Alpha/x.go"}, 90),
+		makePipelineFork("o/a2", 4, []string{"Beta/y.go"}, 85),
+		makePipelineFork("o/a3", 5, []string{"Gamma/z.go"}, 80),
+	}
+	skip, err := RunPipeline(context.Background(), PipelineOptions{
+		Enabled:           true,
+		MinimumCandidates: 1,
+		TopN:              10,
+		Epsilon:           0,
+		EpsilonSet:        true,
+		MinClusterSize:    3,
+		Embedder:          pipelineStubEmbedder{},
+	}, PipelineInputs{
+		Provider:      "github",
+		UpstreamOwner: "up",
+		UpstreamRepo:  "stream",
+		Upstream:      parentDataFixture(),
+		Forks:         forks,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunPipeline: %v", err)
+	}
+	if skip != nil {
+		t.Fatalf("explicit epsilon 0 must not skip, got %+v", skip)
+	}
+	for _, fork := range forks {
+		if fork.Heat.ClusterID != "noise" {
+			t.Errorf("fork %s: ClusterID=%q, want noise under explicit epsilon 0", fork.T1.ID, fork.Heat.ClusterID)
+		}
+	}
+}
+
 // failingEmbedder succeeds at construction and fails at embed time — the shape
 // of a corrupt model_optimized.onnx or an ONNX allocation failure.
 type failingEmbedder struct{ calls int }

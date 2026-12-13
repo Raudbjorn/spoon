@@ -41,9 +41,12 @@ type Assignment struct {
 	CategoryScore float64 `json:"categoryScore,omitempty"`
 }
 
-// Options tunes the clustering. Zero-value fields fall back to defaults.
+// Options tunes the clustering. Zero-value fields fall back to defaults
+// unless EpsilonSet is true, in which case Epsilon is honored verbatim
+// (including 0, which forces singleton clusters).
 type Options struct {
 	Epsilon        float64
+	EpsilonSet     bool // true → Epsilon was explicitly set (including 0); skip defaulting
 	MinClusterSize int
 }
 
@@ -74,7 +77,7 @@ func Run(points []Point, opts Options) ([]Cluster, []Assignment) {
 	}
 
 	eps := opts.Epsilon
-	if eps <= 0 {
+	if !opts.EpsilonSet && eps <= 0 {
 		eps = defaultEpsilon
 	}
 	minSize := opts.MinClusterSize

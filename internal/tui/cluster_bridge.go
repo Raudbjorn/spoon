@@ -25,6 +25,7 @@ type ClusterOptions struct {
 	Enabled        bool
 	TopN           int
 	Epsilon        float64
+	EpsilonSet     bool // true → Epsilon was explicitly set (including 0); forwarded to cluster
 	MinClusterSize int
 	Refresh        bool
 
@@ -192,6 +193,7 @@ func runTUIClusterPipeline(
 		Enabled:           opts.Enabled,
 		TopN:              opts.TopN,
 		Epsilon:           opts.Epsilon,
+		EpsilonSet:        opts.EpsilonSet,
 		MinClusterSize:    opts.MinClusterSize,
 		Refresh:           opts.Refresh,
 		Embedder:          opts.Embedder,
