@@ -38,7 +38,7 @@ type Options struct {
 	// cap (the TopN / full-tier behavior applies).
 	Budget int
 
-	// CommitFiles enriches each ahead commit with its changed files. It forces
+		// CommitFiles enriches each ahead commit with its changed files. It forces
 	// collect-then-emit semantics so one global budget can be applied by heat.
 	CommitFiles      bool
 	CommitFileBudget int

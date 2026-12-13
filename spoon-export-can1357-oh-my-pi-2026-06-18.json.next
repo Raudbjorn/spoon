@@ -1,0 +1,1803 @@
+{
+  "parent": {
+    "full_name": "can1357/oh-my-pi",
+    "url": "https://github.com/can1357/oh-my-pi",
+    "stars": 13305,
+    "default_branch": "main"
+  },
+  "exported_at": "2026-06-18T14:02:15Z",
+  "degraded": false,
+  "enriched_count": 16,
+  "total_count": 16,
+  "forks": [
+    {
+      "full_name": "PolyArch/oh-my-humanize",
+      "url": "https://github.com/PolyArch/oh-my-humanize",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...PolyArch:main",
+      "owner": "PolyArch",
+      "stars": 30,
+      "forks": 1,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-17T14:16:28Z",
+      "created_at": "2026-06-01T20:30:04Z",
+      "enriched": true,
+      "heat": {
+        "score": 82.34313114309273,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.9993079584775086,
+        "tier_scores": [
+          18.207073852663267,
+          38.10242935369976,
+          5.6000000000000005
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.733037344965979,
+          "max": 12,
+          "raw": 0.9739429632707871
+        },
+        {
+          "name": "stars",
+          "points": 4.474036507697289,
+          "max": 12,
+          "raw": 30
+        },
+        {
+          "name": "sub_forks",
+          "points": 2,
+          "max": 8,
+          "raw": 1
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 15,
+          "max": 15,
+          "raw": 20929
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.309325905423904,
+          "max": 15,
+          "raw": 0.9539550603615936
+        },
+        {
+          "name": "feature_ratio",
+          "points": 8.793103448275861,
+          "max": 10,
+          "raw": 0.8793103448275862
+        },
+        {
+          "name": "lone_wolf",
+          "points": 5.6000000000000005,
+          "max": 7,
+          "raw": 1
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 232,
+        "behind": 104,
+        "files_changed": 180,
+        "additions": 21364,
+        "deletions": 94
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 1,
+        "archetype": "Drifter",
+        "label": "Drifter",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 204,
+        "mna": 20927,
+        "commitSpanDays": 15.651481481481483,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.5495689655172413
+      },
+      "why_distinct": [
+        "+232 commits ahead of upstream",
+        "180 files changed",
+        "+21364 lines added",
+        "Single contributor",
+        "Drifter: strength 100%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.37549722281889464,
+      "cluster_member_count": 50,
+      "change_impact": 0.053932953625917435
+    },
+    {
+      "full_name": "Likas07/Daedalus",
+      "url": "https://github.com/Likas07/Daedalus",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...Likas07:main",
+      "owner": "Likas07",
+      "stars": 2,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-15T23:18:37Z",
+      "created_at": "2026-04-06T02:42:55Z",
+      "enriched": true,
+      "heat": {
+        "score": 69.26066242022789,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.8474913494809688,
+        "tier_scores": [
+          12.732510274608229,
+          38.56635116561465,
+          4.378682079957993
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.301162050338148,
+          "max": 12,
+          "raw": 2.5974499153197455
+        },
+        {
+          "name": "stars",
+          "points": 1.431348224270082,
+          "max": 12,
+          "raw": 2
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 14.102810190828752,
+          "max": 15,
+          "raw": 11060
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.463540974785895,
+          "max": 15,
+          "raw": 0.9642360649857263
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 4.378682079957993,
+          "max": 7,
+          "raw": 0.7819075142782129
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 2400,
+        "behind": 7747,
+        "files_changed": 300,
+        "additions": 17989,
+        "deletions": 2348
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 0.7819075142782129,
+        "archetype": "Drifter",
+        "label": "Drifter",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 250,
+        "mna": 9235,
+        "commitSpanDays": 49.990462962962965,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.734
+      },
+      "why_distinct": [
+        "+2400 commits ahead of upstream",
+        "300 files changed",
+        "+17989 lines added",
+        "Single contributor",
+        "Drifter: strength 78%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.5017845883945817,
+      "cluster_member_count": 50,
+      "change_impact": 0.03132249787449837
+    },
+    {
+      "full_name": "casepot/oh-my-pi",
+      "url": "https://github.com/casepot/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...casepot:main",
+      "owner": "casepot",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-17T19:44:22Z",
+      "created_at": "2026-05-31T20:01:30Z",
+      "enriched": true,
+      "heat": {
+        "score": 56.90756591588987,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          11.794861377975579,
+          35.154240903887114,
+          4.567051212039725
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.794861377975579,
+          "max": 12,
+          "raw": 0.7464367795035417
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 13.721814615689889,
+          "max": 15,
+          "raw": 8600
+        },
+        {
+          "name": "sync_ratio",
+          "points": 11.60484008130067,
+          "max": 15,
+          "raw": 0.7736560054200446
+        },
+        {
+          "name": "feature_ratio",
+          "points": 9.827586206896552,
+          "max": 10,
+          "raw": 0.9827586206896551
+        },
+        {
+          "name": "lone_wolf",
+          "points": 4.567051212039725,
+          "max": 7,
+          "raw": 0.8155448592928081
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 58,
+        "behind": 255,
+        "files_changed": 300,
+        "additions": 14820,
+        "deletions": 1613
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 0.8155448592928081,
+        "archetype": "Drifter",
+        "label": "Drifter",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 57,
+        "mna": 8314,
+        "commitSpanDays": 17.003252314814816,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.5862068965517241
+      },
+      "why_distinct": [
+        "+58 commits ahead of upstream",
+        "300 files changed",
+        "+14820 lines added",
+        "Single contributor",
+        "Drifter: strength 82%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.36360009802155957,
+      "cluster_member_count": 50,
+      "change_impact": 0.06612523645162582
+    },
+    {
+      "full_name": "erik-sv/oh-my-pi",
+      "url": "https://github.com/erik-sv/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...erik-sv:main",
+      "owner": "erik-sv",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-15T23:40:31Z",
+      "created_at": "2026-05-22T11:18:07Z",
+      "enriched": true,
+      "heat": {
+        "score": 53.48982467290057,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          11.305003730358658,
+          28.237842419068613,
+          7
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.305003730358658,
+          "max": 12,
+          "raw": 2.5827365404282525
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 12.482569456344542,
+          "max": 15,
+          "raw": 3794
+        },
+        {
+          "name": "sync_ratio",
+          "points": 5.755272962724071,
+          "max": 15,
+          "raw": 0.38368486418160475
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 7,
+          "max": 7,
+          "raw": 1
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 12,
+        "behind": 334,
+        "files_changed": 45,
+        "additions": 4663,
+        "deletions": 270
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 1,
+        "archetype": "Feature Builder",
+        "label": "Feature Builder",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 12,
+        "mna": 3782,
+        "commitSpanDays": 21.55655092592593,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.6666666666666666
+      },
+      "why_distinct": [
+        "+12 commits ahead of upstream",
+        "45 files changed",
+        "+4663 lines added",
+        "Single contributor",
+        "Feature Builder: strength 100%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.4529786025943184,
+      "cluster_member_count": 50,
+      "change_impact": 0.10292156040668488
+    },
+    {
+      "full_name": "devxplay-forks/oh-my-pi",
+      "url": "https://github.com/devxplay-forks/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...devxplay-forks:main",
+      "owner": "devxplay-forks",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-18T13:12:01Z",
+      "created_at": "2026-05-31T02:24:13Z",
+      "enriched": true,
+      "heat": {
+        "score": 52.37705299318069,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          11.994789007052972,
+          32.299607639826235,
+          4.389496273232215
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.994789007052972,
+          "max": 12,
+          "raw": 0.018802758694074075
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 10.299607639826231,
+          "max": 15,
+          "raw": 897
+        },
+        {
+          "name": "sync_ratio",
+          "points": 12,
+          "max": 15,
+          "raw": 0.8
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 4.389496273232215,
+          "max": 7,
+          "raw": 0.6270708961760307
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 4,
+        "behind": 0,
+        "files_changed": 28,
+        "additions": 926,
+        "deletions": 28
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 0.6270708961760307,
+        "archetype": "Feature Builder",
+        "label": "Feature Builder",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 4,
+        "mna": 897,
+        "commitSpanDays": 0.6603819444444444,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.75
+      },
+      "why_distinct": [
+        "+4 commits ahead of upstream",
+        "28 files changed",
+        "+926 lines added",
+        "Single contributor",
+        "Feature Builder: strength 63%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.37397048626603474,
+      "cluster_member_count": 50,
+      "change_impact": 0.11461717635393143
+    },
+    {
+      "full_name": "fpcMotif/gosh-my-pi",
+      "url": "https://github.com/fpcMotif/gosh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...fpcMotif:main",
+      "owner": "fpcMotif",
+      "stars": 3,
+      "forks": 0,
+      "open_issues": 81,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-18T11:06:55Z",
+      "created_at": "2026-04-30T05:24:27Z",
+      "enriched": true,
+      "heat": {
+        "score": 52.21864454456347,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.8487024221453286,
+        "tier_scores": [
+          13.776918596473596,
+          39.06818971335543,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.970758231646265,
+          "max": 12,
+          "raw": 0.10561852350370371
+        },
+        {
+          "name": "stars",
+          "points": 1.8061603648273317,
+          "max": 12,
+          "raw": 3
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 15,
+          "max": 15,
+          "raw": 21953
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.788189713355427,
+          "max": 15,
+          "raw": 0.9858793142236951
+        },
+        {
+          "name": "feature_ratio",
+          "points": 9.280000000000001,
+          "max": 10,
+          "raw": 0.928
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 6215,
+        "behind": 7747,
+        "files_changed": 300,
+        "additions": 30870,
+        "deletions": 298
+      },
+      "why_distinct": [
+        "+6215 commits ahead of upstream",
+        "300 files changed",
+        "+30870 lines added",
+        "10 contributors",
+        "3 stars"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.35442746027158123,
+      "cluster_member_count": 50,
+      "change_impact": 0.0011931969784200191
+    },
+    {
+      "full_name": "wbpxre150/oh-my-pi",
+      "url": "https://github.com/wbpxre150/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...wbpxre150:main",
+      "owner": "wbpxre150",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-18T13:24:13Z",
+      "created_at": "2026-06-03T15:33:10Z",
+      "enriched": true,
+      "heat": {
+        "score": 50.861234308092364,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          11.997133339189736,
+          25.558682847762924,
+          6.851462892484398
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.997133339189736,
+          "max": 12,
+          "raw": 0.0103427246421875
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 10.262039280180964,
+          "max": 15,
+          "raw": 875
+        },
+        {
+          "name": "sync_ratio",
+          "points": 5.29664356758196,
+          "max": 15,
+          "raw": 0.35310957117213065
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 6.851462892484398,
+          "max": 7,
+          "raw": 0.9787804132120569
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 25,
+        "behind": 2007,
+        "files_changed": 31,
+        "additions": 1068,
+        "deletions": 84
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 0.9787804132120569,
+        "archetype": "Feature Builder",
+        "label": "Feature Builder",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 25,
+        "mna": 876,
+        "commitSpanDays": 14.448356481481483,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.66
+      },
+      "why_distinct": [
+        "+25 commits ahead of upstream",
+        "31 files changed",
+        "+1068 lines added",
+        "Single contributor",
+        "Feature Builder: strength 98%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.4292510962967849,
+      "cluster_member_count": 50,
+      "change_impact": 0.12214823812246323
+    },
+    {
+      "full_name": "jiwangyihao/oh-my-pi",
+      "url": "https://github.com/jiwangyihao/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...jiwangyihao:main",
+      "owner": "jiwangyihao",
+      "stars": 2,
+      "forks": 0,
+      "open_issues": 1,
+      "pushed_at": "2026-06-12T09:43:04Z",
+      "created_at": "2026-05-09T19:13:46Z",
+      "enriched": true,
+      "heat": {
+        "score": 49.01891825272364,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.8474913494809688,
+        "tier_scores": [
+          11.838798991821188,
+          38.10562352930537,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 10.407450767551106,
+          "max": 12,
+          "raw": 6.163838969268831
+        },
+        {
+          "name": "stars",
+          "points": 1.431348224270082,
+          "max": 12,
+          "raw": 2
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 14.24016826436938,
+          "max": 15,
+          "raw": 12110
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.58545526493599,
+          "max": 15,
+          "raw": 0.972363684329066
+        },
+        {
+          "name": "feature_ratio",
+          "points": 9.280000000000001,
+          "max": 10,
+          "raw": 0.928
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 3132,
+        "behind": 7747,
+        "files_changed": 300,
+        "additions": 24276,
+        "deletions": 974
+      },
+      "why_distinct": [
+        "+3132 commits ahead of upstream",
+        "300 files changed",
+        "+24276 lines added",
+        "14 contributors",
+        "2 stars"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.27191653509837543,
+      "cluster_member_count": 50,
+      "change_impact": 0.01060031820088625
+    },
+    {
+      "full_name": "Arinerron/oh-my-pi",
+      "url": "https://github.com/Arinerron/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...Arinerron:main",
+      "owner": "Arinerron",
+      "stars": 1,
+      "forks": 0,
+      "open_issues": 0,
+      "pushed_at": "2026-06-11T15:32:25Z",
+      "created_at": "2026-03-30T12:34:32Z",
+      "enriched": true,
+      "heat": {
+        "score": 48.61193144824945,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.83719723183391,
+        "tier_scores": [
+          11.130033633421695,
+          38.72238308102699,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 10.226953451008029,
+          "max": 12,
+          "raw": 6.921208638651563
+        },
+        {
+          "name": "stars",
+          "points": 0.9030801824136658,
+          "max": 12,
+          "raw": 1
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 14.395728608354874,
+          "max": 15,
+          "raw": 13420
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.326654472672116,
+          "max": 15,
+          "raw": 0.9551102981781411
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 1894,
+        "behind": 7747,
+        "files_changed": 300,
+        "additions": 24743,
+        "deletions": 911
+      },
+      "why_distinct": [
+        "+1894 commits ahead of upstream",
+        "300 files changed",
+        "+24743 lines added",
+        "31 contributors",
+        "1 stars"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.2388696332130569,
+      "cluster_member_count": 50,
+      "change_impact": 0.03439934924244881
+    },
+    {
+      "full_name": "shyndman/danger-pi",
+      "url": "https://github.com/shyndman/danger-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...shyndman:main",
+      "owner": "shyndman",
+      "stars": 1,
+      "forks": 0,
+      "open_issues": 7,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-16T05:46:35Z",
+      "created_at": "2026-02-13T09:34:45Z",
+      "enriched": true,
+      "heat": {
+        "score": 45.82339497337445,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.83719723183391,
+        "tier_scores": [
+          12.274793077874383,
+          34.111373717625185,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.371712895460718,
+          "max": 12,
+          "raw": 2.3280390881339468
+        },
+        {
+          "name": "stars",
+          "points": 0.9030801824136658,
+          "max": 12,
+          "raw": 1
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 15,
+          "max": 15,
+          "raw": 49474
+        },
+        {
+          "name": "sync_ratio",
+          "points": 9.111373717625183,
+          "max": 15,
+          "raw": 0.6074249145083456
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 37,
+        "behind": 525,
+        "files_changed": 146,
+        "additions": 50963,
+        "deletions": 1107
+      },
+      "why_distinct": [
+        "+37 commits ahead of upstream",
+        "146 files changed",
+        "+50963 lines added",
+        "2 contributors",
+        "1 stars"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.34055341711025394,
+      "cluster_member_count": 50,
+      "change_impact": 0.0687205120921135
+    },
+    {
+      "full_name": "GratefulDave/oh-my-pi",
+      "url": "https://github.com/GratefulDave/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...GratefulDave:main",
+      "owner": "GratefulDave",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 3,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-18T07:34:46Z",
+      "created_at": "2026-05-20T11:06:29Z",
+      "enriched": true,
+      "heat": {
+        "score": 45.45664753168764,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          11.930064590719429,
+          38.789464915000934,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.930064590719429,
+          "max": 12,
+          "raw": 0.25303028356631946
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 14.668277937895448,
+          "max": 15,
+          "raw": 16066
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.841186977105487,
+          "max": 15,
+          "raw": 0.9894124651403657
+        },
+        {
+          "name": "feature_ratio",
+          "points": 9.280000000000001,
+          "max": 10,
+          "raw": 0.928
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 4280,
+        "behind": 2007,
+        "files_changed": 161,
+        "additions": 17307,
+        "deletions": 645
+      },
+      "why_distinct": [
+        "+4280 commits ahead of upstream",
+        "161 files changed",
+        "+17307 lines added",
+        "8 contributors",
+        "Last pushed 6h ago"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.5033636353503442,
+      "cluster_member_count": 50,
+      "change_impact": 0.03763049840927124
+    },
+    {
+      "full_name": "bjin/oh-my-pi",
+      "url": "https://github.com/bjin/oh-my-pi",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...bjin:main",
+      "owner": "bjin",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "pushed_at": "2026-06-16T09:50:31Z",
+      "created_at": "2026-04-19T03:43:24Z",
+      "enriched": true,
+      "heat": {
+        "score": 43.43129424607894,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          11.416212293256619,
+          38.50968368949225,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 11.416212293256619,
+          "max": 12,
+          "raw": 2.1589685571726966
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 14.415350365758902,
+          "max": 15,
+          "raw": 13595
+        },
+        {
+          "name": "sync_ratio",
+          "points": 14.454333323733342,
+          "max": 15,
+          "raw": 0.9636222215822229
+        },
+        {
+          "name": "feature_ratio",
+          "points": 9.64,
+          "max": 10,
+          "raw": 0.964
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 2358,
+        "behind": 7747,
+        "files_changed": 300,
+        "additions": 24566,
+        "deletions": 859
+      },
+      "why_distinct": [
+        "+2358 commits ahead of upstream",
+        "300 files changed",
+        "+24566 lines added",
+        "19 contributors",
+        "Last pushed 2d ago"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.23267312086343933,
+      "cluster_member_count": 50,
+      "change_impact": 0.033202700316905975
+    },
+    {
+      "full_name": "crayonlu/omp-bot",
+      "url": "https://github.com/crayonlu/omp-bot",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...crayonlu:main",
+      "owner": "crayonlu",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-13T04:56:46Z",
+      "created_at": "2026-06-03T08:56:19Z",
+      "enriched": true,
+      "heat": {
+        "score": 40.761056325153774,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          10.601601216804534,
+          34.67691537262255,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 10.601601216804534,
+          "max": 12,
+          "raw": 5.363705709481007
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 12.90083427360467,
+          "max": 15,
+          "raw": 5001
+        },
+        {
+          "name": "sync_ratio",
+          "points": 11.853600478862845,
+          "max": 15,
+          "raw": 0.7902400319241897
+        },
+        {
+          "name": "feature_ratio",
+          "points": 9.922480620155039,
+          "max": 10,
+          "raw": 0.9922480620155039
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 129,
+        "behind": 1105,
+        "files_changed": 112,
+        "additions": 5364,
+        "deletions": 8549
+      },
+      "why_distinct": [
+        "+129 commits ahead of upstream",
+        "112 files changed",
+        "+5364 lines added",
+        "Single contributor",
+        "Last pushed 5d ago"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.48553219784676654,
+      "cluster_member_count": 50,
+      "change_impact": 0.06423039734363556
+    },
+    {
+      "full_name": "curryfromuestc/oh-my-pi-curry",
+      "url": "https://github.com/curryfromuestc/oh-my-pi-curry",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...curryfromuestc:main",
+      "owner": "curryfromuestc",
+      "stars": 1,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-04T05:01:28Z",
+      "created_at": "2026-06-03T01:52:02Z",
+      "enriched": true,
+      "heat": {
+        "score": 40.30119481892146,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.83719723183391,
+        "tier_scores": [
+          9.515477071565343,
+          30.706045644736072,
+          0
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 8.612396889151677,
+          "max": 12,
+          "raw": 14.359479902680393
+        },
+        {
+          "name": "stars",
+          "points": 0.9030801824136658,
+          "max": 12,
+          "raw": 1
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 13.672960641910862,
+          "max": 15,
+          "raw": 8327
+        },
+        {
+          "name": "sync_ratio",
+          "points": 7.03308500282521,
+          "max": 15,
+          "raw": 0.4688723335216807
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 0,
+          "max": 7,
+          "raw": 0
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 46,
+        "behind": 2612,
+        "files_changed": 48,
+        "additions": 8440,
+        "deletions": 9
+      },
+      "why_distinct": [
+        "+46 commits ahead of upstream",
+        "48 files changed",
+        "+8440 lines added",
+        "3 contributors",
+        "1 stars"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.40882493480815885,
+      "cluster_member_count": 50,
+      "change_impact": 0.06121639534831047
+    },
+    {
+      "full_name": "felippe-alves/scidekick-legacy",
+      "url": "https://github.com/felippe-alves/scidekick-legacy",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...felippe-alves:main",
+      "owner": "felippe-alves",
+      "stars": 1,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-05-31T06:27:53Z",
+      "created_at": "2026-05-30T16:27:30Z",
+      "enriched": true,
+      "heat": {
+        "score": 38.38700197748667,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.83719723183391,
+        "tier_scores": [
+          8.766239294720842,
+          25.72519984806867,
+          3.4798727428115153
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 7.8631591123071765,
+          "max": 12,
+          "raw": 18.29948923856192
+        },
+        {
+          "name": "stars",
+          "points": 0.9030801824136658,
+          "max": 12,
+          "raw": 1
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 11.64917090134728,
+          "max": 15,
+          "raw": 2188
+        },
+        {
+          "name": "sync_ratio",
+          "points": 4.076028946721391,
+          "max": 15,
+          "raw": 0.27173526311475943
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 3.4798727428115153,
+          "max": 7,
+          "raw": 0.4971246775445022
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 21,
+        "behind": 3056,
+        "files_changed": 22,
+        "additions": 2398,
+        "deletions": 53
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 0.4971246775445022,
+        "archetype": "Feature Builder",
+        "label": "Feature Builder",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 21,
+        "mna": 2190,
+        "commitSpanDays": 0.06107638888888889,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.47619047619047616
+      },
+      "why_distinct": [
+        "+21 commits ahead of upstream",
+        "22 files changed",
+        "+2398 lines added",
+        "Single contributor",
+        "Feature Builder: strength 50%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.4540480995295582,
+      "cluster_member_count": 50,
+      "change_impact": 0.009003245271742344
+    },
+    {
+      "full_name": "xia0maiiii/oh-my-pi-redteam-pr",
+      "url": "https://github.com/xia0maiiii/oh-my-pi-redteam-pr",
+      "compare_url": "https:///can1357/oh-my-pi/compare/main...xia0maiiii:main",
+      "owner": "xia0maiiii",
+      "stars": 0,
+      "forks": 0,
+      "open_issues": 0,
+      "language": "TypeScript",
+      "pushed_at": "2026-06-11T03:11:35Z",
+      "created_at": "2026-06-11T02:42:08Z",
+      "enriched": true,
+      "heat": {
+        "score": 34.090597938736614,
+        "tier": 3,
+        "confidence": 0.9,
+        "trust": 0.48871107266435987,
+        "tier_scores": [
+          10.105983502398786,
+          23.849660515742052,
+          3.752830696873886
+        ]
+      },
+      "components": [
+        {
+          "name": "recency",
+          "points": 10.105983502398786,
+          "max": 12,
+          "raw": 7.436319280333461
+        },
+        {
+          "name": "stars",
+          "points": 0,
+          "max": 12,
+          "raw": 0
+        },
+        {
+          "name": "sub_forks",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "releases",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "mna",
+          "points": 10.174856196942354,
+          "max": 15,
+          "raw": 826
+        },
+        {
+          "name": "sync_ratio",
+          "points": 3.6748043187996977,
+          "max": 15,
+          "raw": 0.24498695458664652
+        },
+        {
+          "name": "feature_ratio",
+          "points": 10,
+          "max": 10,
+          "raw": 1
+        },
+        {
+          "name": "lone_wolf",
+          "points": 3.752830696873886,
+          "max": 7,
+          "raw": 0.5361186709819837
+        },
+        {
+          "name": "span",
+          "points": 0,
+          "max": 8,
+          "raw": 0
+        },
+        {
+          "name": "novelty",
+          "points": 0,
+          "max": 5,
+          "raw": 0
+        }
+      ],
+      "divergence": {
+        "ahead": 13,
+        "behind": 1526,
+        "files_changed": 22,
+        "additions": 961,
+        "deletions": 12
+      },
+      "lone_wolf": {
+        "detected": true,
+        "strength": 0.5361186709819837,
+        "archetype": "Feature Builder",
+        "label": "Feature Builder",
+        "effectiveContribs": 1,
+        "meaningfulCommits": 13,
+        "mna": 828,
+        "commitSpanDays": 0.5724652777777778,
+        "fileSpread": 1,
+        "revertCount": 0,
+        "isSquash": false,
+        "msgQualityScore": 0.6538461538461539
+      },
+      "why_distinct": [
+        "+13 commits ahead of upstream",
+        "22 files changed",
+        "+961 lines added",
+        "Single contributor",
+        "Feature Builder: strength 54%"
+      ],
+      "cluster_id": "c0",
+      "cluster_label": "Websocket message serialization optimization",
+      "novelty_score": 0.43322018005455815,
+      "cluster_member_count": 50,
+      "change_impact": 0.13564161956310272
+    }
+  ]
+}
