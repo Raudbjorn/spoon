@@ -103,6 +103,13 @@ Nouns and verbs:
         --topic-idf PATH overrides the embedded topic-IDF corpus with
         a custom JSON file. The file must map topic strings to IDF
         float64 values. Env: $SPOON_TOPIC_IDF
+  forks export <repo> [--format json|ndjson] [--out FILE|-] [forks-list flags]
+        Exports the fork analysis as structured JSON, mirroring the TUI export
+        schema (parent + per-fork heat/cluster/novelty/divergence/lone-wolf).
+        --format json (default) writes one ExportData envelope; --format ndjson
+        writes one fork object per line for streaming pipelines. --out FILE
+        writes to a file (default '-' = stdout). Accepts the same fork-selection,
+        clustering, and embedder flags as 'forks list' (topic mode excepted).
   repo centrality <owner/repo> [--forge github] [--forge-host H]
 
 Output:

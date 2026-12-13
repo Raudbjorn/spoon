@@ -229,25 +229,6 @@ func forkNameToID(name string) int64 {
 	return h
 }
 
-// forgeT2ToExportDiv converts forge T2Data to an ExportDiv, or nil if no T2 data.
-func forgeT2ToExportDiv(t2 *forge.T2Data) *ExportDiv {
-	if t2 == nil {
-		return nil
-	}
-	totalAdds, totalDels := 0, 0
-	for _, d := range t2.Diffs {
-		totalAdds += d.Additions
-		totalDels += d.Deletions
-	}
-	return &ExportDiv{
-		Ahead:        t2.AheadCount,
-		Behind:       t2.BehindCount,
-		FilesChanged: len(t2.Diffs),
-		Additions:    totalAdds,
-		Deletions:    totalDels,
-	}
-}
-
 // forgeExportURL returns the URL for a fork given the provider context.
 func forgeExportURL(provider forge.Provider, host, forkID string) string {
 	if host == "" {

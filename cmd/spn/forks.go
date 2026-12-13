@@ -80,227 +80,33 @@ func runForksWith(args []string, stdout, stderr io.Writer) int {
 	switch verb {
 	case "list":
 		return doForksList(rest, stdout, stderr)
+	case "export":
+		return doForksExport(rest, stdout, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 }
 
 func doForksList(args []string, stdout, stderr io.Writer) int {
-	var repo, forgeFlag, forgeHost, botList string
-	csvMode := false
-	opts := forksops.Options{
-		// Default: clustering enabled — the built-in embedder is always
-		// available, so this never blocks on external services.
-		Cluster: forksops.ClusterOptions{
-			Enabled:        true,
-			TopN:           50,
-			Epsilon:        0, // resolved per embedder backend below
-			MinClusterSize: 3,
-			// SiblingSimEnabled defaults to true for standard mode;
-			// topic mode overrides it to false (5x cost multiplier).
-			SiblingSimEnabled: true,
-		},
+	f, e := parseForksListFlags(args, "list")
+	if e != nil {
+		return e.Emit(stderr)
 	}
-	var embedderBackend, openvinoModel, openvinoDevice, openvinoPooling string
-	query := ""
-	topicRepos := 0
-	topicIDFPath := ""
-	// Track which flags the user passed explicitly so the post-loop
-	// defaulting can distinguish "user wants the default" from "user
-	// did not address this knob". Used by OwnerCacheTTL (default 24h)
-	// and topic-mode SiblingSimEnabled (default off).
-	ownerCacheTTLSet := false
-	siblingSimFlagSet := false
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--tier":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--tier requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 || n > 3 {
-				return agentio.NewError(agentio.CodeBadInput, "--tier must be 1, 2, or 3", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.Tier = n
-		case "--top":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--top requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 {
-				return agentio.NewError(agentio.CodeBadInput, "--top must be a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.TopN = n
-		case "--budget":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--budget requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 {
-				return agentio.NewError(agentio.CodeBadInput, "--budget must be a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.Budget = n
-		case "--shortlist":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--shortlist requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 {
-				return agentio.NewError(agentio.CodeBadInput, "--shortlist must be a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.ShortlistN = n
-		case "--bot-allowlist":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--bot-allowlist requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			botList = args[i]
-		case "--refresh", "--no-cache":
-			opts.Refresh = true
-			opts.Cluster.Refresh = true
-		case "--forge":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--forge requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			forgeFlag = strings.ToLower(args[i])
-		case "--forge-host":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--forge-host requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			forgeHost = args[i]
-		case "--no-cluster":
-			opts.Cluster.Enabled = false
-		case "--cluster-top":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--cluster-top requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 {
-				return agentio.NewError(agentio.CodeBadInput, "--cluster-top requires a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.Cluster.TopN = n
-		case "--cluster-epsilon":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--cluster-epsilon requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			f, err := strconv.ParseFloat(args[i], 64)
-			if err != nil || f < 0 {
-				return agentio.NewError(agentio.CodeBadInput, "--cluster-epsilon requires a non-negative number", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.Cluster.Epsilon = f
-		case "--cluster-min-size":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--cluster-min-size requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 {
-				return agentio.NewError(agentio.CodeBadInput, "--cluster-min-size requires a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.Cluster.MinClusterSize = n
-		case "--topic-repos":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--topic-repos requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 || n > 25 {
-				return agentio.NewError(agentio.CodeBadInput, "--topic-repos must be in [1, 25]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			topicRepos = n
-		case "--topic-idf":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--topic-idf requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			topicIDFPath = args[i]
-		case "--heat-weights":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--heat-weights requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			w, werr := heat.LoadWeights(args[i])
-			if werr != nil {
-				return agentio.NewError(agentio.CodeBadInput, "--heat-weights: "+werr.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.HeatWeights = w
-		case "--query":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--query requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			query = args[i]
-		case "--embedder-backend":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--embedder-backend requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			embedderBackend = strings.ToLower(args[i])
-		case "--openvino-model":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--openvino-model requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			openvinoModel = args[i]
-		case "--openvino-device":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--openvino-device requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			openvinoDevice = args[i]
-		case "--openvino-pooling":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--openvino-pooling requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			openvinoPooling = strings.ToLower(args[i])
-			if _, ok := embed.ParsePooling(openvinoPooling); !ok {
-				return agentio.NewError(agentio.CodeBadInput, "--openvino-pooling must be 'cls', 'mean', or 'last'", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-		case "--full-mdg":
-			opts.Cluster.CentralityBackend = "mdg"
-		case "--no-mdg":
-			opts.Cluster.CentralityBackend = ""
-		case "--strict-mdg":
-			opts.Cluster.CentralityBackend = "mdg"
-			opts.Cluster.StrictMDG = true
-		case "--csv":
-			csvMode = true
-		case "--sibling-sim":
-			opts.Cluster.SiblingSimEnabled = true
-			siblingSimFlagSet = true
-		case "--no-sibling-sim":
-			opts.Cluster.SiblingSimEnabled = false
-			siblingSimFlagSet = true
-		case "--owner-cache-ttl":
-			if i+1 >= len(args) {
-				return agentio.NewError(agentio.CodeBadInput, "--owner-cache-ttl requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			i++
-			d, err := time.ParseDuration(args[i])
-			if err != nil || d < 0 {
-				return agentio.NewError(agentio.CodeBadInput, "--owner-cache-ttl must be a valid Go duration (e.g. 1h, 24h)", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			opts.OwnerCacheTTL = d
-			ownerCacheTTLSet = true
-		default:
-			if strings.HasPrefix(args[i], "--") {
-				return agentio.NewError(agentio.CodeBadInput, "unknown flag: "+args[i], agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			if repo != "" {
-				return agentio.NewError(agentio.CodeBadInput, "unexpected positional: "+args[i], agentio.RemediationBadInput("forks", "list")).Emit(stderr)
-			}
-			repo = args[i]
-		}
-	}
+	repo := f.repo
+	forgeFlag := f.forgeFlag
+	forgeHost := f.forgeHost
+	botList := f.botList
+	csvMode := f.csvMode
+	opts := f.opts
+	embedderBackend := f.embedderBackend
+	openvinoModel := f.openvinoModel
+	openvinoDevice := f.openvinoDevice
+	openvinoPooling := f.openvinoPooling
+	query := f.query
+	topicRepos := f.topicRepos
+	topicIDFPath := f.topicIDFPath
+	ownerCacheTTLSet := f.ownerCacheTTLSet
+	siblingSimFlagSet := f.siblingSimFlagSet
 	if repo == "" {
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
