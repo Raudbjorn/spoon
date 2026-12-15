@@ -1,0 +1,27 @@
+id	fork	base	head	split	files	units	roles	rationale
+000	dengribar/hyparquet	4196fb2eb5603be44fa54c3bc27efbe373501a45	35c6889790b87d76e619f440517633d74c78862a	dev	ab	AA	ST	Add package export defaults with matching package tests.
+005	EpsilonPrime/hyparquet	2a91b8a11853553e556b8ef3f98dc5a963c16281	1b2e6b7f96706d3a1e3fe84022eba485ecbeffd8	test	aabb	AAAA	SSTT	Fall back from HEAD to range GET, including failure coverage.
+006	cfahlgren1/hyparquet	68f9b2f0448899a1f4533fbcd04b936842fa3945	2ed7b58aa9c4fae0c414a2dd0c13d6d3826489d7	dev	aabbbcc	AAAAAAA	SSSSSTT	Handle promise rejections throughout row group reads, with a rejection harness.
+009	kroche98/hyparquet	ec233fbf74f072f3cd7d836edd679892d2776202	ea358e93e7bcf9f2911244ee51738c5208c1cb98	test	aaaabbbccccc	AAAAAAAAAAAA	SSSSSSSTTTTT	Thread a timestamp parser through metadata and conversion, checking converted values.
+011	supermar1010/hyparquet	3c5dbab6496bc38f68c7f2d2463737f2c19ff019	97cd12a8c1e1ece5fc703f69a3f8c4b30395959f	dev	aabc	AAAB	SSSC	Split read options by callback. Including tests in the compiler input can ship separately.
+012	craigds/hyparquet	6f5ac750cd24c518cf02d73c36847b5f6045cafa	070ab19cb06bcd60d1bfaf9abd08d09967d76d02	test	aaaaab	AAAABB	SSSSSS	Query statistics form one unit. Regex matching and its type declaration form another in the same query source.
+013	mbrukman/hyparquet	ada74296857dd09f801640f2487472232137b1e9	34db69ee120930f5714fbea84f7579ba59cca880	test	aabc	AAAA	SSST	Buffer reuse changes the Snappy output-size contract and its test.
+100	ersascape/firmware-manager	c9367bbdacef57e4909f7263ea09cc67c5f6e6e3	67e04fbbc5df9108b4a7cb89e4f5a57319de2d3b	dev	aaabc	?AAAA	XSSSS	Launcher and installation belong together. The first hunk mixes removing vendor flags with defining the launcher.
+103	tunix/firmware-manager	9de41819e0ce1dcb737b4c5fe9aab2aac037d7f6	024ae2dc56c209ccffe381774b23469b1d9aa960	test	aabc	--AA	LLSS	Lockfile churn accompanies Turkish translations of both interfaces.
+202	TingluoHuang/go-github	1df4afdba0bc327459f7f22822793f000ffc2606	049ab48cae5b8ddd0b3d6befcbb75ab02a88acde	dev	ab	AA	ST	Add organization runner group list options and matching request coverage.
+203	lucmski/go-github	e389f8689a34832ce0eeb91177a7f6e64aacacdb	0362f9c07dc0159378e604cffdbba7bebd4a6d2c	test	abccd	AAAAA	SGSST	Topic search support with example, accessor and test.
+206	s4mur4i/go-github	952dff01e322e851852c8b9e5ff337dd4da24631	aefc4727d85264157ec53d476257d8c693efd057	dev	aabbbbcd	AAAAAAAA	SSTTTTGG	Correct the license response shape, support key and generated accessors together.
+207	dsm-kb/go-github	3a432d62bf0318c14b2d1d7415bf94ea1a884342	df9431b60fd3dc1e5f9f78466872c252ca9b2ac1	test	ab	AA	ST	Add LFS service methods and tests.
+208	wlynch/go-github	92234e567776832de23193278353150f1d9605a5	8745a8ff6d9d43a8374ca3c802213a1d728abb39	test	abcc	AAAA	STSS	Register the statistics service and test its methods.
+210	honeycombio/go-github	9bfbc0063c544ba14ebd5298242f4ba9bdbe8c6f	ccbcbf294d46b3158bd302b230670264c96b8da0	dev	abbcdef	AAAAABB	SSSSTST	Separate the deployment event payload and routing from deployment rule endpoints.
+213	FloThinksPi-Forks/go-github	465df60a8ec328f884da45b04b52fdb37d8adf98	8351b36bd5fa1103ed8bed772577a4961ca04911	test	ab	AA	ST	Add enabled repository replacement and its request test.
+214	sjdaws-fork/go-github	95c2a13b15665ac2e85de2441bbe919d73496777	149e51d05948bdd67b516278fc3eabbf81cd61de	dev	abcd	AAAA	GGST	Enable advanced issue search including generated accessors and coverage.
+300	ajchemist/orca	e5cd5bf5428c40ccb5a30416f4c6c2ab84c47734	4a0c3cd7dcb25e595e3d4cf205aa8a2ecdf9ca7a	dev	abc	AAA	CCD	Nightly packaging workflow, refs and guide are one CI capability.
+303	favelaimeu-blip/orca	1ba71d2cee59d12687a32e1d595247b0c2677a85	0eb55b153ef0a71064eedf5c97b14ddf43d949ba	test	aaaabbbc	AAAAAAAA	SSSSTTTS	Restore palette focus to the selected workspace including hidden-terminal cases.
+306	n00b-creations/orca	67fdb1c2b929927b07bdb2bfcdb66dc15f8a6f98	6a44ae9871d577fc0f2465461f51ad1085848e46	dev	abb	ABC	CSS	Separate devcontainer configuration, Streamlit scaffolding and terminal resize handling.
+308	yoannes/orca	e172a51649b8789a5194480b7646ef989bc79271	e0401697a438d9970e703bd92dda574f691cd067	dev	aabbcde	AAAAAAA	SSSSSSS	Propagate remote terminal shutdown behavior from settings through the runtime.
+400	Dimonyga/llama.cpp	84e76d8a23162eca70490da131945ebec1f09bf4	b6d44f4b36f7260a9687dec62041c07519ed1a24	test	abcddddee	?AAAAAABB	DSSSSSSSS	Shared documentation covers both units. Separate expert routing telemetry from transcription cleanup.
+401	danbev/llama.cpp	9e71716247113b47bb831d1e0680cbf5f242f094	9ccb4cebd311e5c57a80d38fc0ce077d02afe06a	test	aabbbbcd	AAAAAAAA	CCSSSSSS	Add release ABI checking and strict mode used by that workflow.
+402	Max9403/llama.cpp	4b1a27fa0eb875bbca4f6cfe936e3d65adc685c0	2c47524b78634f258249baf6ef6024eed69ce18f	dev	ab	AB	CC	Separate scheduled synchronization from tag-triggered release automation.
+407	tfenster/llama.cpp	972d2313bc0bf0a45f634f77d95c9fb03aeab12c	38abb0d8b8fa38dd58c2ce4d1de5efdd27f7e95b	test	aaaabc	ABBBBB	CCCCDS	Remove s390x separately from adding Windows Snapdragon artifacts and build guidance.
+412	cerisara/llama.cpp	cc83d7b4824f73cfdda4dfbb47ee39804f71b328	2c0f0e0c05eeff70e32b8f0bc4830fb10c24f96c	test	abcddeeeefg	AABCCDDDEAA	SSSSSSSSSCT	Dataset sizing and tests, attention guard, scheduler capacity, gradient handling and graph allocation are distinct edits.
