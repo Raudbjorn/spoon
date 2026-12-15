@@ -15,7 +15,7 @@ The evaluation rows were visible during annotation. Do not tune on them.
 ## Reconstructing labels
 
 In a Git repository with both revisions available, run
-`git diff --no-ext-diff --no-textconv --no-renames --diff-algorithm=myers -U3 "$base" "$head"`.
+`git diff --no-ext-diff --no-textconv --no-renames --diff-algorithm=myers --default-prefix --no-color --inter-hunk-context=0 -U3 "$base" "$head"`.
 Read textual hunk headers in order across files. Each position in the three
 strings identifies the same hunk.
 
@@ -37,7 +37,7 @@ patches cannot be scored. Always report missing coverage separately.
 
 Run `python3 -m unittest test_score` and `python3 score.py` here.
 An optional JSON file maps every three-digit ID to a list of predicted group
-IDs in diff order. Include a prediction for every position, even excluded ones.
+IDs in diff order. Use integers or nonblank strings. Include a prediction for every position, even excluded ones.
 Use a fresh singleton ID for each abstention. The scorer rejects incomplete
 coverage. Score grouping on labelled positions only, excluding question marks
 and dashes. For a separate noise evaluation, treat a dash as positive,

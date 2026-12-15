@@ -36,6 +36,18 @@ def score(row, predicted):
     return precision, recall, 2 * precision * recall / (precision + recall)
 
 
+def validate(predictions):
+    if not isinstance(predictions, dict):
+        raise ValueError("provide a JSON object indexed by range ID")
+    for key, groups in predictions.items():
+        if not isinstance(groups, list) or any(
+            type(group) not in (int, str) or (isinstance(group, str) and not group.strip())
+            for group in groups
+        ):
+            raise ValueError(f"expected an array of integer or nonempty string group IDs for {key}")
+    return predictions
+
+
 def report(rows, name, predictions):
     if set(predictions) != {r["id"] for r in rows}:
         raise ValueError("predictions must cover the exact set of ranges")
@@ -49,4 +61,4 @@ if __name__ == "__main__":
     report(rows, "single", {r["id"]: "A" * len(r["files"]) for r in rows})
     report(rows, "file", {r["id"]: r["files"] for r in rows})
     if len(sys.argv) > 1:
-        report(rows, "candidate", json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
+        report(rows, "candidate", validate(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))))

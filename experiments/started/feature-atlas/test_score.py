@@ -1,6 +1,6 @@
 import unittest
 
-from score import gold, score
+from score import gold, score, validate
 
 
 class ScoreTest(unittest.TestCase):
@@ -11,6 +11,12 @@ class ScoreTest(unittest.TestCase):
         self.assertAlmostEqual(score(row, "ABCDE")[1], 2 / 3)
         with self.assertRaises(ValueError):
             score(row, "AA")
+
+    def test_json_assignments(self):
+        for bad in ({"0": "same"}, [None], [False], [1.2], [""], ["  "], "AA", [[0]]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate({"000": bad})
+        self.assertEqual(validate({"000": [1, "A"]}), {"000": [1, "A"]})
 
     def test_gold(self):
         rows = gold()
