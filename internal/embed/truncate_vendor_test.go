@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	tok "github.com/sugarme/tokenizer"
@@ -177,6 +178,20 @@ func TestTruncateEncodingsSpecialTokenBudget(t *testing.T) {
 			if len(got.GetIds()) != max(bert.AddedTokens(pair != nil), maxLength) {
 				t.Errorf("limit %d, paired %v: got %d tokens", maxLength, pair != nil, len(got.GetIds()))
 			}
+		}
+	}
+	// The protected sequence survives even if it makes the limit impossible.
+	for strategy, want := range map[tok.TruncationStrategy][]int{
+		tok.OnlyFirst:  {101, 102, 42, 102},
+		tok.OnlySecond: {101, 41, 102, 102},
+	} {
+		tokenizer.WithTruncation(&tok.TruncationParams{MaxLength: 3, Strategy: strategy})
+		first, second := tok.NewEncodingWithCapacity(1), tok.NewEncodingWithCapacity(1)
+		first.Ids[0], second.Ids[0] = 41, 42
+		first.Offsets[0], second.Offsets[0] = []int{0, 1}, []int{0, 1}
+		got := tokenizer.PostProcess(first, second, true)
+		if !slices.Equal(got.GetIds(), want) {
+			t.Errorf("strategy %d: got %v, want %v", strategy, got.GetIds(), want)
 		}
 	}
 }

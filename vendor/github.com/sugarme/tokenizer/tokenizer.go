@@ -593,10 +593,13 @@ func (t *Tokenizer) PostProcess(encoding, pairEncoding *Encoding, addSpecialToke
 		}
 
 		if addSpecialTokens && nAddedTokens >= trunc.MaxLength {
-			// TruncateEncodings treats a zero limit as disabled, but here the
-			// special tokens have consumed the entire content budget.
-			tEncoding = DefaultEncoding()
-			if pairEncoding != nil {
+			// Special tokens exhaust the budget. This API cannot return an
+			// error, so preserve protected content even if it exceeds the limit.
+			tEncoding, tPairEncoding = encoding, pairEncoding
+			if trunc.Strategy != OnlySecond {
+				tEncoding = DefaultEncoding()
+			}
+			if pairEncoding != nil && trunc.Strategy != OnlyFirst {
 				tPairEncoding = DefaultEncoding()
 			}
 		} else if addSpecialTokens && nAddedTokens > 0 {
