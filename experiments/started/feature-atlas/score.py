@@ -9,7 +9,7 @@ from statistics import mean
 
 
 def gold():
-    with Path(__file__).with_name("gold.tsv").open() as f:
+    with Path(__file__).with_name("gold.tsv").open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
     if len({r["id"] for r in rows}) != len(rows) or len({r["head"] for r in rows}) != len(rows):
         raise ValueError("duplicate range")
@@ -49,4 +49,4 @@ if __name__ == "__main__":
     report(rows, "single", {r["id"]: "A" * len(r["files"]) for r in rows})
     report(rows, "file", {r["id"]: r["files"] for r in rows})
     if len(sys.argv) > 1:
-        report(rows, "candidate", json.loads(Path(sys.argv[1]).read_text()))
+        report(rows, "candidate", json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
