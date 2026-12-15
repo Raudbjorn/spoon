@@ -28,8 +28,9 @@ func ClassifyHunk(filename string, h unidiff.Hunk) Classification {
 		if line.Kind == '+' || line.Kind == '-' {
 			changed = true
 		}
-		if line.NewLine == 1 && strings.HasPrefix(line.Text, "// Code generated ") && strings.HasSuffix(line.Text, " DO NOT EDIT.") {
-			generated = true
+		if line.NewLine == 1 {
+			text := strings.TrimSuffix(line.Text, "\r")
+			generated = strings.HasPrefix(text, "// Code generated ") && strings.HasSuffix(text, " DO NOT EDIT.")
 		}
 		if line.Kind != '+' {
 			old.WriteString(line.Text)
@@ -78,6 +79,9 @@ func ClassifyHunk(filename string, h unidiff.Hunk) Classification {
 	if compact(old.String()) == compact(next.String()) {
 		if path.Ext(base) != ".go" {
 			return Classification{"unknown", "Whitespace may affect behavior in this format"}
+		}
+		if h.OldStart != 1 || h.NewStart != 1 {
+			return Classification{"unknown", "Earlier Go lines may open a raw string"}
 		}
 		if sameGoTokens(old.Bytes(), next.Bytes()) {
 			return Classification{"formatting", "Only whitespace differs and Go tokens match within the hunk"}
