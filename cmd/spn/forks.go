@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/agentio"
+	"github.com/svnbjrn/spoon/internal/atlas"
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -131,6 +132,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 }
 
 type detailOptions struct {
+	changeUnits bool
+	seed        string
 	files       bool
 	commits     bool
 	commitFiles bool
@@ -210,6 +213,8 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--rpm must be in (0, 900]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			githubRPM = value
+		case "--change-units":
+			details.changeUnits = true
 		case "--files":
 			details.files = true
 		case "--commits":
@@ -541,6 +546,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if repo == "" {
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
+	if details.changeUnits && csvMode {
+		return agentio.NewError(agentio.CodeBadInput, "--change-units requires NDJSON output", "Drop --csv.").Emit(stderr)
+	}
 	if botList != "" {
 		opts.BotAllowlist = map[string]bool{}
 		for _, b := range strings.Split(botList, ",") {
@@ -848,6 +856,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		noLastTouchHookForTest(opts.NoLastTouch)
 	}
 	owner, name := splitRepoArg(repoArg)
+	details.seed = repoArg
 	warnDuplicateIdentityFor(provider, stderr)
 	if owner == "" || name == "" {
 		return agentio.NewError(agentio.CodeBadInput, "invalid repo: "+repo, agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -1344,6 +1353,41 @@ func forkToJSON(r forksops.Result) map[string]any {
 	return forkToJSONDetailed(r, detailOptions{})
 }
 
+func changeUnits(r forksops.Result, seed string) map[string]any {
+	result := atlas.Result{Units: []atlas.Unit{}}
+	root := r.Lineage.NetworkRoot
+	if root == "" {
+		root = r.Fork.SourceFullPath
+	}
+	out := map[string]any{"version": "v0", "seed": seed, "upstream": root, "fork": r.Fork.ID}
+	t := r.T2
+	if t == nil || !t.Performed {
+		result.Unknown = append(result.Unknown, atlas.Gap{Reason: "comparison unavailable"})
+	} else {
+		out["branch"], out["base"], out["head"] = t.ComparedBranch, t.BaseSHA, t.HeadSHA
+		if r.T2FilesUnfetched || (len(t.Diffs) == 0 && t.AheadCount > 0) {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file evidence unavailable"})
+		} else {
+			result = atlas.Slice(t.Diffs)
+		}
+		if t.IsFilesTruncated() {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file list truncated"})
+		}
+		if t.PatchSkipReason != "" {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: t.PatchSkipReason})
+		}
+		if t.HeadSHA == "" || t.BaseSHA == "" || t.ComparedBranch == "" || root == "" || r.Fork.ID == "" {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "incomplete comparison identity"})
+		}
+	}
+	out["units"] = result.Units
+	out["complete"] = len(result.Unknown) == 0
+	if len(result.Unknown) > 0 {
+		out["unknown"] = result.Unknown
+	}
+	return out
+}
+
 func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any {
 	out := map[string]any{
 		"id":          r.Fork.ID,
@@ -1359,6 +1403,9 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 		"tier":        r.Heat.Tier,
 		"visibility":  visibilityToJSON(r),
 		"momentum":    momentumToJSON(r.Momentum),
+	}
+	if details.changeUnits {
+		out["changeUnits"] = changeUnits(r, details.seed)
 	}
 	if r.QueryMethod != "" {
 		out["queryScore"] = r.QueryScore
@@ -2059,6 +2106,9 @@ func emitTopicPerForkError(stderr io.Writer, e *forksops.Error) error {
 }
 
 func forkToJSONDetailedUpstream(r forksops.Result, details detailOptions, upstream string) map[string]any {
+	if upstream != "" {
+		details.seed = upstream
+	}
 	out := forkToJSONDetailed(r, details)
 	if upstream != "" {
 		out["upstream"] = upstream

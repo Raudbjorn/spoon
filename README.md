@@ -208,7 +208,7 @@ spn threads list-prs <owner/repo> [--limit N] [--state open]
 spn pr status <pr-ref>
 spn forks list <repo> [--tier N] [--top N] [--budget N] [--shortlist N]
     [--query "T"] [--priors PATH] [--touching PATH] [--files] [--commits]
-    [--commit-files] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
+    [--commit-files] [--change-units] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
     [--no-batch-compare] [--no-tree-commit-info] [...]
 spn forks list topic:zig [--topic-repos 5] [...]
 spn search "oauth rate limiting" [--repo owner/repo] [--top N] [--voyage]
@@ -257,6 +257,20 @@ lower bound only when that fallback itself could not confirm completeness.
 what the store retains. `--commit-files` implies both and attributes files
 to at most 100 commits per run by default; override with
 `--commit-file-budget N`.
+
+For experimental change discovery run
+`spn forks list owner/repo --tier 2 --change-units --no-embed --no-voyage`.
+The flag adds a `changeUnits` object to each NDJSON record. CSV rejects it.
+Version `v0` identifies the requested seed, known upstream, fork, compared
+branch, base and head. Each unit contains a heuristic confidence and
+one-based hunk references within each path. Old and new starts, candidate
+anchors, classification reasons and merge evidence support manual review.
+The groups are suggestions. A fork may contain unrelated edits in one unit.
+
+Check `complete` before interpreting an empty `units` array. When false,
+inspect `unknown` for missing identity, skipped comparisons, unavailable
+patches or limits. Cached comparisons may lack patch text. This option adds
+no forge requests and cannot recover missing content.
 
 GitHub GraphQL queries and mutations use [`githubv4`](https://github.com/shurcooL/githubv4).
 Credentials prefer Spoon's saved/configured tokens, then `GH_TOKEN` or
