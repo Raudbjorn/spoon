@@ -1,5 +1,6 @@
 """Count recurring upstream contexts in a bounded sample of public fork ranges."""
 
+import codecs
 import csv
 import re
 import subprocess
@@ -56,10 +57,11 @@ def anchors(patch: str):
     for line in patch.replace("\r\n", "\n").split("\n"):
         if line.startswith("diff --git "):
             path = ""
-        elif path == "" and line.startswith("--- a/"):
-            path = line[6:]
-        elif path == "" and line == "--- /dev/null":
-            path = None
+        elif path == "" and line.startswith("--- "):
+            old = line[4:].removesuffix("\t")
+            if old.startswith('"') and old.endswith('"'):
+                old = codecs.escape_decode(old[1:-1].encode())[0].decode(errors="surrogateescape")
+            path = old[2:] if old.startswith("a/") else None
         elif path and line.startswith("@@ ") and not NOISE.search(path):
             _, sep, context = line.partition(" @@ ")
             if sep and context.strip():

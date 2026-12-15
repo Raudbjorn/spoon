@@ -32,6 +32,10 @@ class PrevalenceTest(unittest.TestCase):
         patch += "--- a/other.go\n@@ -10 +11 @@ func Y\n"
         self.assertEqual(prevalence.anchors(patch), set())
 
+    def test_quoted_path_and_crlf(self):
+        change = diff("code.go").replace("--- a/code.go", r'--- "a/src/caf\303\251.go"')
+        self.assertEqual(prevalence.anchors(change.replace("\n", "\r\n")), {("src/café.go", "func X")})
+
     def test_diff_preferences_do_not_change_counts(self):
         with tempfile.TemporaryDirectory() as root:
             repo = Path(root) / "000"
