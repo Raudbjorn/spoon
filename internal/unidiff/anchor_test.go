@@ -16,6 +16,9 @@ func TestAnchorFor(t *testing.T) {
 		{"class Writer:", "Writer"},
 		{"if err != nil {", ""},
 		{"const a, b = 1, 2", ""},
+		{"const first = 1, second = {", ""},
+		{"export let first = 1, second = {", ""},
+		{"var first = 1; var second = {", ""},
 		{"func " + strings.Repeat("x", 1024) + "() {}", ""},
 		{"", ""},
 	} {
