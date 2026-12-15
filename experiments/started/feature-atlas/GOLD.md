@@ -15,7 +15,7 @@ The evaluation rows were visible during annotation. Do not tune on them.
 ## Reconstructing labels
 
 In a Git repository with both revisions available, run
-`git diff --no-ext-diff --no-textconv --no-renames --diff-algorithm=myers --default-prefix --no-color --inter-hunk-context=0 -U3 "$base" "$head"`.
+`git diff --no-ext-diff --no-textconv --no-renames --diff-algorithm=myers -O/dev/null --default-prefix --no-color --inter-hunk-context=0 -U3 "$base" "$head"`.
 Read textual hunk headers in order across files. Each position in the three
 strings identifies the same hunk.
 
