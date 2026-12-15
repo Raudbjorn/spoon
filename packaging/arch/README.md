@@ -39,8 +39,8 @@ local changes when reconciling upstream updates:
 
 - `vendor/github.com/sugarme/tokenizer/util.go` and `tokenizer.go` handle nil pairs
   and exhausted content budgets. `internal/embed/truncate_vendor_test.go` covers the crash regression.
-- `vendor/github.com/sugarme/tokenizer/init.go`: quiet initialization without
-  creating a cache directory or redirecting writes to shared temp storage.
+- `vendor/github.com/sugarme/tokenizer/init.go` and `file-util.go` keep imports
+  quiet and create the cache only on demand, returning errors to the caller.
 - `vendor/github.com/anush008/fastembed-go/fastembed.go`: local runtime changes.
 - `vendor/github.com/tursodatabase/go-libsql/lib/`: tracked native libraries and
   headers required by the vendored binding.
@@ -48,7 +48,7 @@ local changes when reconciling upstream updates:
 Do not restore entire old dependency directories over an upstream upgrade;
 reconcile the local changes with the new source. Review `vendor/modules.txt`
 alongside `go.mod`/`go.sum`, then run the offline tokenizer regression with
-`go test -mod=vendor ./internal/embed -run '^(TestTruncateEncodings|TestTokenizerImport)'`, followed by
+`go test -mod=vendor ./internal/embed -run '^(TestTruncateEncodings|TestTokenizer)'`, followed by
 the relevant package tests and both CLI builds before committing dependency and
 vendor changes together. This procedure requires no model download or live API.
 

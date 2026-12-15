@@ -1,6 +1,7 @@
 package embed
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,5 +197,22 @@ func TestTokenizerImportDoesNotCreateCache(t *testing.T) {
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("tokenizer import created cache entries %v, err=%v", files, err)
+	}
+}
+
+func TestTokenizerCacheCreationError(t *testing.T) {
+	// A local source keeps the regression offline even if the cache guard regresses.
+	dir := t.TempDir()
+	file := filepath.Join(dir, "tokenizer.json")
+	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := tok.CachedDir
+	defer func() { tok.CachedDir = previous }()
+	tok.CachedDir = file
+	_, err := tok.CachedPath(dir, "tokenizer.json")
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "mkdir" {
+		t.Fatalf("expected cache directory error, got %v", err)
 	}
 }
