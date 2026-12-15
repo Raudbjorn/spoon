@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"testing"
 	"unicode/utf8"
@@ -63,5 +64,24 @@ func TestRetrievalRanks(t *testing.T) {
 	vs[1] = embed.Vector{0, 0}
 	if _, err := ranks(d, vs); err == nil {
 		t.Fatal("accepted zero vector")
+	}
+}
+
+func TestCacheIsLocalOnly(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TURSO_DATABASE_URL", "invalid://example.invalid")
+	if db, err := openCache(root); err == nil || db != nil {
+		t.Fatal("configured replica accepted")
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatal("replica check must precede cache creation")
+	}
+	t.Setenv("TURSO_DATABASE_URL", "")
+	db, err := openCache(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

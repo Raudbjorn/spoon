@@ -91,7 +91,8 @@ FastEmbed requires ONNX Runtime and may download the default model on
 first use. Voyage sends the public fixture excerpts to its default API and
 may incur charges. It uses Spoon's configured credentials and a separate
 `spoon/experiments/retrieval/responses.db` under the user cache directory.
-The following two runs are optional.
+The command refuses Voyage runs when `TURSO_DATABASE_URL` is set so the
+benchmark never attaches a remote replica. The following two runs are optional.
 
 ```sh
 /usr/bin/time -v "$bin" -backend fastembed

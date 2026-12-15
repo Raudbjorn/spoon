@@ -52,7 +52,8 @@ func corpus(limit int) (dataset, error) {
 		return d, err
 	}
 	texts := map[string]string{}
-	for _, r := range rows {
+	for i := range rows {
+		r := &rows[i]
 		if _, found := texts[r.ID]; found || r.ID == "" {
 			return d, fmt.Errorf("duplicate or empty PR id %q", r.ID)
 		}
@@ -76,9 +77,10 @@ func corpus(limit int) (dataset, error) {
 	d.Documents = append(d.Documents, item{"enable", "Enable retry for temporary connection failures", ""}, item{"disable", "Disable retry for temporary connection failures", ""})
 	d.Queries = append(d.Queries, item{"probe-add", "Add retries for transient connection failures", "enable"}, item{"probe-remove", "Remove retries for transient connection failures", "disable"})
 	for _, group := range [][]item{d.Documents, d.Queries} {
-		for i, r := range group {
-			if len(r.Text) > limit {
-				group[i].Text = strings.ToValidUTF8(r.Text[:limit], "")
+		for i := range group {
+			text := group[i].Text
+			if len(text) > limit {
+				group[i].Text = strings.ToValidUTF8(text[:limit], "")
 				d.Clipped++
 			}
 		}
@@ -161,6 +163,14 @@ var cases = []struct {
 	{64, "dee6301f1984d14493b3226ac3884f00c88600869d7a1633d07864ec29beaa3d"},
 }
 
+func openCache(root string) (*store.Store, error) {
+	// store.Open otherwise attaches the user’s remote replica to this local file.
+	if os.Getenv("TURSO_DATABASE_URL") != "" {
+		return nil, errors.New("unset TURSO_DATABASE_URL to run the local-only benchmark cache")
+	}
+	return store.Open(filepath.Join(root, "spoon", "experiments", "retrieval", "responses.db"))
+}
+
 func run() error {
 	backend := flag.String("backend", "lexical", "lexical, fastembed (may download a model), or voyage")
 	paid := flag.Bool("allow-paid", false, "send the public benchmark to Voyage and allow billable calls")
@@ -190,7 +200,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		db, err := store.Open(filepath.Join(cache, "spoon", "experiments", "retrieval", "responses.db"))
+		db, err := openCache(cache)
 		if err != nil {
 			return err
 		}
