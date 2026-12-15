@@ -1,3 +1,5 @@
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,3 +31,30 @@ class PrevalenceTest(unittest.TestCase):
         patch = diff("new.go").replace("--- a/new.go", "--- /dev/null")
         patch += "--- a/other.go\n@@ -10 +11 @@ func Y\n"
         self.assertEqual(prevalence.anchors(patch), set())
+
+    def test_diff_preferences_do_not_change_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root) / "000"
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+                     "-c", "commit.gpgSign=false", *args], cwd=repo, timeout=10
+                ).decode().strip()
+
+            repo.mkdir()
+            git("init", "-q")
+            source = repo / "test.go"
+            for line in ["old", "new"]:
+                source.write_text(f"func Example() {{\n\n\n\n\n  {line}\n}}\n", encoding="utf-8")
+                git("add", "test.go")
+                git("commit", "-qm", line)
+            row = dict(id="000", base=git("rev-parse", "HEAD~"), head=git("rev-parse", "HEAD"), ahead=1)
+            clone = Path(root) / "001"
+            git("clone", "--bare", "-q", ".", str(clone))
+            for setting in ("diff.noprefix=true", "diff.context=0", "color.diff=always"):
+                name, value = setting.split("=")
+                git("-C", str(clone), "config", name, value)
+            _, patch_text = prevalence.evidence(Path(root), dict(row, id="001"))
+            self.assertIn("@@ -3,5 +3,5 @@", patch_text)
+            self.assertEqual(prevalence.anchors(patch_text), {("test.go", "func Example() {")})

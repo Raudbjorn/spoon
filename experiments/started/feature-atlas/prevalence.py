@@ -12,7 +12,7 @@ NOISE = re.compile(r"(^|/)(\.github|vendor|dist|node_modules|docs|generated)/|\.
 
 
 def ranges():
-    with (HERE / "ranges.tsv").open() as f:
+    with (HERE / "ranges.tsv").open(encoding="utf-8", newline="") as f:
         yield from csv.DictReader(f, delimiter="\t")
 
 
@@ -39,10 +39,13 @@ def evidence(root: Path, row: dict):
     identities = set()
     for line in lines:
         commit, author = line.split(b"\t", 1)
-        if not author.strip():
+        author = author.strip().lower()
+        if not author:
             raise ValueError("unknown author")
-        identities.update((commit, author.lower()))
-    patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, head)
+        identities.update((commit, author))
+    patch = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                "--default-prefix", "--no-color", "--unified=3", "--inter-hunk-context=0",
+                "--diff-algorithm=myers", base, head)
     return identities, patch.decode(errors="replace")
 
 
@@ -50,12 +53,12 @@ def anchors(patch: str):
     """Count upstream file + exact Git header text once per range."""
     found = set()
     path = None
-    for line in patch.split("\n"):
+    for line in patch.replace("\r\n", "\n").split("\n"):
         if line.startswith("diff --git "):
             path = ""
         elif path == "" and line.startswith("--- a/"):
             path = line[6:]
-        elif line == "--- /dev/null":
+        elif path == "" and line == "--- /dev/null":
             path = None
         elif path and line.startswith("@@ ") and not NOISE.search(path):
             _, sep, context = line.partition(" @@ ")
@@ -90,6 +93,8 @@ def measure(rows, root: Path):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(f"Usage: {sys.argv[0]} REPOSITORY_ROOT")
     groups = defaultdict(list)
     for item in ranges():
         groups[item["project"]].append(item)
