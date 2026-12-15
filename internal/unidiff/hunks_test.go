@@ -87,3 +87,28 @@ func TestParseHunksRejectsIncompleteEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestHunkEndOfFile(t *testing.T) {
+	const marker = "\\ No newline at end of file\n"
+	for _, tc := range []struct {
+		name, patch string
+		want        error
+	}{
+		{"old side continued", "@@ -1,2 +1,2 @@\n-old\n" + marker + "+new\n tail", ErrMalformedPatch},
+		{"new side continued", "@@ -1 +1,2 @@\n-old\n+new\n" + marker + "+tail", ErrMalformedPatch},
+		{"context ends both", "@@ -1 +1 @@\n keep\n" + marker + "@@ -1,0 +2 @@\n+tail", ErrMalformedPatch},
+		{"another hunk", "@@ -1 +1 @@\n-old\n" + marker + "+new\n@@ -2 +2 @@\n tail", ErrMalformedPatch},
+		{"unchanged gap", "@@ -1 +1 @@\n-old\n" + marker + "+new\n@@ -2,0 +3 @@\n+tail", ErrMalformedPatch},
+		{"other side only", "@@ -1 +1 @@\n-old\n" + marker + "+new\n@@ -1,0 +2 @@\n+tail", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseHunks(tc.patch, len(tc.patch))
+			if !errors.Is(err, tc.want) || (err != nil && got != nil) {
+				t.Fatalf("ParseHunks = %+v, %v, want error %v", got, err, tc.want)
+			}
+			if err := ValidatePatch(tc.patch); !errors.Is(err, tc.want) {
+				t.Fatalf("ValidatePatch = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

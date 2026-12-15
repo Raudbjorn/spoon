@@ -53,7 +53,8 @@ func scanHunks(patch string, collect bool) ([]Hunk, error) {
 	}
 	var hunks []Hunk
 	var oldLeft, newLeft, oldEnd, newEnd int
-	var haveHunk, canMarkNewline bool
+	var haveHunk, oldEOF, newEOF bool
+	var previous byte
 	for row := range strings.Lines(patch) {
 		row = strings.TrimSuffix(row, "\n")
 		if strings.HasPrefix(row, "@@") {
@@ -79,9 +80,12 @@ func scanHunks(patch string, collect bool) ([]Hunk, error) {
 			if haveHunk && oldStart-oldEnd != newStart-newEnd {
 				return nil, fmt.Errorf("%w: inconsistent unchanged gaps between hunks", ErrMalformedPatch)
 			}
+			if (oldEOF && (oldStart != oldEnd || h.OldCount != 0)) || (newEOF && (newStart != newEnd || h.NewCount != 0)) {
+				return nil, fmt.Errorf("%w: hunk after end of file", ErrMalformedPatch)
+			}
 			oldEnd, newEnd = oldStart+h.OldCount, newStart+h.NewCount
 			oldLeft, newLeft = h.OldCount, h.NewCount
-			haveHunk, canMarkNewline = true, false
+			haveHunk, previous = true, 0
 			if collect {
 				hunks = append(hunks, h)
 			}
@@ -90,12 +94,17 @@ func scanHunks(patch string, collect bool) ([]Hunk, error) {
 		if !haveHunk || row == "" {
 			return nil, fmt.Errorf("%w: missing hunk header or row prefix", ErrMalformedPatch)
 		}
-		if strings.TrimSuffix(row, "\r") == `\ No newline at end of file` && canMarkNewline {
+		if strings.TrimSuffix(row, "\r") == `\ No newline at end of file` && previous != 0 {
+			oldEOF = oldEOF || previous != '+'
+			newEOF = newEOF || previous != '-'
+			if (oldEOF && oldLeft != 0) || (newEOF && newLeft != 0) {
+				return nil, fmt.Errorf("%w: rows after end of file", ErrMalformedPatch)
+			}
 			if collect {
 				lines := hunks[len(hunks)-1].Lines
 				lines[len(lines)-1].NoNewline = true
 			}
-			canMarkNewline = false
+			previous = 0
 			continue
 		}
 		line := Line{Kind: row[0], Text: row[1:]}
@@ -117,7 +126,7 @@ func scanHunks(patch string, collect bool) ([]Hunk, error) {
 			h := &hunks[len(hunks)-1]
 			h.Lines = append(h.Lines, line)
 		}
-		canMarkNewline = true
+		previous = line.Kind
 	}
 	if oldLeft != 0 || newLeft != 0 {
 		return nil, ErrTruncatedPatch
