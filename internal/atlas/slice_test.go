@@ -40,3 +40,11 @@ func TestSliceBudget(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestSliceTailBudget(t *testing.T) {
+	files := make([]forge.FileDiff, forge.CompareFilesCap+3)
+	r := Slice(files)
+	if last := r.Unknown[len(r.Unknown)-1]; last.SkippedFiles != 3 || last.Reason != "comparison limit reached" {
+		t.Fatalf("%+v", last)
+	}
+}
