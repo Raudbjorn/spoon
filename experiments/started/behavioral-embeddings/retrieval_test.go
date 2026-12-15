@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -83,5 +84,13 @@ func TestCacheIsLocalOnly(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVoyageDimensionError(t *testing.T) {
+	const invalid = "malformed-value"
+	_, err := voyageModel(t.Context(), nil, nil, map[string]string{embed.VoyageDimensionEnv: invalid, embed.VoyageAPIKeyEnv: "fixture"})
+	if err == nil || !strings.Contains(err.Error(), embed.VoyageDimensionEnv) || strings.Contains(err.Error(), invalid) {
+		t.Fatalf("expected redacted dimension diagnostic, got %v", err)
 	}
 }

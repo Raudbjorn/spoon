@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,6 +172,26 @@ func openCache(root string) (*store.Store, error) {
 	return store.Open(filepath.Join(root, "spoon", "experiments", "retrieval", "responses.db"))
 }
 
+func voyageModel(ctx context.Context, cfg *config.Config, cache embed.ResponseCache, env map[string]string) (*embed.VoyageEmbedder, error) {
+	effective := config.ResolveEffectiveConfig(cfg, nil, env)
+	v := effective.Voyage
+	// Validate the benchmark profile without printing arbitrary configuration values.
+	if v.OutputDimension.Value != strconv.Itoa(embed.VoyageDefaultDimension) {
+		return nil, fmt.Errorf("benchmark requires %s=%d", embed.VoyageDimensionEnv, embed.VoyageDefaultDimension)
+	}
+	if strings.TrimRight(v.BaseURL.Value, "/") != embed.VoyageDefaultBaseURL || v.EmbedModel.Value != embed.VoyageDefaultEmbedModel {
+		return nil, errors.New("benchmark requires the default Voyage endpoint and model")
+	}
+	vc, active, err := embed.ResolveVoyageEffective(ctx, effective, false, cache, env)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Voyage credentials and response cache: %w", err)
+	}
+	if !active {
+		return nil, errors.New("Voyage disabled or credentials unavailable")
+	}
+	return embed.NewVoyageEmbedder(vc)
+}
+
 func run() error {
 	backend := flag.String("backend", "lexical", "lexical, fastembed (may download a model), or voyage")
 	paid := flag.Bool("allow-paid", false, "send the public benchmark to Voyage and allow billable calls")
@@ -205,15 +226,7 @@ func run() error {
 			return err
 		}
 		defer db.Close()
-		env := config.EnvironmentSnapshot()
-		vc, active, err := embed.ResolveVoyageEffective(ctx, config.ResolveEffectiveConfig(cfg, nil, env), false, db, env)
-		if err != nil || !active {
-			return errors.New("Voyage disabled, unconfigured or missing a writable response cache")
-		}
-		if vc.BaseURL != embed.VoyageDefaultBaseURL || vc.EmbedModel != embed.VoyageDefaultEmbedModel || vc.OutputDimension != embed.VoyageDefaultDimension {
-			return errors.New("benchmark requires the default Voyage endpoint, model and dimension")
-		}
-		m, err := embed.NewVoyageEmbedder(vc)
+		m, err := voyageModel(ctx, cfg, db, config.EnvironmentSnapshot())
 		if err != nil {
 			return err
 		}
