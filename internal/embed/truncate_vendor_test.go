@@ -1,9 +1,13 @@
 package embed
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	tok "github.com/sugarme/tokenizer"
+	"github.com/sugarme/tokenizer/processor"
 )
 
 // TestTruncateEncodingsNilPairSafe: regression for the panic in
@@ -15,7 +19,7 @@ import (
 // panic happens in a child goroutine that the embedder never recovers.
 //
 // The patched util.go now treats nil pairEncoding as a degenerate
-// LongestFirst over nFirst alone, and clamps counts at 0. This test
+// LongestFirst over nFirst alone, and guards the effective budget. This test
 // drives the public TruncateEncodings API directly with the parameters
 // that triggered the user crash (encoding of length 600, MaxLength 512,
 // LongestFirst, pairEncoding == nil).
@@ -157,5 +161,40 @@ func TestTruncateEncodingsPairedLongestFirst(t *testing.T) {
 	}
 	if len(gotPair.GetIds()) != 256 {
 		t.Errorf("pair ids = %d, want 256", len(gotPair.GetIds()))
+	}
+}
+
+func TestTruncateEncodingsSpecialTokenBudget(t *testing.T) {
+	tokenizer := tok.NewTokenizer(nil)
+	bert := processor.NewBertProcessing(processor.PostToken{Value: "[SEP]", Id: 102}, processor.PostToken{Value: "[CLS]", Id: 101})
+	tokenizer.WithPostProcessor(bert)
+	for _, maxLength := range []int{1, 2, 3, 4} {
+		tokenizer.WithTruncation(&tok.TruncationParams{MaxLength: maxLength, Strategy: tok.LongestFirst})
+		for _, pair := range []*tok.Encoding{nil, tok.NewEncodingWithCapacity(3)} {
+			// Special tokens are mandatory even when there is no room for content.
+			got := tokenizer.PostProcess(tok.NewEncodingWithCapacity(3), pair, true)
+			if len(got.GetIds()) != max(bert.AddedTokens(pair != nil), maxLength) {
+				t.Errorf("limit %d, paired %v: got %d tokens", maxLength, pair != nil, len(got.GetIds()))
+			}
+		}
+	}
+}
+
+func TestTokenizerImportDoesNotCreateCache(t *testing.T) {
+	if os.Getenv("SPOON_TOKENIZER_CHILD") == "1" {
+		if tok.CachedDir != os.Getenv("GO_TOKENIZER") {
+			t.Fatal("ignored cache override")
+		}
+		return
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cache")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTokenizerImportDoesNotCreateCache$")
+	cmd.Env = append(os.Environ(), "SPOON_TOKENIZER_CHILD=1", "GO_TOKENIZER="+path, "TMPDIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("tokenizer import created cache entries %v, err=%v", files, err)
 	}
 }
