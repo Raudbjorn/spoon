@@ -132,6 +132,7 @@ func TestRefreshClearsRanking(t *testing.T) {
 		t.Fatal("refresh left the table sorted by a relevance ranking it just discarded")
 	}
 }
+
 // TestRefreshSwapsForksOnSuccess: a successful forksFetchedMsg after a
 // refresh must replace the in-memory fork slice with the new one. The
 // previous behavior was identical to the wipe-on-refresh bug: the slice
@@ -186,3 +187,21 @@ func TestRefreshPathIsNotANoOp(t *testing.T) {
 	}
 }
 
+func TestRefreshBlocksAnotherRepositoryAndClearsBusyRows(t *testing.T) {
+	m := refreshModel(t)
+	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	m.forks[0].Enriching = true
+	m.doRefresh()
+	m.handleTableKey("n")
+	if m.view != viewTable {
+		t.Error("allowed repository switch while refreshing")
+	}
+	m.input = "second/repo"
+	if m.startFetch() != nil {
+		t.Error("started a second acquisition before the first list arrived")
+	}
+	m.handleForksFetched(forksFetchedMsg{err: errors.New("offline")})
+	if m.forks[0].Enriching || len(m.embedTargets(true)) != len(m.forks) {
+		t.Error("preserved rows still marked busy after cancelled pass")
+	}
+}

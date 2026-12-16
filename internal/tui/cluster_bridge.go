@@ -122,6 +122,7 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 		return nil
 	}
 	opts := m.clusterOpts
+	opts.Refresh = opts.Refresh || m.refresh
 	// A topic override can change which forks qualify for clustering.
 	opts.DisableCache = opts.DisableCache || m.topicIDF != nil
 	out := m.clusterMsgs
@@ -144,8 +145,22 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	m.clusterCancel = cancel
+	if m.clusterSlot == nil {
+		m.clusterSlot = make(chan struct{}, 1)
+	}
+	slot := m.clusterSlot
 	return func() tea.Msg {
 		defer cancel()
+		// A provider can finish after cancellation. The previous writer must
+		// leave the cache before this worker reads or updates it.
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			result.Err = ctx.Err()
+			send(out, result)
+			return nil
+		}
 		runTUIClusterPipeline(ctx, provider, parent, owner, repoName, opts, result, out)
 		return nil
 	}

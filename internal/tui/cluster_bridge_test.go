@@ -1,11 +1,15 @@
 package tui
 
 import (
+	"context"
 	"testing"
+	"testing/synctest"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/svnbjrn/spoon/internal/cluster"
+	"github.com/svnbjrn/spoon/internal/embed"
+	"github.com/svnbjrn/spoon/internal/forge"
 )
 
 // newTestModel constructs a Model wired up just enough for unit-testing
@@ -157,4 +161,83 @@ func TestSettingsViewStillProcessesClusterResults(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("cluster message pump was not re-armed while Settings is open")
 	}
+}
+
+type clusterGate struct {
+	embed.LocalEmbedder
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g clusterGate) Embed(ctx context.Context, texts []string) ([]embed.Vector, error) {
+	vectors, err := g.LocalEmbedder.Embed(ctx, texts)
+	g.entered <- struct{}{}
+	if g.release != nil {
+		<-g.release
+	}
+	return vectors, err
+}
+
+func clusterRefreshModel(g clusterGate) *Model {
+	m := movementModel(10)
+	m.clusterOpts = ClusterOptions{Enabled: true, Embedder: g}
+	for i := range m.forks {
+		m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 1, Diffs: []forge.FileDiff{{Path: "feat/core.go", Additions: 1}}}
+	}
+	return m
+}
+
+func TestRefreshBypassesClusterCache(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	g := clusterGate{entered: make(chan struct{}, 4)}
+	for _, tc := range []struct {
+		refresh bool
+		want    int
+	}{{false, 1}, {false, 1}, {true, 2}} {
+		m := clusterRefreshModel(g)
+		m.refresh = tc.refresh
+		if tc.refresh {
+			m.forks[0].T2.Diffs[0].Path = "changed.go"
+		}
+		m.maybeStartClusterPipeline()()
+		msg := (<-m.clusterMsgs).(clusterResultMsg)
+		if msg.Err != nil || msg.Skip != nil || len(g.entered) != tc.want {
+			t.Fatalf("refresh=%v: calls=%d want %d, err=%v skip=%v", tc.refresh, len(g.entered), tc.want, msg.Err, msg.Skip)
+		}
+	}
+}
+
+func TestReplacementClusterWaitsOffUpdateLoop(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		g := clusterGate{entered: make(chan struct{}, 4), release: make(chan struct{})}
+		m := clusterRefreshModel(g)
+		old := m.maybeStartClusterPipeline()
+		go old()
+		synctest.Wait()
+		if len(g.entered) != 1 {
+			close(g.release)
+			t.Fatal("first worker did not reach embedding")
+		}
+		var rows []forge.T1Data
+		for _, sf := range m.forks {
+			rows = append(rows, sf.Fork)
+		}
+		m.scoreForks(rows)
+		for i := range m.forks {
+			m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 1, Diffs: []forge.FileDiff{{Path: "changed.go"}}}
+		}
+		m.refresh = true
+		next := m.maybeStartClusterPipeline()
+		go next()
+		synctest.Wait()
+		if len(g.entered) != 1 {
+			t.Error("replacement started while cancelled worker could still write")
+		}
+		close(g.release)
+		synctest.Wait()
+		if len(g.entered) != 2 {
+			t.Error("replacement never ran")
+		}
+	})
 }

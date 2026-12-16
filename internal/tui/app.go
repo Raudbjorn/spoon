@@ -259,6 +259,7 @@ type Model struct {
 
 	listSeq           int // Identifies the current fork list across refreshes.
 	clusterOpts       ClusterOptions
+	clusterSlot       chan struct{} // Serialize writes by successive passes without blocking Update.
 	clusterCancel     context.CancelFunc
 	clusterRan        bool         // true after the pipeline has been kicked off
 	clusterStatus     string       // "pending", "running", "skipped: <reason>", "done"
@@ -1202,6 +1203,9 @@ func (m *Model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 			m.view = viewDetail
 		}
 	case keymap.NewRepository:
+		if m.loading {
+			return m, nil
+		}
 		if explicitRelatedReposEnabled(m.provider) {
 			m.errMsg = "Start a new invocation to change upstream with --related-repo"
 			m.errMsgTime = time.Now()
@@ -1376,6 +1380,9 @@ func (m *Model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 // --- Fetch logic ---
 
 func (m *Model) startFetch() tea.Cmd {
+	if m.loading {
+		return nil
+	}
 	m.cancelEnrichment()
 	m.loading = true
 	m.errMsg = ""
@@ -1385,7 +1392,7 @@ func (m *Model) startFetch() tea.Cmd {
 	// swapped in by handleForksFetched on a successful response, and the
 	// existing list stays in place on error so the user is never told
 	// "no forks" mid-refresh.
-	if !m.refresh {
+	if !m.refresh || m.parent == nil || !strings.EqualFold(strings.TrimSpace(m.input), m.parent.FullName) {
 		m.forks = nil
 		m.parent = nil
 		m.acquisition = nil
@@ -1691,8 +1698,6 @@ func (m *Model) doRefresh() tea.Cmd {
 		m.sortAsc = false
 	}
 
-	m.loading = true
-	m.loadMsg = "Refreshing..."
 	return m.startFetch()
 }
 
@@ -1907,6 +1912,9 @@ func (m *Model) startEnrichment() tea.Cmd {
 }
 
 func (m *Model) cancelEnrichment() {
+	for i := range m.forks {
+		m.forks[i].Enriching = false
+	}
 	m.pendingUpdates = nil // Buffered comparisons belong to the cancelled list.
 	if m.enrichCancel != nil {
 		m.enrichCancel()
