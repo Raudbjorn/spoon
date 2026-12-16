@@ -1,6 +1,7 @@
 package embed
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -196,6 +197,17 @@ func TestTruncateEncodingsSpecialTokenBudget(t *testing.T) {
 	}
 }
 
+func TestTruncateEncodingsLeftPadExhaustedBudget(t *testing.T) {
+	tokenizer := tok.NewTokenizer(nil)
+	tokenizer.WithPostProcessor(processor.NewBertProcessing(processor.PostToken{Value: "[SEP]", Id: 102}, processor.PostToken{Value: "[CLS]", Id: 101}))
+	tokenizer.WithTruncation(&tok.TruncationParams{MaxLength: 2, Strategy: tok.LongestFirst})
+	tokenizer.WithPadding(&tok.PaddingParams{Strategy: *tok.NewPaddingStrategy(tok.WithFixed(5)), Direction: tok.Left, PadTypeId: 7})
+	got := tokenizer.PostProcess(tok.NewEncodingWithCapacity(8), nil, true)
+	if !slices.Equal(got.Ids, []int{0, 0, 0, 101, 102}) || !slices.Equal(got.TypeIds, []int{7, 7, 7, 0, 0}) || len(got.Offsets) != 5 {
+		t.Fatalf("inconsistent padded encoding: ids=%v types=%v offsets=%v", got.Ids, got.TypeIds, got.Offsets)
+	}
+}
+
 func TestTokenizerImportDoesNotCreateCache(t *testing.T) {
 	if os.Getenv("SPOON_TOKENIZER_CHILD") == "1" {
 		if tok.CachedDir != os.Getenv("GO_TOKENIZER") {
@@ -207,8 +219,9 @@ func TestTokenizerImportDoesNotCreateCache(t *testing.T) {
 	path := filepath.Join(dir, "cache")
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTokenizerImportDoesNotCreateCache$")
 	cmd.Env = append(os.Environ(), "SPOON_TOKENIZER_CHILD=1", "GO_TOKENIZER="+path, "TMPDIR="+dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+	out, err := cmd.CombinedOutput()
+	if err != nil || bytes.Contains(out, []byte("CachedDir=")) {
+		t.Fatalf("tokenizer import: %v: %s", err, out)
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("tokenizer import created cache entries %v, err=%v", files, err)

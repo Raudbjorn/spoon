@@ -38,7 +38,8 @@ before applying it to the working branch. Preserve or deliberately port these
 local changes when reconciling upstream updates:
 
 - `vendor/github.com/sugarme/tokenizer/util.go` and `tokenizer.go` handle nil pairs
-  and exhausted content budgets. `internal/embed/truncate_vendor_test.go` covers the crash regression.
+  and exhausted content budgets. `encoding.go` keeps left padding aligned.
+  `internal/embed/truncate_vendor_test.go` covers the crash regressions.
 - `vendor/github.com/sugarme/tokenizer/init.go` and `file-util.go` keep imports
   quiet and create the cache only on demand, returning errors to the caller.
 - `vendor/github.com/anush008/fastembed-go/fastembed.go`: local runtime changes.
