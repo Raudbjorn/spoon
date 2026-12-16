@@ -107,7 +107,8 @@ type EnrichedFork struct {
 }
 
 // ReadmeFetcher fetches a README for owner/repo. Implementations typically wrap
-// the GitHub client's FetchReadme. May return ("", nil) when no README exists.
+// the GitHub client's FetchReadme and must allow concurrent sibling requests.
+// A missing README may return ("", nil).
 type ReadmeFetcher interface {
 	FetchReadme(ctx context.Context, owner, repo string) (string, error)
 }

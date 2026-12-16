@@ -2,13 +2,16 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -27,12 +30,15 @@ const (
 // missing key yields an empty README) and records every request in order, so
 // tests can assert which repos the searcher paid a fetch for.
 type fakeReadmeFetcher struct {
+	mu      sync.Mutex
 	readmes map[string]string
 	calls   []string
 }
 
 func (f *fakeReadmeFetcher) FetchReadme(_ context.Context, owner, repo string) (string, error) {
 	name := owner + "/" + repo
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, name)
 	return f.readmes[strings.ToLower(name)], nil
 }
@@ -217,5 +223,86 @@ func TestSearchForkIntentSiblings_ScoresOnlyRealSibling(t *testing.T) {
 	}
 	if wantCalls := []string{"other/sibling"}; !reflect.DeepEqual(f.calls, wantCalls) {
 		t.Errorf("README fetches=%v, want %v", f.calls, wantCalls)
+	}
+}
+
+type blockedReadmes struct {
+	started chan string
+	release chan struct{}
+}
+
+func (b blockedReadmes) FetchReadme(ctx context.Context, owner, repo string) (string, error) {
+	select {
+	case b.started <- repo:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	select {
+	case <-b.release:
+		return repo, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestSiblingReadmesParallelOrderAndCancellation(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", abort), func(t *testing.T) {
+			const workers = siblingReadmeWorkers
+			var hits, want []string
+			for i := range workers + 3 {
+				name := fmt.Sprintf("project%d", i)
+				hits = append(hits, "other/"+name)
+				want = append(want, name)
+			}
+			srv := newSiblingSearchServer(t, hits...)
+			searcher := NewGHSiblingSearcher(newTestClientREST(t, srv))
+			f := blockedReadmes{started: make(chan string, len(hits)), release: make(chan struct{})}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var got []string
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				got, _, err = searcher.siblingReadmes(ctx, forge.ParentData{FullName: "seed/repo", Topics: []string{"go"}}, f, len(hits))
+			}()
+			for range workers {
+				select {
+				case <-f.started:
+				case <-ctx.Done():
+					t.Fatal("README requests did not overlap")
+				}
+			}
+			if abort {
+				cancel()
+			} else {
+				close(f.release)
+			}
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("workers did not stop")
+			}
+			if abort {
+				if !errors.Is(err, context.Canceled) || len(f.started) != 0 || len(got) != 0 {
+					t.Fatalf("canceled fetch: err=%v extra starts=%d rows=%d", err, len(f.started), len(got))
+				}
+			} else if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v, %v; want search order %v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestSiblingReadmesRespectCoreReserve(t *testing.T) {
+	// The search call has its own window. This fixture rejects any README request.
+	srv := newSiblingSearchServer(t, "alice/project", "bob/project")
+	c := newTestClientREST(t, srv)
+	c.ensurePool()
+	c.backends[0].REST.RateLimit = RateLimit{Limit: 60, Remaining: 6, Reset: time.Now().Add(time.Hour)}
+	got, n, err := NewGHSiblingSearcher(c).siblingReadmes(t.Context(), forge.ParentData{FullName: "seed/project", Topics: []string{"go"}}, c, 2)
+	if err != nil || n != 0 || len(got) != 0 || c.GetRateLimit().Remaining != 6 {
+		t.Fatalf("core reserve: %d results, budget %+v, err %v", n, c.GetRateLimit(), err)
 	}
 }

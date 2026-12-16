@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -112,6 +114,8 @@ func (s *GHSiblingSearcher) SearchSiblings(
 	return maxSim, kept, nil
 }
 
+const siblingReadmeWorkers = 10
+
 func (s *GHSiblingSearcher) siblingReadmes(ctx context.Context, parent forge.ParentData, readmeFetcher cluster.ReadmeFetcher, candidateLimit int) ([]string, int, error) {
 	if s == nil || s.Client == nil {
 		return nil, 0, nil
@@ -137,11 +141,18 @@ func (s *GHSiblingSearcher) siblingReadmes(ctx context.Context, parent forge.Par
 	if len(resp.Items) == 0 {
 		return nil, 0, nil
 	}
-	texts := make([]string, 0, len(resp.Items))
-	kept := 0
+	// Claim quota before dispatching parallel README requests, including retries.
+	if _, set := ctx.Value(requestReserveKey{}).(float64); !set {
+		ctx = withRequestReserve(ctx, relatedAPIReserve)
+	}
+	hits := resp.Items[:min(candidateLimit, len(resp.Items))]
+	texts := make([]string, len(hits))
+	slots := make(chan struct{}, siblingReadmeWorkers)
+	var wg sync.WaitGroup
 	excluded := siblingExclusions(parent)
 	seen := make(map[string]struct{}, len(resp.Items))
-	for _, hit := range resp.Items {
+dispatch:
+	for i, hit := range hits {
 		key := strings.ToLower(hit.FullName)
 		if _, skip := excluded[key]; skip {
 			continue
@@ -154,17 +165,31 @@ func (s *GHSiblingSearcher) siblingReadmes(ctx context.Context, parent forge.Par
 		if !ok {
 			continue
 		}
-		readme, ferr := readmeFetcher.FetchReadme(ctx, owner, name)
-		if ferr != nil || strings.TrimSpace(readme) == "" {
-			continue
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			break dispatch
 		}
-		texts = append(texts, readme)
-		kept++
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
+				return
+			}
+			if readme, err := readmeFetcher.FetchReadme(ctx, owner, name); err == nil && strings.TrimSpace(readme) != "" {
+				texts[i] = readme
+			}
+		})
 	}
-	if kept == 0 {
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	// Compact only after workers finish, preserving search order for embedding.
+	texts = slices.DeleteFunc(texts, func(text string) bool { return text == "" })
+	if len(texts) == 0 {
 		return nil, 0, nil
 	}
-	return texts, kept, nil
+	return texts, len(texts), nil
 }
 
 // siblingExclusions returns the lowercase full names a search hit must not
