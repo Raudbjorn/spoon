@@ -1087,7 +1087,7 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2289,7 +2289,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}

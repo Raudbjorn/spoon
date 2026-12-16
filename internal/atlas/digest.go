@@ -8,11 +8,18 @@ import (
 
 // Cluster is one unique head and the forks that share it.
 type Cluster struct {
-	HeadSHA  string
-	Forks    []string
-	Units    []ChangeUnit
-	Gaps     []Gap
-	Filtered int
+	HeadSHA       string
+	Forks         []string
+	Units         []ChangeUnit
+	Gaps          []Gap
+	Filtered      int
+	FilteredPaths []string
+	Branch        string
+	MergeBase     string
+	Ahead         int
+	Behind        int
+	Reason        string
+	DiffSource    string
 }
 
 // Digest is the executive brief for --view=digest.

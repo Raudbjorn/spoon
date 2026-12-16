@@ -11,7 +11,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/unidiff"
 )
 
-const SlicerVersion = "atlas.slicer.v1"
+const SlicerVersion = "atlas.slicer.v2"
 
 // ForkView is one compared fork. HeadSHA falls back to the listing tip when
 // the compare withheld it.

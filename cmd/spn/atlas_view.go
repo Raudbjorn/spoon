@@ -8,7 +8,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/forksops"
 )
 
-func writeAtlasView(w io.Writer, rows []forksops.Result, format string) error {
+func writeAtlasView(w io.Writer, rows []forksops.Result, format, target string) error {
 	clusters := projectRows(rows)
 	if format == "digest" {
 		_, err := io.WriteString(w, atlas.Digest(clusters))
@@ -18,43 +18,12 @@ func writeAtlasView(w io.Writer, rows []forksops.Result, format string) error {
 		_, err := io.WriteString(w, atlas.HTMLPage(clusters))
 		return err
 	}
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
 	if format == "json" {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
 		return enc.Encode(documentFrom(clusters))
 	}
-	if err := enc.Encode(map[string]any{"type": "meta", "schema_version": "atlas.v1", "heads": len(clusters)}); err != nil {
-		return err
-	}
-	var all []atlas.ChangeUnit
-	for _, c := range clusters {
-		if err := enc.Encode(map[string]any{"type": "fork_cluster", "head_sha": c.HeadSHA, "forks": c.Forks, "filtered": c.Filtered}); err != nil {
-			return err
-		}
-		for _, u := range c.Units {
-			all = append(all, u)
-			if err := enc.Encode(map[string]any{"type": "unit", "unit": u}); err != nil {
-				return err
-			}
-		}
-		for _, g := range c.Gaps {
-			if err := enc.Encode(map[string]any{"type": "gap", "gap": g}); err != nil {
-				return err
-			}
-		}
-	}
-	syn := atlas.Synthesize(all)
-	for _, c := range syn.Candidates {
-		if err := enc.Encode(map[string]any{"type": "candidate", "candidate": c}); err != nil {
-			return err
-		}
-	}
-	for _, h := range syn.Hotspots {
-		if err := enc.Encode(map[string]any{"type": "hotspot", "hotspot": h}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return atlas.WriteLedger(w, atlas.LedgerMeta{TargetRepo: target, SocialDisabled: true}, clusters)
 }
 
 func projectRows(rows []forksops.Result) []atlas.Cluster {
@@ -96,6 +65,14 @@ func projectRows(rows []forksops.Result) []atlas.Cluster {
 			c.Units = proj.Units
 			c.Gaps = proj.Gaps
 			c.Filtered = len(proj.Filtered)
+			c.FilteredPaths = proj.Filtered
+			c.Branch = view.Branch
+			c.MergeBase = view.MergeBaseSHA
+			c.Ahead = view.Ahead
+			c.Behind = view.Behind
+			if len(proj.Units) == 0 && len(proj.Gaps) > 0 {
+				c.Reason = proj.Gaps[0].Reason
+			}
 			continue
 		}
 		c.Forks = append(c.Forks, r.Fork.ID)
