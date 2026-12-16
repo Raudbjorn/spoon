@@ -290,3 +290,20 @@ func TestScaleIncludesSmallCoreSeam(t *testing.T) {
 		t.Fatalf("lost low-volume core seam: %+v", p)
 	}
 }
+
+func TestCappedMergeBaseWalkDoesNotImplyCompleteHistory(t *testing.T) {
+	// Gitea reports the observed length as AheadCount when it cannot reach
+	// a merge base. The same count with a known base can be a files-only cap.
+	t2 := &forge.T2Data{Performed: true, FilesTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
+		commit("a", "one", 80), commit("b", "two", 70), commit("c", "three", 60),
+	}}
+	p := Analyze(Inputs{T2: t2, Now: testNow})
+	if p.Aliveness.Verdict != VerdictInsufficient || p.Aliveness.CommitSignals != nil {
+		t.Fatalf("judged a partial walk: %+v", p.Aliveness)
+	}
+	t2.BaseSHA, t2.HeadSHA = "base", "c"
+	p = Analyze(Inputs{T2: t2, Now: testNow})
+	if p.Aliveness.Verdict != VerdictLiving || p.Seams != nil {
+		t.Fatalf("lost valid history under a file-only cap: %+v", p)
+	}
+}
