@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/svnbjrn/spoon/internal/forge"
@@ -25,6 +26,14 @@ func TestMaterializeAppliesAndTruncates(t *testing.T) {
 	}
 	if err := applyCheck(t, "a.go", "a\nx\nc\n", short.Preview); err != nil {
 		t.Fatalf("%v\npatch:\n%s", err, short.Preview)
+	}
+}
+
+func TestNoNewlineMarkerIsKept(t *testing.T) {
+	f := forge.FileDiff{Path: "a.go", Patch: "@@ -1,1 +1,1 @@\n-a\n+b\n\\ No newline at end of file\n"}
+	p := Materialize(f, 0)
+	if !strings.Contains(p.Preview, "\\ No newline at end of file\n") {
+		t.Fatalf("%s", p.Preview)
 	}
 }
 

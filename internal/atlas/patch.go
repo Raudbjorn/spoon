@@ -63,5 +63,8 @@ func writeHunk(b *strings.Builder, h unidiff.Hunk) {
 		b.WriteByte(line.Kind)
 		b.WriteString(line.Text)
 		b.WriteByte('\n')
+		if line.NoNewline {
+			b.WriteString("\\ No newline at end of file\n")
+		}
 	}
 }
