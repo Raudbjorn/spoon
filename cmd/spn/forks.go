@@ -247,6 +247,10 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			details.atlasView = true
 			details.atlasFormat = "digest"
 			noEmbed = true
+		case "--view=html":
+			details.atlasView = true
+			details.atlasFormat = "html"
+			noEmbed = true
 		case "--format=json":
 			details.atlasFormat = "json"
 		case "--enrich=social":

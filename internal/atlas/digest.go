@@ -63,6 +63,33 @@ func Digest(clusters []Cluster) string {
 			fmt.Fprintf(&b, "  - %s (%d)\n", p.p, p.n)
 		}
 	}
+	b.WriteString("\n## Backends\n\n")
+	backends := map[string]int{}
+	for _, c := range clusters {
+		for _, u := range c.Units {
+			for _, op := range u.FileOps {
+				p := op.HeadPath + op.BasePath
+				switch {
+				case strings.Contains(p, "cuda"):
+					backends["cuda"]++
+				case strings.Contains(p, "metal"):
+					backends["metal"]++
+				case strings.Contains(p, "sycl"):
+					backends["sycl"]++
+				case strings.Contains(p, "vulkan"):
+					backends["vulkan"]++
+				case strings.Contains(p, "cpu"):
+					backends["cpu"]++
+				}
+			}
+		}
+	}
+	if len(backends) == 0 {
+		b.WriteString("- none named in the compared units\n")
+	}
+	for name, n := range backends {
+		fmt.Fprintf(&b, "- %s: %d\n", name, n)
+	}
 	b.WriteString("\n## Gaps\n\n")
 	reasons := map[string]int{}
 	for _, c := range clusters {

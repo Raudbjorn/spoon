@@ -14,6 +14,10 @@ func writeAtlasView(w io.Writer, rows []forksops.Result, format string) error {
 		_, err := io.WriteString(w, atlas.Digest(clusters))
 		return err
 	}
+	if format == "html" {
+		_, err := io.WriteString(w, atlas.HTMLPage(clusters))
+		return err
+	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	if format == "json" {
@@ -22,11 +26,13 @@ func writeAtlasView(w io.Writer, rows []forksops.Result, format string) error {
 	if err := enc.Encode(map[string]any{"type": "meta", "schema_version": "atlas.v1", "heads": len(clusters)}); err != nil {
 		return err
 	}
+	var all []atlas.ChangeUnit
 	for _, c := range clusters {
 		if err := enc.Encode(map[string]any{"type": "fork_cluster", "head_sha": c.HeadSHA, "forks": c.Forks, "filtered": c.Filtered}); err != nil {
 			return err
 		}
 		for _, u := range c.Units {
+			all = append(all, u)
 			if err := enc.Encode(map[string]any{"type": "unit", "unit": u}); err != nil {
 				return err
 			}
@@ -35,6 +41,17 @@ func writeAtlasView(w io.Writer, rows []forksops.Result, format string) error {
 			if err := enc.Encode(map[string]any{"type": "gap", "gap": g}); err != nil {
 				return err
 			}
+		}
+	}
+	syn := atlas.Synthesize(all)
+	for _, c := range syn.Candidates {
+		if err := enc.Encode(map[string]any{"type": "candidate", "candidate": c}); err != nil {
+			return err
+		}
+	}
+	for _, h := range syn.Hotspots {
+		if err := enc.Encode(map[string]any{"type": "hotspot", "hotspot": h}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -100,6 +117,16 @@ func documentFrom(clusters []atlas.Cluster) atlas.Document {
 	doc := atlas.NewDocument(unknown)
 	if len(units) > 0 {
 		doc.Units = &units
+		syn := atlas.Synthesize(units)
+		if len(syn.Candidates) > 0 {
+			doc.Candidates = &syn.Candidates
+		}
+		if len(syn.Composites) > 0 {
+			doc.Composites = &syn.Composites
+		}
+		if len(syn.Hotspots) > 0 {
+			doc.Hotspots = &syn.Hotspots
+		}
 	}
 	return doc
 }

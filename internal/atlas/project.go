@@ -1,6 +1,7 @@
 package atlas
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
@@ -22,6 +23,7 @@ type ForkView struct {
 	Ahead        int
 	Behind       int
 	Unavailable  string
+	GitDir       string
 	Diffs        []forge.FileDiff
 }
 
@@ -36,6 +38,11 @@ type Projection struct {
 // junk or oversized. Identical heads are the caller's job to dedupe.
 func Project(in ForkView) Projection {
 	var out Projection
+	if in.GitDir != "" && in.MergeBaseSHA != "" && in.HeadSHA != "" {
+		if filled, err := FillMissingPatches(context.Background(), in.GitDir, in.MergeBaseSHA, in.HeadSHA, in.Diffs); err == nil {
+			in.Diffs = filled
+		}
+	}
 	if len(in.Diffs) == 0 {
 		out.Gaps = append(out.Gaps, gap(in, "", compareReason(in), "compare", 0))
 		return out
