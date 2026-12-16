@@ -120,12 +120,12 @@ func runForksWithEffective(args []string, stdout, stderr io.Writer, effective co
 func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	deps = deps.withDefaults()
 	if len(args) == 0 {
-		return agentio.NewError(agentio.CodeBadInput, "missing verb (list)", agentio.RemediationBadInput("forks", "")).Emit(stderr)
+		return agentio.NewError(agentio.CodeBadInput, "missing verb (list, export)", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 	verb, rest := args[0], args[1:]
 	switch verb {
-	case "list":
-		return doForksListWithDeps(rest, stdout, stderr, effective, env, deps)
+	case "list", "export":
+		return doForksListWithDeps(verb, rest, stdout, stderr, effective, env, deps)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
@@ -140,10 +140,10 @@ type detailOptions struct {
 }
 
 func doForksList(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string) int {
-	return doForksListWithDeps(args, stdout, stderr, effective, env, defaultCommandDeps())
+	return doForksListWithDeps("list", args, stdout, stderr, effective, env, defaultCommandDeps())
 }
 
-func runForksList(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
+func runForksList(ctx context.Context, verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	deps = deps.withDefaults()
 	var repo, botList string
 	var relatedRepos []string
@@ -162,6 +162,10 @@ func runForksList(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	// default auto-enable, and is harmless without --touching.
 	noTreeCommitInfo := false
 	csvMode := false
+	var export forkExport
+	if verb == "export" {
+		export.format = "json"
+	}
 	var acquisitionReport forge.AcquisitionReport
 	opts := forksops.Options{
 		Report: &acquisitionReport,
@@ -205,6 +209,20 @@ func runForksList(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	topicLaneBudgetSet := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--format", "--out", "-o":
+			flag := args[i]
+			if verb != "export" || i+1 >= len(args) || args[i+1] == "" {
+				return agentio.NewError(agentio.CodeBadInput, "expected forks export with a value for "+flag, agentio.RemediationBadInput("forks", verb)).Emit(stderr)
+			}
+			i++
+			if flag == "--format" {
+				export.format = strings.ToLower(args[i])
+				if export.format != "json" && export.format != "ndjson" {
+					return agentio.NewError(agentio.CodeBadInput, "--format must be json or ndjson", agentio.RemediationBadInput("forks", verb)).Emit(stderr)
+				}
+			} else {
+				export.path = args[i]
+			}
 		case "--rpm":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--rpm requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -558,6 +576,19 @@ func runForksList(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	}
 	if repo == "" {
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	if verb == "export" {
+		if csvMode || opts.Patterns || details.files || details.commits || details.changeUnits || strings.HasPrefix(repo, "topic:") || topicRepos != 0 {
+			return agentio.NewError(agentio.CodeBadInput, "forks export requires a single repository without CSV or list-only detail flags", agentio.RemediationBadInput("forks", verb)).Emit(stderr)
+		}
+		opts.Parent = &export.parent
+		if export.path != "" && export.path != "-" {
+			if err := export.open(); err != nil {
+				return agentio.NewError(agentio.CodeBadInput, err.Error(), "Choose a writable export file.").Emit(stderr)
+			}
+			defer export.cleanup()
+			stdout = export.file
+		}
 	}
 	if len(relatedRepos) > 0 {
 		var err error
@@ -952,6 +983,9 @@ func runForksList(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		}
 		return agentio.NewError(agentio.CodeUpstream, streamErr.Error(), agentio.RemediationUpstream()).Emit(stderr)
 	}
+	if verb == "export" && export.parent.FullName == "" {
+		export.parent.FullName = repoArg
+	}
 	if csvMode {
 		code := emitForksCSV(ctx, db, auth, owner, name, semanticModelID, stdout, stderr, ch, opts)
 		if code == 0 {
@@ -1001,7 +1035,21 @@ func runForksList(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		if !shouldEmitFork(opts, r) {
 			continue
 		}
-		if err := emitForkRecord(stdout, r, details, ""); err != nil {
+		var err error
+		if verb == "export" {
+			err = export.add(stdout, auth, r)
+		} else {
+			err = emitForkRecord(stdout, r, details, "")
+		}
+		if err != nil {
+			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
+		}
+	}
+	if verb == "export" {
+		if acquisitionReport.Error != "" {
+			return agentio.NewError(agentio.CodeUpstream, "fork listing failed before completion", agentio.RemediationUpstream()).Emit(stderr)
+		}
+		if err := export.finish(ctx, stdout, auth, opts, total); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2277,8 +2325,8 @@ func perForkErrorEnvelope(e *forksops.Error) map[string]any {
 	return map[string]any{"error": body}
 }
 
-func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
+func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	return withRateLimitTrailer(stderr, func(ctx context.Context) int {
-		return runForksList(ctx, args, stdout, stderr, effective, env, deps)
+		return runForksList(ctx, verb, args, stdout, stderr, effective, env, deps)
 	})
 }

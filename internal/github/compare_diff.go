@@ -38,8 +38,7 @@ const maxPatchBytes = 64 << 10
 // conditions worth a caller reporting in detail: a transport failure, a
 // response exceeding maxDiffBytes, or a diff that failed to parse.
 func (c *Client) FetchCompareDiff(ctx context.Context, parentOwner, parentRepo, parentBranch, forkOwner, forkBranch string) ([]forge.FileDiff, bool, error) {
-	path := fmt.Sprintf("repos/%s/%s/compare/%s...%s:%s",
-		parentOwner, parentRepo, parentBranch, forkOwner, forkBranch)
+	path := comparePath(parentOwner, parentRepo, parentBranch, forkOwner, forkBranch)
 
 	resp, err := c.doGetDiff(ctx, path)
 	if err != nil {

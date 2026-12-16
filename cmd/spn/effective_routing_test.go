@@ -120,7 +120,7 @@ func TestForkRoutesUseEffectiveForgeDefaults(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	if exit := doForksListWithDeps([]string{"owner/repo", "--no-embed", "--no-voyage", "--no-cluster"}, &stdout, &stderr, effective, env, defaultCommandDeps()); exit == 0 {
+	if exit := doForksListWithDeps("list", []string{"owner/repo", "--no-embed", "--no-voyage", "--no-cluster"}, &stdout, &stderr, effective, env, defaultCommandDeps()); exit == 0 {
 		t.Fatal("forks list unexpectedly succeeded")
 	}
 	stdout.Reset()

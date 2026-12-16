@@ -5,16 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	gogithub "github.com/google/go-github/v90/github"
+	"github.com/svnbjrn/spoon/internal/forge"
 )
+
+func comparePath(owner, repo, base, forkOwner, head string) string {
+	return fmt.Sprintf("repos/%s/%s/compare/%s", url.PathEscape(owner), url.PathEscape(repo), forge.CompareRefs(base, forkOwner, head))
+}
 
 // FetchCompare fetches the comparison between a parent branch and a fork branch.
 // Returns an empty result (not error) if the compare 404s (e.g., deleted fork).
 func (c *Client) FetchCompare(ctx context.Context, parentOwner, parentRepo, parentBranch, forkOwner, forkBranch string) (CompareResult, error) {
-	path := fmt.Sprintf("repos/%s/%s/compare/%s...%s:%s",
-		parentOwner, parentRepo, parentBranch, forkOwner, forkBranch)
+	path := comparePath(parentOwner, parentRepo, parentBranch, forkOwner, forkBranch)
 
 	var result CompareResult
 	err := c.Get(ctx, path, &result)
