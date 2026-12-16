@@ -502,13 +502,8 @@ func (m Model) renderStatusBar() string {
 		tail = append(tail, statusSegment{text: text, priority: priority})
 	}
 
-	// Refreshing: the user pressed `r` and the existing fork slice stays
-	// visible during the network round-trip (startFetch gates the wipe on
-	// !m.refresh). Without this segment the user sees the same fork count
-	// and cannot tell whether a refresh is in flight or the network is
-	// hung. Priority 3 keeps it ahead of fork counts and enrichment progress
-	// when the status bar cannot fit every segment.
-	if m.loading && m.refresh {
+	// The old list stays visible until the replacement arrives.
+	if m.loading && m.fetchRefresh {
 		if relatedDiscoveryEnabled(m.provider) {
 			appendTail(3, "Refreshing forks and related discovery...")
 		} else {

@@ -107,7 +107,8 @@ func TestRelatedDiscoveryLoadingAndRefreshAreVisible(t *testing.T) {
 		if strings.Contains(m.loadMsg, "discovering related") != enabled {
 			t.Fatalf("discovery=%v load=%s", enabled, m.loadMsg)
 		}
-		m.loading, m.refresh = true, true
+		// The loading indicator describes the pending fetch, independent of the displayed list.
+		m.loading, m.fetchRefresh = true, true
 		status := m.renderStatusBar()
 		if !strings.Contains(status, "Refreshing") || strings.Contains(status, "related discovery") != enabled {
 			t.Fatalf("discovery=%v refresh=%s", enabled, status)

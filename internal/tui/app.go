@@ -132,10 +132,12 @@ type Model struct {
 	// Input
 	input string
 	// inputCursor is the insertion point as a rune offset into input.
-	inputCursor int
-	inputErr    string
-	initRepo    string // from CLI arg
-	refresh     bool   // bypass cache
+	inputCursor    int
+	inputErr       string
+	initRepo       string // from CLI arg
+	startupRefresh bool   // --refresh applies to every repository
+	fetchRefresh   bool   // cache policy for the pending lookup
+	refresh        bool   // cache policy of the installed list
 
 	// Auth
 	provider forge.Forge
@@ -368,6 +370,7 @@ func NewModel(provider forge.Forge, auth forge.AuthInfo, repo string, refresh bo
 		provider:        provider,
 		auth:            auth,
 		initRepo:        repo,
+		startupRefresh:  refresh,
 		refresh:         refresh,
 		sortCol:         "heat",
 		sortAsc:         false,
@@ -685,6 +688,7 @@ func (m *Model) handleCachedLoad(msg cachedLoadMsg) (tea.Model, tea.Cmd) {
 	msg.forks = native
 	m.parent = &msg.parent
 	m.cached = msg.snap
+	m.refresh = false
 	m.loading = false
 	m.loadMsg = fmt.Sprintf("Loaded %d forks from cache", len(msg.forks))
 	// A cached list carries no acquisition report; keep the previous
@@ -794,6 +798,7 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 
 	// Store the terminal acquisition report if the provider supplied one.
 	m.acquisition = msg.Report
+	m.refresh = m.fetchRefresh
 	m.unreachable = 0
 
 	m.scoreForks(msg.forks)
@@ -1380,10 +1385,15 @@ func (m *Model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 // --- Fetch logic ---
 
 func (m *Model) startFetch() tea.Cmd {
+	return m.fetchRepository(m.startupRefresh)
+}
+
+func (m *Model) fetchRepository(refresh bool) tea.Cmd {
 	if m.loading {
 		return nil
 	}
 	m.cancelEnrichment()
+	m.fetchRefresh = refresh
 	m.loading = true
 	m.errMsg = ""
 	// A refresh keeps the existing fork list visible during the network
@@ -1392,7 +1402,7 @@ func (m *Model) startFetch() tea.Cmd {
 	// swapped in by handleForksFetched on a successful response, and the
 	// existing list stays in place on error so the user is never told
 	// "no forks" mid-refresh.
-	if !m.refresh || m.parent == nil || !strings.EqualFold(strings.TrimSpace(m.input), m.parent.FullName) {
+	if !refresh || m.parent == nil || !strings.EqualFold(strings.TrimSpace(m.input), m.parent.FullName) {
 		m.forks = nil
 		m.parent = nil
 		m.acquisition = nil
@@ -1423,18 +1433,13 @@ func (m *Model) startFetch() tea.Cmd {
 		return nil
 	}
 	owner, name := parts[0], parts[1]
-	// doRefresh sets its own message and then calls straight into here, so
-	// without this the word "Refreshing" never reached a frame. Which verb the
-	// user sees should match the key they pressed.
-	if m.refresh {
+	if refresh {
 		m.loadMsg = fmt.Sprintf("Refreshing %s/%s...", owner, name)
 	} else {
 		m.loadMsg = fmt.Sprintf("Fetching %s/%s...", owner, name)
 	}
 
 	provider := m.provider
-	refresh := m.refresh
-
 	db := m.db
 	storeProvider, storeHost := m.storeIdentity()
 
@@ -1679,11 +1684,11 @@ func (m *Model) doRefresh() tea.Cmd {
 	if m.loading {
 		return nil
 	}
-	m.refresh = true
-	// m.forks and m.parent are NOT wiped here. startFetch is conditional on
-	// m.refresh and keeps the existing list visible during the round-trip;
-	// wiping here would race the wipe in startFetch and pull the rug out
-	// from under the user's table view before the new forks arrive.
+	// An abandoned repository prompt may have edited the input buffer.
+	if m.parent != nil {
+		m.input = m.parent.FullName
+		m.inputCursor = len([]rune(m.input))
+	}
 	m.enrichDone = 0
 
 	// The ranking was computed against the discarded list. Scores die with the
@@ -1698,7 +1703,7 @@ func (m *Model) doRefresh() tea.Cmd {
 		m.sortAsc = false
 	}
 
-	return m.startFetch()
+	return m.fetchRepository(true)
 }
 
 // --- Scoring ---

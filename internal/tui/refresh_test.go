@@ -145,6 +145,9 @@ func TestRefreshSwapsForksOnSuccess(t *testing.T) {
 		{ID: "dave", Owner: "dave", Name: "forks", PushedAt: now},
 		{ID: "eve", Owner: "eve", Name: "forks", PushedAt: now},
 	}})
+	if !m.refresh {
+		t.Fatal("replacement list did not inherit interactive refresh")
+	}
 	if len(m.forks) != 2 || m.forks[0].Fork.ID != "dave" || m.forks[1].Fork.ID != "eve" {
 		t.Fatalf("success did not swap in the new forks: %+v", m.forks)
 	}
@@ -170,17 +173,13 @@ func TestRefreshKeepsForksOnError(t *testing.T) {
 	}
 }
 
-// TestRefreshPathIsNotANoOp: the slice survives doRefresh because the
-// m.refresh flag is latched before startFetch, and startFetch now skips
-// the m.forks/m.parent wipe on a refresh. The wipe that lived in
-// doRefresh() was removed because it raced the wipe in startFetch and
-// pulled the table out from under the user before the new forks arrived.
+// While the refresh is pending the old list still owns its original cache policy.
 func TestRefreshPathIsNotANoOp(t *testing.T) {
 	m := refreshModel(t)
-	m.refresh = false
+	m.input = "unsent/edit"
 	m.doRefresh()
-	if !m.refresh {
-		t.Fatal("doRefresh did not latch the refresh flag")
+	if !m.fetchRefresh || m.refresh || m.input != m.parent.FullName {
+		t.Fatal("refresh did not target the displayed repository independently of its old list")
 	}
 	if len(m.forks) == 0 {
 		t.Fatal("doRefresh wiped the visible forks; the refresh flag should suppress the wipe")
@@ -201,6 +200,9 @@ func TestRefreshBlocksAnotherRepositoryAndClearsBusyRows(t *testing.T) {
 		t.Error("started a second acquisition before the first list arrived")
 	}
 	m.handleForksFetched(forksFetchedMsg{err: errors.New("offline")})
+	if m.refresh {
+		t.Fatal("failed refresh changed the preserved list's cache policy")
+	}
 	if m.forks[0].Enriching || len(m.embedTargets(true)) != len(m.forks) {
 		t.Error("preserved rows still marked busy after cancelled pass")
 	}

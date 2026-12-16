@@ -341,3 +341,43 @@ func TestClusterTopTiePreservesLaunchOrder(t *testing.T) {
 		t.Fatal("table reordering changed a tie at the candidate limit")
 	}
 }
+
+func TestInteractiveRefreshDoesNotFollowRepositorySwitch(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for _, startup := range []bool{false, true} {
+		g := clusterGate{entered: make(chan struct{}, 3)}
+		warm := clusterRefreshModel(g)
+		warm.clusterOpts.Refresh = true
+		warm.maybeStartClusterPipeline()()
+		if msg := (<-warm.clusterMsgs).(clusterResultMsg); msg.Skip != nil || msg.Err != nil || len(g.entered) != 1 {
+			t.Fatal("failed to warm second repository")
+		}
+
+		base := NewModel(nil, forge.AuthInfo{}, "", startup)
+		defer base.cancelLifecycle()
+		base.parent = &forge.ParentData{FullName: "other/repo"}
+		base.input, base.view = base.parent.FullName, viewTable
+		base.doRefresh()
+		base.handleForksFetched(forksFetchedMsg{})
+		base.handleTableKey("n")
+		base.input = warm.parent.FullName
+		_, cmd := base.handleInputKey("enter", "")
+		if cmd == nil {
+			t.Fatal("missing ordinary lookup")
+		}
+		// Deliver the second list without calling a provider, then run the real cluster cache lookup.
+		base.parent = warm.parent
+		base.handleForksFetched(forksFetchedMsg{})
+		base.forks = warm.forks
+		base.clusterOpts = ClusterOptions{Enabled: true, Embedder: g}
+		base.maybeStartClusterPipeline()()
+		msg := (<-base.clusterMsgs).(clusterResultMsg)
+		want := 1
+		if startup {
+			want = 2
+		}
+		if msg.Skip != nil || msg.Err != nil || base.refresh != startup || len(g.entered) != want {
+			t.Fatalf("startup refresh %v, new list refresh %v, embeddings %d, err %v, skip %v", startup, base.refresh, len(g.entered), msg.Err, msg.Skip)
+		}
+	}
+}
