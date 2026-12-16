@@ -8,8 +8,14 @@ import (
 	"github.com/svnbjrn/spoon/internal/forksops"
 )
 
-func writeAtlasView(w io.Writer, rows []forksops.Result, format, target, gitRepo string) error {
+func writeAtlasView(w io.Writer, rows []forksops.Result, format, target, gitRepo string, opts ...atlas.LedgerMeta) error {
 	clusters := projectRows(rows, gitRepo)
+	meta := atlas.LedgerMeta{TargetRepo: target, SocialDisabled: true}
+	if len(opts) > 0 {
+		meta = opts[0]
+		meta.TargetRepo = target
+		meta.SocialDisabled = true
+	}
 	if format == "digest" {
 		_, err := io.WriteString(w, atlas.Digest(clusters))
 		return err
@@ -23,7 +29,7 @@ func writeAtlasView(w io.Writer, rows []forksops.Result, format, target, gitRepo
 		enc.SetEscapeHTML(false)
 		return enc.Encode(documentFrom(clusters))
 	}
-	return atlas.WriteLedger(w, atlas.LedgerMeta{TargetRepo: target, SocialDisabled: true}, clusters)
+	return atlas.WriteLedger(w, meta, clusters)
 }
 
 func projectRows(rows []forksops.Result, gitRepo string) []atlas.Cluster {

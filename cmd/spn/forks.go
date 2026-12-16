@@ -146,16 +146,20 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 }
 
 type detailOptions struct {
-	changeUnits  bool
-	atlasView    bool
-	atlasFormat  string
-	enrichSocial bool
-	gitRepo      string
-	gitFallback  bool
-	seed         string
-	files        bool
-	commits      bool
-	commitFiles  bool
+	changeUnits      bool
+	atlasView        bool
+	atlasFormat      string
+	enrichSocial     bool
+	gitRepo          string
+	gitFallback      bool
+	subtractUpstream string
+	subtractRef      string
+	replayRepo       string
+	replayRef        string
+	seed             string
+	files            bool
+	commits          bool
+	commitFiles      bool
 }
 
 func doForksList(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string) int {
@@ -273,6 +277,20 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			details.enrichSocial = true
 		case "--git-fallback":
 			details.gitFallback = true
+		case "--subtract-upstream", "--replay-against":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return agentio.NewError(agentio.CodeBadInput, args[i]+" requires owner/repo[@ref]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			name, ref := args[i], ""
+			if at := strings.Index(args[i], "@"); at > 0 {
+				name, ref = args[i][:at], args[i][at+1:]
+			}
+			if args[i-1] == "--subtract-upstream" {
+				details.subtractUpstream, details.subtractRef = name, ref
+			} else {
+				details.replayRepo, details.replayRef = name, ref
+			}
 		case "--git-repo":
 			if i+1 >= len(args) || args[i+1] == "" {
 				return agentio.NewError(agentio.CodeBadInput, "--git-repo requires a path", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -1115,7 +1133,7 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		if details.gitFallback {
 			_ = ensureBareIfMissing(ctx, gitRepo, "https://github.com/"+repo+".git")
 		}
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, gitRepo); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, gitRepo, details.ledgerMeta()); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2321,7 +2339,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		if details.gitFallback {
 			_ = ensureBareIfMissing(ctx, gitRepo, "https://github.com/"+upstream+".git")
 		}
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream, gitRepo); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream, gitRepo, details.ledgerMeta()); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
