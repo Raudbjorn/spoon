@@ -2,6 +2,7 @@
 
 import codecs
 import csv
+import os
 import re
 import subprocess
 import sys
@@ -28,9 +29,14 @@ def evidence(root: Path, row: dict):
     if not re.fullmatch(r"[0-9a-f]{80}", base + head) or len(base) != 40:
         raise ValueError("invalid revision")
 
+    # Keep repository-local partial-clone settings without inheriting user diff drivers.
+    env = dict(PATH=os.environ.get("PATH", os.defpath),
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+
     def git(*args):
         return subprocess.check_output(
-            ["git", "--no-lazy-fetch", "-C", str(repo), *args], timeout=30, stderr=subprocess.PIPE
+            ["git", "--no-lazy-fetch", "-c", f"core.attributesFile={os.devnull}", "-C", str(repo), *args],
+            env=env, timeout=30, stderr=subprocess.PIPE,
         )
 
     git("merge-base", "--is-ancestor", base, head)
