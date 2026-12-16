@@ -48,8 +48,8 @@ type Options struct {
 	// Patterns derives advisory profiles from the available comparison evidence.
 	Patterns bool
 
-	// CommitFiles enriches each ahead commit with its changed files. It forces
-	// collect-then-emit semantics so one global budget can be applied by heat.
+	// CommitFiles buffers results and prioritizes ahead commits by fork heat.
+	// CommitFileBudget applies to this call unless CommitFileRunBudget is shared.
 	CommitFiles      bool
 	CommitFileBudget int
 

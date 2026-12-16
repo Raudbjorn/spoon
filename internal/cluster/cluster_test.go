@@ -375,3 +375,23 @@ func TestCluster_AssignmentsSortedByForkID(t *testing.T) {
 		t.Errorf("assignments not sorted by ForkID: %v", ids)
 	}
 }
+
+func TestExplicitZeroSeparatesNearbyPoints(t *testing.T) {
+	// Exact duplicates may cluster at zero. Nearby points must not use the default radius.
+	points := []Point{
+		{ForkID: "a", Vec: normalize([]float32{1, 0})},
+		{ForkID: "b", Vec: normalize([]float32{0.9998, 0.02})},
+		{ForkID: "c", Vec: normalize([]float32{0.9998, -0.02})},
+	}
+	for _, explicit := range []bool{false, true} {
+		_, assignments := Run(points, Options{EpsilonSet: explicit, MinClusterSize: 3})
+		if len(assignments) != len(points) {
+			t.Fatalf("got %d assignments for %d points", len(assignments), len(points))
+		}
+		for _, a := range assignments {
+			if (a.Cluster == "noise") != explicit {
+				t.Fatalf("explicit zero=%v: unexpected assignment %+v", explicit, a)
+			}
+		}
+	}
+}
