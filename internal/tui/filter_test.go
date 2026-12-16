@@ -434,3 +434,41 @@ func TestRenameConsistentAcrossFilterDetailAndPatch(t *testing.T) {
 		t.Errorf("renderPatch dropped the renamed file:\n%s", out)
 	}
 }
+
+func TestPathFilterAfterWitnessChange(t *testing.T) {
+	for _, timing := range []string{"in patch", "back at table", "no matches"} {
+		t.Run(timing, func(t *testing.T) {
+			m := movementModel(2)
+			for i := range m.forks {
+				m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 1, Diffs: []forge.FileDiff{{Path: "feature.go"}}}
+			}
+			if timing == "no matches" {
+				m.forks[1].T2 = nil
+			}
+			proof := &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+			m.forks[0].Fork.Relationship = proof
+			m.applyFilter("path:*.go")
+			if timing != "back at table" {
+				m.view = viewPatch
+			}
+			next, _ := m.Update(patchResultMsg{forkID: "a/repo", witness: proof, t2: forge.T2Data{RelationshipInvalidated: true, UnavailableReason: "changed"}})
+			got := modelValue(t, next)
+			if got.view == viewPatch {
+				if got.patchBody != "Patch unavailable: changed" || got.selectedForkID() != "a/repo" {
+					t.Fatal("patch lost its repository or failure reason")
+				}
+				got.handlePatchKey("esc")
+				got.handleDetailKey("esc")
+			}
+			if timing == "no matches" && got.cursor != -1 {
+				t.Fatal("cursor still active with no matching rows")
+			}
+			got.handleTableKey(" ")
+			for _, row := range got.forks {
+				if row.Marked != (timing != "no matches" && row.Fork.ID == "b/repo") {
+					t.Fatalf("wrong Space target: %s marked = %t", row.Fork.ID, row.Marked)
+				}
+			}
+		})
+	}
+}

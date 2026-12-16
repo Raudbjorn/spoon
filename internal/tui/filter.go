@@ -20,16 +20,9 @@ const pathFilterPrefix = "path:"
 // Row filtering for the fork table.
 //
 // The filter never reslices m.forks. m.cursor stays an absolute index into the
-// complete list, and only rendering and cursor movement go through the
-// visible-index projection below. That is not a stylistic choice: the cluster
-// pipeline hands the live slice to a background goroutine that writes back
-// through &forks[i].Heat (cluster_bridge.go) and requires callers not to
-// reslice it, and assignDuplicateGroups recomputes SiblingCount over the whole
-// slice -- filtering the slice itself would make a three-member duplicate
-// group report a count of one, and that wrong number reaches the export.
-//
-// The invariant every caller may rely on: m.cursor is either -1 (nothing
-// visible) or the index of a fork that passes the active filter.
+// complete list. Duplicate counts and clustering use the entire list even
+// when the filter hides rows. In the table, the cursor must be visible
+// or -1 when no rows match.
 
 // matchesFilter reports whether a fork passes the query: a case-insensitive
 // substring test against the fork's "owner/name" identity, or, for a
@@ -112,10 +105,7 @@ func (m Model) visibleIdx() []int {
 // applyFilter installs a new query and re-anchors the cursor: on the same fork
 // when it survives the filter, otherwise on the nearest visible row.
 func (m *Model) applyFilter(q string) {
-	var selectedID string
-	if m.cursor >= 0 && m.cursor < len(m.forks) {
-		selectedID = m.forks[m.cursor].Fork.ID
-	}
+	selectedID := m.selectedForkID()
 	m.filter = q
 	m.pathFilter = nil
 	if strings.HasPrefix(q, pathFilterPrefix) {
@@ -131,7 +121,6 @@ func (m *Model) applyFilter(q string) {
 		}
 	}
 	m.restoreCursorByID(selectedID)
-	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
 }
 
 // handleFilterKey drives the filter prompt. Mirrors handleExportPathKey: the

@@ -335,7 +335,7 @@ func (m *Model) handleBatchDivergence(msg batchDivergenceMsg) (tea.Model, tea.Cm
 			rest = append(rest, e)
 		}
 	}
-	if lostClusters {
+	if lostClusters || (coverageDirty && m.pathFilter != nil) {
 		m.assignDuplicateGroups()
 		m.sortKeepingSelection()
 	}

@@ -991,7 +991,6 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		m.gatherDuplicateGroups(0, len(m.forks))
 	}
 	m.restoreCursorByID(selectedID)
-	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
 
 	cmds := make([]tea.Cmd, 0, 3)
 	if coverageDirty {
@@ -1302,17 +1301,19 @@ func (m *Model) sortKeepingSelection() {
 	m.restoreCursorByID(selectedID)
 }
 
-// restoreCursorByID finds the fork with the given ID in m.forks and sets
-// m.cursor to its index. If not found, the cursor is clamped to a valid
-// position.
+// Detail and patch views stay on the requested fork until the user goes
+// back. A table action must never target a row hidden by a changed diff.
 func (m *Model) restoreCursorByID(id string) {
-	if id == "" {
-		return
-	}
-	for i := range m.forks {
-		if m.forks[i].Fork.ID == id {
+	if id != "" {
+		for i := range m.forks {
+			if m.forks[i].Fork.ID != id {
+				continue
+			}
 			m.cursor = i
-			return
+			if m.view == viewPatch || m.view == viewDetail || matchesFilter(m.forks[i], m.filter, m.pathFilter) {
+				return
+			}
+			break
 		}
 	}
 	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
@@ -1335,6 +1336,7 @@ func (m *Model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 	case keymap.Back:
 		m.detailOffset = 0
 		m.view = viewTable
+		m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
 	case keymap.Up:
 		m.scrollDetail(-1)
 	case keymap.Down:
