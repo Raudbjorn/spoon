@@ -304,9 +304,13 @@ func (m *Model) handleBatchDivergence(msg batchDivergenceMsg) (tea.Model, tea.Cm
 			// prevents the replacement compare from running.
 			for i := range m.forks {
 				if m.forks[i].Fork.ID == e.fork.ID {
+					lostClusters := m.discardClusters()
 					m.forks[i].T2 = nil
 					m.forks[i].Enriched = false
 					m.recomputeT2Score(i)
+					if lostClusters {
+						m.recomputeShortlist()
+					}
 					m.persistCompare(i, e.cached)
 					coverageDirty = true
 					break

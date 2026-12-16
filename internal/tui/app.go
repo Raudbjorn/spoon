@@ -62,7 +62,8 @@ type ScoredFork struct {
 
 	// statID is the fork's key in the scorer's percentile table. Assigned at
 	// initial scoring; stable across re-sorts of m.forks.
-	statID int64
+	statID           int64
+	unclusteredScore float64 // Exact baseline, since cluster bonuses saturate at 100.
 
 	// Enriched is true once a real T2 compare has settled for this fork (cache
 	// hit or live call). BudgetSkipped is true when enrichment was skipped at
@@ -847,6 +848,7 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
+	m.discardClusters()
 	f := &m.forks[i]
 	f.RelationshipInvalidated, f.RelationshipCheckedAt = true, t2.RelationshipCheckedAt
 	f.ComparisonUnavailable = t2.UnavailableReason
@@ -878,6 +880,7 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		m.enrichDone++
 
 		if update.unreachable {
+			shortlistDirty = m.discardClusters() || shortlistDirty
 			gone[update.forkID] = true
 			continue
 		}
@@ -941,6 +944,7 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 					break
 				}
 
+				shortlistDirty = m.discardClusters() || shortlistDirty
 				m.forks[i].T2 = &t2
 				m.forks[i].Enriching = false
 				m.forks[i].Enriched = true
@@ -1059,22 +1063,15 @@ func (m *Model) recomputeT2Score(i int) {
 	m.scorer.Finalize(&result, m.forks[i].statID, penalty)
 
 	// Keep cluster evidence across tier changes, without carrying the old base score.
+	if m.clusterStatus == "done" {
+		m.forks[i].unclusteredScore = result.Score
+	}
 	carryClusterFields(&result, m.forks[i].Heat)
 	m.forks[i].Heat = result
 }
 
-// carryClusterFields copies the post-clustering signals from the previous
-// HeatResult onto a freshly scored one, then re-applies the two score bonuses
-// that depend on them.
-//
-// The two Apply* helpers are documented as NOT idempotent -- each call adds up
-// to +5 -- so they must run exactly once per HeatResult. That holds here
-// because dst is always fresh from ScoreRaw/Finalize: the bonuses were never
-// applied to it, only to the old result whose raw numbers are being replaced.
+// Apply to a score without bonuses. Both adjustments are additive and capped.
 func carryClusterFields(dst *heat.HeatResult, old heat.HeatResult) {
-	if old.ClusterID == "" && old.NoveltyScore == 0 && old.SiblingSim == 0 && old.ChangeImpact == 0 && old.Category == "" {
-		return // clustering never ran; nothing to carry and no bonus to re-apply
-	}
 	dst.ClusterID = old.ClusterID
 	dst.ClusterLabel = old.ClusterLabel
 	dst.ClusterMemberCount = old.ClusterMemberCount

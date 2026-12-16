@@ -16,6 +16,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/embed"
 	"github.com/svnbjrn/spoon/internal/forge"
 	gh "github.com/svnbjrn/spoon/internal/github"
+	"github.com/svnbjrn/spoon/internal/heat"
 )
 
 // ClusterOptions mirrors forksops.ClusterOptions so callers
@@ -132,6 +133,7 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 		if f.RelationshipInvalidated {
 			continue
 		}
+		f.unclusteredScore = f.Heat.Score
 		h := f.Heat
 		result.forks = append(result.forks, cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: &h})
 	}
@@ -235,6 +237,48 @@ func (silentWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 // --- Model handlers for cluster messages ---
 
+// A score or comparison change can affect membership and novelty across the pool.
+func (m *Model) applyClusterResults(rows []cluster.EnrichedFork) bool {
+	byID := make(map[string]*ScoredFork, len(m.forks))
+	for i := range m.forks {
+		f := &m.forks[i]
+		if !f.RelationshipInvalidated {
+			byID[f.Fork.ID] = f
+		}
+	}
+	if len(byID) != len(rows) {
+		return false
+	}
+	for _, r := range rows {
+		f := byID[r.T1.ID]
+		if f == nil || f.T2 != r.T2 || f.Heat.Score != f.unclusteredScore {
+			return false
+		}
+	}
+	for _, r := range rows {
+		carryClusterFields(&byID[r.T1.ID].Heat, *r.Heat)
+	}
+	return true
+}
+
+const clusterInputsChanged = "comparisons changed, refresh to recompute"
+
+// Clear peer statistics together without repeating provider requests.
+func (m *Model) discardClusters() bool {
+	if m.clusterStatus != "done" {
+		return false
+	}
+	for i := range m.forks {
+		f := &m.forks[i]
+		if !f.RelationshipInvalidated {
+			f.Heat.Score = f.unclusteredScore
+			carryClusterFields(&f.Heat, heat.HeatResult{})
+		}
+	}
+	m.clusterStatus, m.clusterSkipReason = "skipped", clusterInputsChanged
+	return true
+}
+
 // Publish only results for the same list and still-current comparison.
 func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 	if msg.listSeq != m.listSeq {
@@ -253,18 +297,10 @@ func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 			m.clusterStatus = "skipped"
 			m.clusterSkipReason = msg.Skip.Message
 		}
+	case !m.applyClusterResults(msg.forks):
+		m.clusterStatus, m.clusterSkipReason = "skipped", clusterInputsChanged
 	default:
 		m.clusterStatus = "done"
-		byID := make(map[string]*ScoredFork, len(m.forks))
-		for i := range m.forks {
-			byID[m.forks[i].Fork.ID] = &m.forks[i]
-		}
-		for _, r := range msg.forks {
-			f := byID[r.T1.ID]
-			if f != nil && !f.RelationshipInvalidated && f.T2 == r.T2 {
-				carryClusterFields(&f.Heat, *r.Heat)
-			}
-		}
 	}
 	m.reapplySort()
 	// Re-arm the message pump so we continue to receive any later

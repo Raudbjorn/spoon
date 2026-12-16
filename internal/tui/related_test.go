@@ -409,9 +409,9 @@ func TestRelatedClusterResultHonorsCurrentComparisons(t *testing.T) {
 	}
 	m.handleClusterResult(result)
 	for _, f := range m.forks {
-		want := f.Fork.ID != "a/repo" && f.Fork.ID != "b/repo"
-		if (f.Heat.ClusterID != "") != want {
-			t.Errorf("%s cluster %q, wanted assignment %t", f.Fork.ID, f.Heat.ClusterID, want)
+		// Cluster sizes and novelty depend on the whole input, including the discarded row.
+		if f.Heat.ClusterID != "" || f.Heat.ClusterMemberCount != 0 || f.Heat.NoveltyScore != 0 {
+			t.Fatalf("%s received stale peer statistics", f.Fork.ID)
 		}
 	}
 	m.scoreForks([]forge.T1Data{{ID: "a/repo", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}})
@@ -473,6 +473,45 @@ func TestRelatedExportUsesSubmissionEvidence(t *testing.T) {
 		}
 		if len(data.Forks) == 0 || marked != (len(data.Forks) == 1) || data.Listing.Related[0].Status != "changed" || !data.Forks[0].RelationshipInvalidated || data.Forks[0].Enriched || data.Forks[0].Divergence != nil {
 			t.Fatalf("inconsistent submitted export, marked=%t", marked)
+		}
+	}
+}
+
+func TestRelatedInvalidationClearsPublishedPeerBonuses(t *testing.T) {
+	m := movementModel(2)
+	m.clusterOpts = ClusterOptions{Enabled: true, DisableCache: true}
+	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	m.forks[1].Heat.Score = 99
+	for i := range m.forks {
+		m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+	}
+	m.maybeStartClusterPipeline()()
+	// A two-row fixture is below the real clustering threshold. Supply an assignment
+	// that saturates the score, so subtracting a nominal bonus would give a wrong result.
+	msg := (<-m.clusterMsgs).(clusterResultMsg)
+	msg.Skip = nil
+	for _, r := range msg.forks {
+		r.Heat.ClusterID, r.Heat.ClusterMemberCount = "c", 2
+		r.Heat.NoveltyScore, r.Heat.SiblingSim, r.Heat.ChangeImpact = 1, 1, 3
+	}
+	m.handleClusterResult(msg)
+	for i := range m.forks {
+		if m.forks[i].Heat.ClusterID != "c" || m.forks[i].Heat.Score != 100 {
+			t.Fatal("fixture did not apply cluster bonus")
+		}
+	}
+	for i := range m.forks {
+		if m.forks[i].Fork.IsRelated() {
+			m.invalidateRelated(i, forge.T2Data{RelationshipInvalidated: true})
+		}
+	}
+	for _, f := range m.forks {
+		if f.Fork.IsRelated() {
+			continue
+		}
+		h := f.Heat
+		if h.ClusterID != "" || h.ClusterMemberCount != 0 || h.NoveltyScore != 0 || h.SiblingSim != 0 || h.ChangeImpact != 0 || h.Score != 99 {
+			t.Fatalf("stale peer retained cluster %q, size %d, score %v", h.ClusterID, h.ClusterMemberCount, h.Score)
 		}
 	}
 }
