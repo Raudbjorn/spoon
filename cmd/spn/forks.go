@@ -143,7 +143,7 @@ func doForksList(args []string, stdout, stderr io.Writer, effective config.Effec
 	return doForksListWithDeps("list", args, stdout, stderr, effective, env, defaultCommandDeps())
 }
 
-func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
+func runForksList(ctx context.Context, verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	deps = deps.withDefaults()
 	var repo, botList string
 	var relatedRepos []string
@@ -754,7 +754,7 @@ func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, e
 			Inactive: effective.GitHub.RequestsPerMinute.Source == config.SourceFile || effective.GitHub.RequestsPerMinute.Inactive,
 		}
 	}
-	ctx := context.WithValue(context.Background(), githubRPMContextKey{}, githubRPM)
+	ctx = context.WithValue(ctx, githubRPMContextKey{}, githubRPM)
 	ctx = context.WithValue(ctx, effectiveConfigContextKey{}, effective)
 	ctx = context.WithValue(ctx, environmentContextKey{}, env)
 
@@ -2323,4 +2323,10 @@ func perForkErrorEnvelope(e *forksops.Error) map[string]any {
 		body["details"] = e.Details
 	}
 	return map[string]any{"error": body}
+}
+
+func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
+	return withRateLimitTrailer(stderr, func(ctx context.Context) int {
+		return runForksList(ctx, verb, args, stdout, stderr, effective, env, deps)
+	})
 }

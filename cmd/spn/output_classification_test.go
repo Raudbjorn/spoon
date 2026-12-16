@@ -63,6 +63,8 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 // preserve existing stream kinds. Its configuration error is also structured data.
 // Export adds only structured errors and JSON or NDJSON data handoffs.
 var approvedOutputSites = map[string]StreamKind{
+	// Observed GitHub quotas use typed NDJSON on stderr.
+	"rate_limit.go:29:call:WriteNDJSON": StreamData,
 	// Pre-bootstrap storage validation emits a structured bad_input envelope; later main.go sites shift by three lines.
 	"main.go:103:call:Emit":          StreamData,
 	"main.go:109:call:writeError":    StreamError,
