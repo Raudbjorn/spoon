@@ -136,6 +136,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 		return doMCP(rest, os.Stdin, stdout, stderr)
 	case "arena-check":
 		return doArenaCheck(rest, stdout, stderr)
+	case "equiv":
+		return doEquiv(rest, stdout, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
