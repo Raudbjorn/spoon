@@ -29,7 +29,7 @@ func replay(dir string, manifest io.Reader) (map[string][]int, error) {
 	idPattern := regexp.MustCompile("^[0-9]{3}$")
 	for _, r := range rows[1:] {
 		id := r[0]
-		if !idPattern.MatchString(id) {
+		if !idPattern.MatchString(id) || out[id] != nil {
 			return nil, fmt.Errorf("bad range ID %q", id)
 		}
 		patch, err := readPatch(filepath.Join(dir, id, "public.diff"))
@@ -39,6 +39,13 @@ func replay(dir string, manifest io.Reader) (map[string][]int, error) {
 		files, err := unidiff.Parse(bytes.NewReader(patch), 64<<10)
 		if err != nil {
 			return nil, err
+		}
+		seen := make(map[string]bool)
+		for _, f := range files {
+			if seen[f.Path] {
+				return nil, fmt.Errorf("%s: repeated path %q", id, f.Path)
+			}
+			seen[f.Path] = true
 		}
 		result := atlas.Slice(files)
 		if len(result.Unknown) > 0 {
