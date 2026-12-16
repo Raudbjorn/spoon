@@ -225,14 +225,14 @@ func TestFinishT2_DiffFallbackRecoversTruncatedFiles(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		// A refresh can change the baseline between the JSON and fallback requests.
-		p.SetCompareBaseline("second", "repo", "dev")
+		p.SetCompareBaseline("second", "repo", "dev", "")
 		_ = json.NewEncoder(w).Encode(jsonResp)
 	}))
 	defer srv.Close()
 
 	c := newDiffTestClient(t, srv)
 	p = NewGHProvider(c, AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	fork := forge.T1Data{ID: "forkowner/repo", Owner: "forkowner", Name: "repo", DefaultBranch: "main"}
 	sel := forge.BranchSelection{Branch: "main"}
@@ -341,7 +341,7 @@ func TestFinishT2_DiffFallbackFailureLeavesCompareIntact(t *testing.T) {
 
 	c := newDiffTestClient(t, srv)
 	p := NewGHProvider(c, AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	fork := forge.T1Data{ID: "forkowner/repo", Owner: "forkowner", Name: "repo", DefaultBranch: "main"}
 	sel := forge.BranchSelection{Branch: "main"}

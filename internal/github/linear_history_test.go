@@ -120,13 +120,13 @@ func equalIntSlice(a, b []int) bool {
 func TestHistoryDuringBaselineRestore(t *testing.T) {
 	srv := linearHistoryStub(t, `{"data":{"repository":{"ref":{"c0":{"commits":{"totalCount":1,"nodes":[{"parents":{"totalCount":1}}]}}}},`+rl+`}}`)
 	p := NewGHProvider(newTestClientGQL(t, srv), AuthStatus{})
-	p.SetCompareBaseline("new", "repo", "dev")
+	p.SetCompareBaseline("new", "repo", "dev", "")
 	done := make(chan error, 1)
 	go func() {
 		_, _, err := p.MergeCommitHistory(t.Context(), []forge.T1Data{{ID: "a/tool", Owner: "a", Name: "tool", DefaultBranch: "main"}})
 		done <- err
 	}()
-	p.SetCompareBaseline("old", "parent", "main")
+	p.SetCompareBaseline("old", "parent", "main", "")
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

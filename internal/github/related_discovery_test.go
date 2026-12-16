@@ -195,7 +195,7 @@ func TestRelatedDiscoveryManualUnionAndCanonicalUpstream(t *testing.T) {
 	if err := p.ConfigureRelatedRepos([]string{"manual/repo"}); err != nil {
 		t.Fatal(err)
 	}
-	p.SetCompareBaseline("old", "root", "main")
+	p.SetCompareBaseline("old", "root", "main", "")
 	p.relatedSeeds = func(_ context.Context, req relatedGitRequest) relatedSeedResult {
 		if req.Upstream != "new/root" {
 			t.Errorf("seed upstream=%s", req.Upstream)
@@ -304,7 +304,7 @@ func TestRelatedDiscoverySharesGitBudgetWithT2AndCanonicalIdentity(t *testing.T)
 			t.Errorf("unexpected request %s", r.URL)
 		}
 	})
-	p.SetCompareBaseline("up", "root", "main")
+	p.SetCompareBaseline("up", "root", "main", "")
 	proof := &forge.RelationshipEvidence{Kind: "shared_ancestry", UpstreamRepo: "up/root", CandidateRepo: "renamed/repo"}
 	calls := 0
 	p.relatedInspect = func(_ context.Context, req relatedGitRequest) relatedGitResult {

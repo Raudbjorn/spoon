@@ -546,7 +546,8 @@ type LinearHistoryProvider interface {
 // subsequent Compare is issued against a malformed upstream. Providers that do
 // not implement it remain valid Forge values.
 type CompareBaselineSetter interface {
-	SetCompareBaseline(owner, repo, defaultBranch string)
+	// headSHA is empty when the provider needs to resolve the branch tip.
+	SetCompareBaseline(owner, repo, defaultBranch, headSHA string)
 }
 
 // PathLastTouch is the upstream last-touch resolution for one path: the most

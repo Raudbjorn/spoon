@@ -257,7 +257,7 @@ func (p *GHProvider) compareBaseline() (owner, repo, branch string) {
 // on the live path; a caller that serves the fork list from a local cache must
 // call it explicitly, or every Compare that follows has no upstream to compare
 // against.
-func (p *GHProvider) SetCompareBaseline(owner, repo, defaultBranch string) {
+func (p *GHProvider) SetCompareBaseline(owner, repo, defaultBranch, _ string) {
 	p.mu.Lock()
 	p.sourceOwner = owner
 	p.sourceRepo = repo
@@ -273,7 +273,7 @@ func (p *GHProvider) Parent(ctx context.Context, owner, repo string) (forge.Pare
 	}
 
 	baseOwner, baseRepo, baseBranch := repoCompareBaseline(info, owner, repo)
-	p.SetCompareBaseline(baseOwner, baseRepo, baseBranch)
+	p.SetCompareBaseline(baseOwner, baseRepo, baseBranch, "")
 
 	pushed, _ := time.Parse(time.RFC3339, info.PushedAt)
 

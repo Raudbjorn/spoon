@@ -92,7 +92,7 @@ func TestCompareResolved_OneCompareNoProbeNoScan(t *testing.T) {
 
 	c := newTestClient(t, srv)
 	p := NewGHProvider(c, AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	fork := resolvedTestFork()
 	sel := forge.BranchSelection{
@@ -142,7 +142,7 @@ func TestCompareResolved_UpstreamedFlagsCopiedFromSelection(t *testing.T) {
 
 	c := newTestClient(t, srv)
 	p := NewGHProvider(c, AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	fork := resolvedTestFork()
 	sel := forge.BranchSelection{
@@ -183,7 +183,7 @@ func TestCompareResolved_DefaultBranchSelection_NotFlaggedAsBranchWork(t *testin
 
 	c := newTestClient(t, srv)
 	p := NewGHProvider(c, AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	fork := resolvedTestFork() // DefaultBranch: "main"
 	sel := forge.BranchSelection{Branch: "main", Ahead: 2, IsSide: false, NeedsREST: true}
@@ -209,7 +209,7 @@ func TestCompareResolved_NotFoundIsNotAnError(t *testing.T) {
 
 	c := newTestClient(t, srv)
 	p := NewGHProvider(c, AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	fork := resolvedTestFork()
 	sel := forge.BranchSelection{Branch: "gone", Ahead: 1, IsSide: true, NeedsREST: true}

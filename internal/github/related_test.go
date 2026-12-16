@@ -73,7 +73,7 @@ func TestRelatedListingPreservesNativeCoverage(t *testing.T) {
 			if err := p.ConfigureRelatedRepos([]string{"native/fork", "other/renamed", "other/secret"}); err != nil {
 				t.Fatal(err)
 			}
-			p.SetCompareBaseline("up", "root", "main")
+			p.SetCompareBaseline("up", "root", "main", "")
 			calls := 0
 			p.relatedInspect = func(ctx context.Context, r relatedGitRequest) relatedGitResult {
 				// Related admission is part of the same bounded acquisition as native forks.
@@ -137,7 +137,7 @@ func TestRelatedCompareRequiresFreshProofAndSharesBudget(t *testing.T) {
 	if err := p.ConfigureRelatedRepos([]string{"other/repo"}); err != nil {
 		t.Fatal(err)
 	}
-	p.SetCompareBaseline("up", "root", "main")
+	p.SetCompareBaseline("up", "root", "main", "")
 	proof := &forge.RelationshipEvidence{Kind: "shared_ancestry", UpstreamRepo: "up/root", CandidateRepo: "other/repo", CommonAncestorSHA: "base"}
 	f := forge.T1Data{ID: "other/repo", DefaultBranch: "main", Relationship: proof}
 	got, err := p.Compare(context.Background(), f, "main")
@@ -246,7 +246,7 @@ func TestRelatedComparePreservesInvalidationObservationTime(t *testing.T) {
 			if err := p.ConfigureRelatedRepos([]string{"other/repo"}); err != nil {
 				t.Fatal(err)
 			}
-			p.SetCompareBaseline("up", "root", "main")
+			p.SetCompareBaseline("up", "root", "main", "")
 			initial := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 			checked := initial.Add(time.Minute)
 			proof := &forge.RelationshipEvidence{Kind: "shared_ancestry", UpstreamRepo: "up/root", CandidateRepo: "other/repo", ObservedAt: initial, VerifiedAt: initial.Add(time.Second)}

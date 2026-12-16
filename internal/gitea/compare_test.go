@@ -143,7 +143,12 @@ func TestRestoreCompareBaselineDropsPendingTip(t *testing.T) {
 	if !ok {
 		t.Fatal("cannot restore the displayed list's comparison baseline")
 	}
-	setter.SetCompareBaseline("original", "base", "stable")
+	// A failed refresh must keep comparing against the displayed revision even if the branch moved.
+	setter.SetCompareBaseline("original", "base", "stable", "retained")
+	if _, _, tip, err := p.upstreamTip(t.Context()); err != nil || tip != "retained" {
+		t.Errorf("retained tip = %q, err = %v", tip, err)
+	}
+	setter.SetCompareBaseline("original", "base", "stable", "")
 	owner, repo, tip, err := p.upstreamTip(t.Context())
 	if err != nil || owner != "original" || repo != "base" || tip != "restored" {
 		t.Fatalf("baseline %s/%s at %s: %v", owner, repo, tip, err)

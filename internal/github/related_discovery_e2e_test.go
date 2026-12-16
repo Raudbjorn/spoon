@@ -51,7 +51,7 @@ func TestRelatedDiscoveryVerifiesSearchHintsWithoutManualCandidates(t *testing.T
 	if err := p.ConfigureRelatedDiscovery(true); err != nil {
 		t.Fatal(err)
 	}
-	p.SetCompareBaseline("owner", "upstream", "main")
+	p.SetCompareBaseline("owner", "upstream", "main", "")
 	p.relatedSeeds = func(ctx context.Context, req relatedGitRequest) relatedSeedResult {
 		return inspectRelatedSeedsWith(ctx, req, opts)
 	}

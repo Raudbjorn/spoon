@@ -1542,7 +1542,7 @@ func restoreCompareBaseline(provider forge.Forge, parent *forge.ParentData, requ
 		}
 	}
 	if valid {
-		setter.SetCompareBaseline(owner, repo, branch)
+		setter.SetCompareBaseline(owner, repo, branch, parent.HeadSHA)
 	}
 }
 
