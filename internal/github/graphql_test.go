@@ -12,8 +12,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
-	ghAPI "github.com/cli/go-gh/v2/pkg/api"
+	gogithub "github.com/google/go-github/v90/github"
 )
 
 func TestIsTransientServerError(t *testing.T) {
@@ -23,13 +24,13 @@ func TestIsTransientServerError(t *testing.T) {
 		want bool
 	}{
 		{"nil", nil, false},
-		{"typed 502", &ghAPI.HTTPError{StatusCode: 502}, true},
-		{"typed 503", &ghAPI.HTTPError{StatusCode: 503}, true},
-		{"typed 504", &ghAPI.HTTPError{StatusCode: 504}, true},
-		{"typed 500 not retried", &ghAPI.HTTPError{StatusCode: 500}, false},
-		{"typed 404 not retried", &ghAPI.HTTPError{StatusCode: 404}, false},
-		{"typed 403 not retried", &ghAPI.HTTPError{StatusCode: 403}, false},
-		{"wrapped 502", fmt.Errorf("GraphQL query: %w", &ghAPI.HTTPError{StatusCode: 502}), true},
+		{"typed 502", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 502}}, true},
+		{"typed 503", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 503}}, true},
+		{"typed 504", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 504}}, true},
+		{"typed 500 not retried", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 500}}, false},
+		{"typed 404 not retried", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 404}}, false},
+		{"typed 403 not retried", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 403}}, false},
+		{"wrapped 502", fmt.Errorf("GraphQL query: %w", &gogithub.ErrorResponse{Response: &http.Response{StatusCode: 502}}), true},
 		{"string 502", errors.New("HTTP 502: 502 Bad Gateway"), true},
 		{"string 504", errors.New("HTTP 504: Gateway Timeout"), true},
 		{"plain error", errors.New("connection refused"), false},
@@ -53,22 +54,11 @@ func newTestClientGQL(t *testing.T, srv *httptest.Server) *Client {
 		t.Fatalf("parse server URL: %v", err)
 	}
 	tr := &rewriteTransport{target: u, base: http.DefaultTransport}
-	rest, err := ghAPI.NewRESTClient(ghAPI.ClientOptions{
-		AuthToken: "x",
-		Host:      "github.com",
-		Transport: tr,
-	})
+	rest, err := newRESTClient("x", tr)
 	if err != nil {
 		t.Fatalf("NewRESTClient: %v", err)
 	}
-	gql, err := ghAPI.NewGraphQLClient(ghAPI.ClientOptions{
-		AuthToken: "x",
-		Host:      "github.com",
-		Transport: tr,
-	})
-	if err != nil {
-		t.Fatalf("NewGraphQLClient: %v", err)
-	}
+	gql := newGraphQLClient("x", defaultHost, tr)
 	return &Client{rest: rest, gql: gql, authenticated: true, authScopeID: computeAuthScopeID("github", "github.com", []string{"test-token"})}
 }
 
@@ -122,8 +112,11 @@ func TestFetchForksAuto_FallbackDedup(t *testing.T) {
 	if gqlCalls != 2 {
 		t.Fatalf("expected 2 GraphQL calls (success then failure), got %d", gqlCalls)
 	}
-	if extras != nil {
-		t.Errorf("REST fallback should return nil extras, got %v", extras)
+	// Was "should return nil extras": see
+	// TestFetchForksAuto_PartialGraphQL_RESTSuccess. The GraphQL-streamed
+	// fork keeps its extras; the REST-only fork has none.
+	if _, ok := extras[1]; !ok || len(extras) != 1 {
+		t.Errorf("extras = %v, want only fork 1's (fetched by GraphQL)", extras)
 	}
 
 	// Final slice is the complete REST result, including the overlapping fork.
@@ -237,16 +230,16 @@ func TestGqlForkToForkInfo_LineageFields(t *testing.T) {
 	parentName := "octo/root-repo"
 	parentDB := int64(1001)
 	node := gqlForkNode{
-		DatabaseID:    2001,
-		NameWithOwner: "alice/fork-of-root",
-		Name:          "fork-of-root",
+		DatabaseID:     2001,
+		NameWithOwner:  "alice/fork-of-root",
+		Name:           "fork-of-root",
 		StargazerCount: 5,
-		PushedAt:     "2025-08-01T00:00:00Z",
-		CreatedAt:    "2025-07-01T00:00:00Z",
-		ForkCount:    3,
+		PushedAt:       "2025-08-01T00:00:00Z",
+		CreatedAt:      "2025-07-01T00:00:00Z",
+		ForkCount:      3,
 		Parent: &struct {
 			NameWithOwner string `json:"nameWithOwner"`
-			DatabaseID   int64  `json:"databaseId"`
+			DatabaseID    int64  `json:"databaseId"`
 		}{NameWithOwner: parentName, DatabaseID: parentDB},
 	}
 
@@ -273,10 +266,10 @@ func TestGqlForkToForkInfo_WholeNetworkForkCount(t *testing.T) {
 		DatabaseID:    3001,
 		NameWithOwner: "bob/my-fork",
 		Name:          "my-fork",
-		ForkCount:    7, // this node has 7 children
+		ForkCount:     7, // this node has 7 children
 		Parent: &struct {
 			NameWithOwner string `json:"nameWithOwner"`
-			DatabaseID   int64  `json:"databaseId"`
+			DatabaseID    int64  `json:"databaseId"`
 		}{NameWithOwner: "octo/root", DatabaseID: 3000},
 	}
 
@@ -319,7 +312,6 @@ func TestGqlForkToForkInfo_WholeNetworkForkCount(t *testing.T) {
 func TestFixtureParentChain_DecodeAndAnnotate(t *testing.T) {
 	const fixturePath = "testdata/inventory_contract/parent_chain.json"
 	resp := loadGQLFixture(t, fixturePath)
-
 
 	root := "octo/root-repo"
 	nodes := resp.Repository.Forks.Nodes
@@ -422,7 +414,6 @@ func TestFixtureDirectWholeCountGap_Coverage(t *testing.T) {
 	const fixturePath = "testdata/inventory_contract/direct_whole_count_gap.json"
 	resp := loadGQLFixture(t, fixturePath)
 
-
 	if resp.Repository.ForkCount != 128 {
 		t.Errorf("repository.forkCount=%d, want 128", resp.Repository.ForkCount)
 	}
@@ -467,7 +458,6 @@ func TestFixtureDirectWholeCountGap_AnnotateDepths(t *testing.T) {
 	const fixturePath = "testdata/inventory_contract/direct_whole_count_gap.json"
 	resp := loadGQLFixture(t, fixturePath)
 
-
 	root := "chunkhound/chunkhound"
 	nodes := resp.Repository.Forks.Nodes
 	forks := make([]ForkInfo, 0, len(nodes))
@@ -511,8 +501,8 @@ func TestAnnotateDepths_ParentChain(t *testing.T) {
 	}
 	// Deliberately out of order to test algorithm.
 	extras := []T1Extra{
-		{ParentFullPath: "bob/level2-fork", ParentDatabaseID: 4002}, // level3
-		{ParentFullPath: "octo/root-repo", ParentDatabaseID: 4000}, // level1
+		{ParentFullPath: "bob/level2-fork", ParentDatabaseID: 4002},   // level3
+		{ParentFullPath: "octo/root-repo", ParentDatabaseID: 4000},    // level1
 		{ParentFullPath: "alice/level1-fork", ParentDatabaseID: 4001}, // level2
 	}
 
@@ -788,3 +778,277 @@ func TestFetchForksBounded_DecodesAliasedBatch(t *testing.T) {
 	}
 }
 
+func TestFetchForksBounded_ReportsCompleteCoverage(t *testing.T) {
+	tests := []struct {
+		name           string
+		opts           BoundedOptions
+		failAfterRoot  bool
+		wantForks      int
+		wantVisited    int
+		wantUnresolved int
+		wantCap        string
+		wantErr        bool
+	}{
+		{"max nodes", BoundedOptions{MaxNodes: 1, MaxDepth: 3, MaxPages: 20}, false, 1, 1, 2, "max_nodes", false},
+		{"max pages", BoundedOptions{MaxNodes: 50, MaxDepth: 3, MaxPages: 1}, false, 2, 2, 1, "max_pages", false},
+		{"max depth", BoundedOptions{MaxNodes: 50, MaxDepth: 1, MaxPages: 20}, false, 2, 2, 1, "max_depth", false},
+		{"query failure", BoundedOptions{MaxNodes: 50, MaxDepth: 3, MaxPages: 20}, true, 2, 2, 1, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls > 1 && tt.failAfterRoot {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if calls == 1 {
+					_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":3,"forks":{"totalCount":2,"nodes":[{"databaseId":4001,"nameWithOwner":"alice/level1-fork","name":"level1-fork","forkCount":1,"parent":{"nameWithOwner":"octo/root-repo","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"},{"databaseId":4002,"nameWithOwner":"bob/level1-fork","name":"level1-fork","forkCount":0,"parent":{"nameWithOwner":"octo/root-repo","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":1,"forks":{"totalCount":0,"nodes":[]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+			}))
+			defer srv.Close()
+			forks, _, report, err := newTestClientGQL(t, srv).FetchForksBounded(context.Background(), "octo", "root-repo", nil, tt.opts)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if len(forks) != tt.wantForks {
+				t.Errorf("forks = %d, want %d", len(forks), tt.wantForks)
+			}
+			if report == nil {
+				t.Fatal("report is nil")
+			}
+			if report.VisitedNodes != tt.wantVisited {
+				t.Errorf("VisitedNodes = %d, want %d", report.VisitedNodes, tt.wantVisited)
+			}
+			if report.Unresolved != tt.wantUnresolved {
+				t.Errorf("Unresolved = %d, want %d", report.Unresolved, tt.wantUnresolved)
+			}
+			if report.CapReason != tt.wantCap {
+				t.Errorf("CapReason = %q, want %q", report.CapReason, tt.wantCap)
+			}
+			if tt.wantErr && report.Error != "graphql_failed" {
+				t.Errorf("Error = %q, want graphql_failed", report.Error)
+			}
+		})
+	}
+}
+
+func TestFetchForksBounded_ContinuesQueuedBranchesAfterMaxDepth(t *testing.T) {
+	// Regression for the P1 review: setting cap = CapReasonMaxDepth inside
+	// the fork-processing loop terminates the outer loop prematurely.
+	// The fix records depthCap without breaking the queue drain.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/graphql") {
+			http.NotFound(w, r)
+			return
+		}
+		// Root has two depth-1 forks; alice/alpha has forkCount=1 so its
+		// (would-be-depth-2) children would hit the boundary. bob/beta has
+		// forkCount=0 and is a leaf. Both must be visited.
+		_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":3,"forks":{"totalCount":2,"nodes":[` +
+			`{"databaseId":4001,"nameWithOwner":"alice/alpha","name":"alpha","forkCount":1,"parent":{"nameWithOwner":"octo/root","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"},` +
+			`{"databaseId":4002,"nameWithOwner":"bob/beta","name":"beta","forkCount":0,"parent":{"nameWithOwner":"octo/root","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}` +
+			`]}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}}`))
+	}))
+	defer srv.Close()
+	forks, _, report, err := newTestClientGQL(t, srv).FetchForksBounded(
+		context.Background(), "octo", "root", nil,
+		BoundedOptions{MaxDepth: 1, MaxNodes: 50, MaxPages: 20},
+	)
+	if err != nil {
+		t.Fatalf("FetchForksBounded: %v", err)
+	}
+	if len(forks) != 2 {
+		t.Errorf("forks = %d, want 2 (alpha + beta)", len(forks))
+	}
+	if report == nil {
+		t.Fatal("report is nil")
+	}
+	if report.CapReason != "max_depth" {
+		t.Errorf("CapReason = %q, want max_depth", report.CapReason)
+	}
+}
+
+func TestFetchForksBounded_BoundedContextCancelsMidCall(t *testing.T) {
+	// Regression for the P2 review: the elapsed limit was checked only
+	// between batches; a slow request (with retries) could blow past
+	// MaxElapsed. The fix derives a per-call deadline from MaxElapsed so
+	// in-flight work is bounded too. This test sets MaxElapsed to 50ms
+	// and makes the server slow (300ms); the deadline cancel should fire
+	// inside doGraphQLWithRetry before the full HTTP timeout.
+	start := time.Now()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":1,"forks":{"totalCount":1,"nodes":[{"databaseId":4001,"nameWithOwner":"a/b","name":"b","forkCount":0,"parent":{"nameWithOwner":"octo/r","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+	}))
+	defer srv.Close()
+	forks, _, report, err := newTestClientGQL(t, srv).FetchForksBounded(
+		context.Background(), "octo", "r", nil,
+		BoundedOptions{MaxDepth: 3, MaxNodes: 50, MaxPages: 20, MaxElapsed: 50 * time.Millisecond},
+	)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected deadline error, got nil (forks=%d)", len(forks))
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("elapsed = %v, want < 2s", elapsed)
+	}
+	// The bounded context fires when MaxElapsed elapses mid-request. That is
+	// a user-configured time limit, not an upstream GraphQL outage, so the
+	// report's CapReason should be "max_elapsed" and Error should be empty.
+	// The error itself is still surfaced so callers know the run was cut short.
+	if report == nil {
+		t.Fatalf("report is nil")
+	}
+	if report.CapReason != "max_elapsed" {
+		t.Errorf("report.CapReason = %q, want max_elapsed", report.CapReason)
+	}
+	if report.Error != "" {
+		t.Errorf("report.Error = %q, want empty (deadline is a cap, not an error)", report.Error)
+	}
+}
+
+func TestFetchForksBounded_PropagatesPartialForksOnError(t *testing.T) {
+	// Regression for the P1 review (adapter side): when an in-flight
+	// GraphQL batch fails after earlier batches succeeded, the partial
+	// fork list must not be discarded.
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			// First batch: alpha has forkCount=1 (queues a second batch),
+			// beta has forkCount=0 (leaf).
+			_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":3,"forks":{"totalCount":2,"nodes":[{"databaseId":4001,"nameWithOwner":"alice/alpha","name":"alpha","forkCount":1,"parent":{"nameWithOwner":"octo/r","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"},{"databaseId":4002,"nameWithOwner":"bob/beta","name":"beta","forkCount":0,"parent":{"nameWithOwner":"octo/r","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+			return
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	forks, _, report, err := newTestClientGQL(t, srv).FetchForksBounded(
+		context.Background(), "octo", "r", nil,
+		BoundedOptions{MaxDepth: 3, MaxNodes: 50, MaxPages: 20},
+	)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if len(forks) != 2 {
+		t.Errorf("forks = %d, want 2 (partial inventory must not be discarded)", len(forks))
+	}
+	if report == nil || report.Error != "graphql_failed" {
+		t.Errorf("report.Error = %q, want graphql_failed", report.Error)
+	}
+}
+
+func TestFetchForksBounded_DirectTotalCountIsRootForksTotalCount(t *testing.T) {
+	// Regression for the P2 review: DirectTotalCount was len(seen), the
+	// whole-network discovered count, instead of the depth-zero alias's
+	// forks.totalCount. Capture forks.totalCount from the depth-0 alias
+	// and use it as DirectTotalCount for every fork's T1Extra.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":128,"forks":{"totalCount":118,"nodes":[{"databaseId":5001,"nameWithOwner":"a/b","name":"b","forkCount":0,"parent":{"nameWithOwner":"octo/r","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+	}))
+	defer srv.Close()
+	forks, extras, _, err := newTestClientGQL(t, srv).FetchForksBounded(
+		context.Background(), "octo", "r", nil,
+		BoundedOptions{MaxDepth: 3, MaxNodes: 50, MaxPages: 20},
+	)
+	if err != nil {
+		t.Fatalf("FetchForksBounded: %v", err)
+	}
+	if len(forks) != 1 {
+		t.Fatalf("forks = %d, want 1", len(forks))
+	}
+	extra := extras[forks[0].ID]
+	if extra.DirectTotalCount != 118 {
+		t.Errorf("DirectTotalCount = %d, want 118 (root forks.totalCount)", extra.DirectTotalCount)
+	}
+	if extra.WholeNetworkForkCount != 128 {
+		t.Errorf("WholeNetworkForkCount = %d, want 128 (root forkCount)", extra.WholeNetworkForkCount)
+	}
+}
+
+func TestFetchForksBounded_PartialForksRetainExtrasOnError(t *testing.T) {
+	// Cursor follow-up: when the bounded call fails mid-walk, the partial
+	// fork list must come with a populated extras map so callers can
+	// recover lineage (parent paths, DirectTotalCount, WholeNetworkForkCount).
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":128,"forks":{"totalCount":118,"nodes":[{"databaseId":5001,"nameWithOwner":"alice/alpha","name":"alpha","forkCount":1,"parent":{"nameWithOwner":"octo/r","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+			return
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	forks, extras, _, err := newTestClientGQL(t, srv).FetchForksBounded(
+		context.Background(), "octo", "r", nil,
+		BoundedOptions{MaxDepth: 3, MaxNodes: 50, MaxPages: 20},
+	)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if len(forks) != 1 {
+		t.Fatalf("forks = %d, want 1", len(forks))
+	}
+	extra, ok := extras[forks[0].ID]
+	if !ok {
+		t.Fatalf("extras missing entry for fork %d (got %d entries)", forks[0].ID, len(extras))
+	}
+	if extra.ParentFullPath != "octo/r" {
+		t.Errorf("ParentFullPath = %q, want octo/r (lineage lost on partial failure)", extra.ParentFullPath)
+	}
+	if extra.DirectTotalCount != 118 {
+		t.Errorf("DirectTotalCount = %d, want 118 (root forks.totalCount)", extra.DirectTotalCount)
+	}
+	if extra.WholeNetworkForkCount != 128 {
+		t.Errorf("WholeNetworkForkCount = %d, want 128 (root forkCount)", extra.WholeNetworkForkCount)
+	}
+}
+
+func TestFetchForksBounded_DeadlineExpiryReportsMaxElapsed(t *testing.T) {
+	// Cursor follow-up: when the bounded context fires because MaxElapsed
+	// elapses mid-request, the report's CapReason must be "max_elapsed" and
+	// Error must be empty. A user-configured time limit is a cap, not an
+	// upstream GraphQL outage.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"data":{"r0":{"forkCount":1,"forks":{"totalCount":1,"nodes":[{"databaseId":5001,"nameWithOwner":"a/b","name":"b","forkCount":0,"parent":{"nameWithOwner":"octo/r","databaseId":4000},"pushedAt":"2025-08-01T00:00:00Z"}]}}},"rateLimit":{"limit":5000,"remaining":4999,"used":1,"cost":1}}`))
+	}))
+	defer srv.Close()
+	_, _, report, err := newTestClientGQL(t, srv).FetchForksBounded(
+		context.Background(), "octo", "r", nil,
+		BoundedOptions{MaxDepth: 3, MaxNodes: 50, MaxPages: 20, MaxElapsed: 50 * time.Millisecond},
+	)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if report == nil {
+		t.Fatal("report is nil")
+	}
+	if report.CapReason != "max_elapsed" {
+		t.Errorf("CapReason = %q, want max_elapsed", report.CapReason)
+	}
+	if report.Error != "" {
+		t.Errorf("Error = %q, want empty (deadline is a cap, not an error)", report.Error)
+	}
+}
+
+// A response body cut off mid-JSON is retried, not treated as fatal: it
+// aborted a 65-minute GraphQL fork walk on llama.cpp (page 371).
+func TestIsTransientServerError_TruncatedBody(t *testing.T) {
+	for _, err := range []error{
+		io.ErrUnexpectedEOF,
+		io.EOF,
+		fmt.Errorf("GraphQL query: %w", io.ErrUnexpectedEOF),
+		fmt.Errorf("GraphQL query: %w", io.EOF),
+		errors.New("unexpected end of JSON input"),
+	} {
+		if !isTransientServerError(err) {
+			t.Errorf("isTransientServerError(%v) = false, want true", err)
+		}
+	}
+}

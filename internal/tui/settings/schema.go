@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/svnbjrn/spoon/internal/config"
+	"github.com/svnbjrn/spoon/internal/embed"
 )
 
 type Section string
@@ -81,6 +82,14 @@ var Registry = []Field{
 		c.GitHub.RequestsPerMinute = n
 		return nil
 	}},
+	{Key: "secrets.store", Label: "Token storage", Section: GitHubSection, Help: "keyring (default) keeps tokens in the OS keyring; file keeps them in this config file.", Editable: true, Default: "keyring", Environment: []string{"SPOON_SECRET_STORE"}, Get: func(c *config.Config) string { return c.Secrets.Store }, Set: func(c *config.Config, v string) error {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != "" && v != "keyring" && v != "file" {
+			return fmt.Errorf("token storage must be keyring or file")
+		}
+		c.Secrets.Store = v
+		return nil
+	}},
 	boolField("github.proxy.enabled", "Proxy enabled", ProxySection, "Enable ProxyScrape transport routing.", NoConsequence, func(c *config.Config) bool { return c.GitHub.Proxy.Enabled }, func(c *config.Config, v bool) { c.GitHub.Proxy.Enabled = v }),
 	{Key: "github.proxy.apiKeyFile", Label: "Proxy API key file", Section: ProxySection, Help: "0600 credential file path.", Editable: true, Get: func(c *config.Config) string { return c.GitHub.Proxy.APIKeyFile }, Set: func(c *config.Config, v string) error { c.GitHub.Proxy.APIKeyFile = strings.TrimSpace(v); return nil }},
 	{Key: "github.proxy.staticFile", Label: "Proxy static file", Section: ProxySection, Help: "0600 credential file path.", Editable: true, Get: func(c *config.Config) string { return c.GitHub.Proxy.StaticFile }, Set: func(c *config.Config, v string) error { c.GitHub.Proxy.StaticFile = strings.TrimSpace(v); return nil }},
@@ -103,7 +112,18 @@ var Registry = []Field{
 	}},
 	stringField("github.proxy.cacheTtl", "Proxy cache TTL", ProxySection, "Go duration, such as 5m.", "", func(c *config.Config) string { return c.GitHub.Proxy.CacheTTL }, func(c *config.Config, v string) { c.GitHub.Proxy.CacheTTL = strings.TrimSpace(v) }),
 	stringField("embedder.backend", "Backend", EmbedderSection, "fastembed or empty.", "fastembed", func(c *config.Config) string { return c.Embedder.Backend }, func(c *config.Config, v string) { c.Embedder.Backend = strings.ToLower(strings.TrimSpace(v)) }),
-	{Key: "embedder.model", Label: "Model", Section: EmbedderSection, Help: "FastEmbed model name.", Editable: true, Default: "fast-bge-small-en-v1.5", Environment: []string{"SPOON_FASTEMBED_MODEL"}, Get: func(c *config.Config) string { return c.Embedder.Model }, Set: func(c *config.Config, v string) error { c.Embedder.Model = strings.TrimSpace(v); return nil }},
+	{Key: "embedder.model", Label: "Model", Section: EmbedderSection, Help: "Bundled FastEmbed model. ready = cached; download = not installed.", Editable: true, Consequence: Reindex, Default: "fast-bge-small-en-v1.5", Environment: []string{"SPOON_FASTEMBED_MODEL"}, Get: func(c *config.Config) string { return c.Embedder.Model }, Set: func(c *config.Config, v string) error {
+		name := strings.TrimSpace(v)
+		if name != "" {
+			profile, ok := embed.LookupFastEmbedProfile(name)
+			if !ok {
+				return fmt.Errorf("embedder.model %q is not a supported FastEmbed model", name)
+			}
+			c.Embedder.MaxLength = profile.MaxLength
+		}
+		c.Embedder.Model = name
+		return nil
+	}},
 	{Key: "embedder.cacheDir", Label: "Cache directory", Section: EmbedderSection, Help: "FastEmbed cache directory.", Editable: true, Environment: []string{"SPOON_FASTEMBED_CACHE"}, Get: func(c *config.Config) string { return c.Embedder.CacheDir }, Set: func(c *config.Config, v string) error { c.Embedder.CacheDir = strings.TrimSpace(v); return nil }},
 	{Key: "embedder.maxLength", Label: "Maximum length", Section: EmbedderSection, Help: "FastEmbed input limit.", Editable: true, Get: func(c *config.Config) string { return strconv.Itoa(c.Embedder.MaxLength) }, Set: func(c *config.Config, v string) error {
 		n, err := strconv.Atoi(strings.TrimSpace(v))
@@ -137,7 +157,7 @@ var Registry = []Field{
 		c.Embedder.AutoIndex = &b
 		return nil
 	}},
-	boolField("embedder.voyage.autoIndex", "Auto-embed with Voyage", VoyageSection, "Sends every listed fork to a per-token billed service without asking. Off by default.", Billing, func(c *config.Config) bool { return c.Embedder.Voyage.AutoIndex }, func(c *config.Config, v bool) { c.Embedder.Voyage.AutoIndex = v }),
+	boolField("embedder.voyage.autoIndex", "Auto-embed with Voyage", VoyageSection, "Sends every listed fork to a per-token billed service. Off by default.", Billing, func(c *config.Config) bool { return c.Embedder.Voyage.AutoIndex }, func(c *config.Config, v bool) { c.Embedder.Voyage.AutoIndex = v }),
 	boolField("embedder.voyage.disabled", "Voyage disabled", VoyageSection, "Clearing this can enable an external per-token billed service.", Billing, func(c *config.Config) bool { return c.Embedder.Voyage.Disabled }, func(c *config.Config, v bool) { c.Embedder.Voyage.Disabled = v }),
 	{Key: "embedder.voyage.apiKeyFile", Label: "Voyage API key file", Section: VoyageSection, Help: "0600 credential file path; the key itself is not shown.", Editable: true, Consequence: Billing, Get: func(c *config.Config) string { return c.Embedder.Voyage.APIKeyFile }, Set: func(c *config.Config, v string) error {
 		c.Embedder.Voyage.APIKeyFile = strings.TrimSpace(v)

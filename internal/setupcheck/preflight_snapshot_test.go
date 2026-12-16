@@ -2,6 +2,8 @@ package setupcheck
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,11 +19,11 @@ func TestLocalProviderProbeUsesInjectedEnvironmentSnapshot(t *testing.T) {
 	auth, err := LocalProviderProbe(context.Background(), ProviderInput{
 		Provider:    forge.ProviderGitHub,
 		Environment: map[string]string{},
-	}, DenyHTTPTransport{})
+	}, rejectProviderHTTP{t})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if auth.Tier != forge.AuthNone {
+	if auth.Tier != forge.AuthNone || auth.Configured {
 		t.Fatalf("ambient process state bypassed snapshot: tier=%v", auth.Tier)
 	}
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
@@ -30,49 +32,63 @@ func TestLocalProviderProbeUsesInjectedEnvironmentSnapshot(t *testing.T) {
 }
 
 func TestLocalProviderProbeTreatsPresentTokenAsUnverified(t *testing.T) {
-	auth, err := LocalProviderProbe(context.Background(), ProviderInput{
-		Provider:    forge.ProviderGitHub,
-		Environment: map[string]string{"GH_TOKEN": "unverified-token"},
-	}, DenyHTTPTransport{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if auth.Authenticated() {
-		t.Fatal("local no-network probe reported an unvalidated token as authenticated")
-	}
-	if !auth.Configured {
-		t.Fatal("local no-network probe did not report the token as configured")
+	for _, source := range []string{"config", "GH_TOKEN", "GITHUB_TOKEN"} {
+		t.Run(source, func(t *testing.T) {
+			auth, err := LocalProviderProbe(context.Background(), ProviderInput{
+				Provider:        forge.ProviderGitHub,
+				ConfiguredToken: source == "config",
+				Environment:     map[string]string{source: "unverified-token"},
+			}, rejectProviderHTTP{t})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if auth.Authenticated() || !auth.Configured {
+				t.Fatalf("local token must be configured but unverified: %+v", auth)
+			}
+		})
 	}
 }
 
-func TestLocalProviderProbeReadsSnapshotCLIConfigWithoutProcess(t *testing.T) {
+func TestLocalProviderProbeReadsCLIConfigWithoutExecutingCLI(t *testing.T) {
 	tests := []struct {
-		name     string
-		provider forge.Provider
-		command  string
-		path     string
-		config   string
+		name       string
+		provider   forge.Provider
+		command    string
+		path       string
+		config     string
+		configured bool
 	}{
 		{
-			name:     "github",
-			provider: forge.ProviderGitHub,
-			command:  "gh",
-			path:     filepath.Join("gh", "hosts.yml"),
-			config:   "github.com:\n  user: octocat\n  oauth_token: snapshot-token\n",
+			configured: true,
+			name:       "github",
+			provider:   forge.ProviderGitHub,
+			command:    "gh",
+			path:       filepath.Join("gh", "hosts.yml"),
+			config:     "github.com:\n  user: octocat\n  oauth_token: snapshot-token\n",
 		},
 		{
-			name:     "github multi-user",
-			provider: forge.ProviderGitHub,
-			command:  "gh",
-			path:     filepath.Join("gh", "hosts.yml"),
-			config:   "github.com:\n  user: octocat\n  users:\n    octocat:\n      oauth_token: snapshot-token\n",
+			configured: true,
+			name:       "github multi-user",
+			provider:   forge.ProviderGitHub,
+			command:    "gh",
+			path:       filepath.Join("gh", "hosts.yml"),
+			config:     "github.com:\n  user: octocat\n  users:\n    octocat:\n      oauth_token: snapshot-token\n",
 		},
 		{
-			name:     "gitlab",
-			provider: forge.ProviderGitLab,
-			command:  "glab",
-			path:     filepath.Join("glab-cli", "config.yml"),
-			config:   "hosts:\n  gitlab.com:\n    token: snapshot-token\n",
+			configured: true,
+			name:       "github keyring",
+			provider:   forge.ProviderGitHub,
+			command:    "gh",
+			path:       filepath.Join("gh", "hosts.yml"),
+			config:     "github.com:\n  user: octocat\n",
+		},
+		{
+			name:       "gitlab",
+			configured: true,
+			provider:   forge.ProviderGitLab,
+			command:    "glab",
+			path:       filepath.Join("glab-cli", "config.yml"),
+			config:     "hosts:\n  gitlab.com:\n    token: snapshot-token\n",
 		},
 	}
 
@@ -89,14 +105,23 @@ func TestLocalProviderProbeReadsSnapshotCLIConfigWithoutProcess(t *testing.T) {
 			}
 
 			auth, err := LocalProviderProbe(context.Background(), ProviderInput{
-				Provider:    tt.provider,
-				Environment: map[string]string{"XDG_CONFIG_HOME": configHome},
-			}, DenyHTTPTransport{})
+				Provider: tt.provider,
+				Environment: map[string]string{
+					"XDG_CONFIG_HOME":               configHome,
+					"GH_CONFIG_DIR":                 filepath.Join(configHome, "gh"),
+					"PATH":                          os.Getenv("PATH"),
+					"SPOON_PROVIDER_PROBE_SENTINEL": sentinel,
+				},
+			}, rejectProviderHTTP{t})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if auth.Tier != forge.AuthNone || !auth.Configured {
-				t.Fatalf("snapshot CLI config state = tier %v, configured %v; want unverified configured credential", auth.Tier, auth.Configured)
+			// A gh account now enables fallback; keyring contents remain unverified.
+			if tt.provider == forge.ProviderGitHub && auth.TokenSource != "gh" {
+				t.Fatalf("missing gh source: %q", auth.TokenSource)
+			}
+			if auth.Tier != forge.AuthNone || auth.Configured != tt.configured {
+				t.Fatalf("snapshot CLI config state = tier %v, configured %v; want configured=%v", auth.Tier, auth.Configured, tt.configured)
 			}
 			if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 				t.Fatalf("provider probe executed %s: stat error=%v", tt.command, err)
@@ -105,31 +130,46 @@ func TestLocalProviderProbeReadsSnapshotCLIConfigWithoutProcess(t *testing.T) {
 	}
 }
 
-func TestProviderConfigPathUsesSnapshotPlatformPrecedence(t *testing.T) {
+func TestGitLabConfigPathUsesSnapshotPlatformPrecedence(t *testing.T) {
 	tests := []struct {
-		name     string
-		provider forge.Provider
-		goos     string
-		env      map[string]string
-		want     string
+		name string
+		goos string
+		env  map[string]string
+		want string
 	}{
-		{"github override", forge.ProviderGitHub, "linux", map[string]string{"GH_CONFIG_DIR": "/override"}, filepath.Join("/override", "hosts.yml")},
-		{"gitlab override", forge.ProviderGitLab, "linux", map[string]string{"GLAB_CONFIG_DIR": "/override"}, filepath.Join("/override", "config.yml")},
-		{"github xdg", forge.ProviderGitHub, "linux", map[string]string{"XDG_CONFIG_HOME": "/xdg"}, filepath.Join("/xdg", "gh", "hosts.yml")},
-		{"gitlab xdg", forge.ProviderGitLab, "linux", map[string]string{"XDG_CONFIG_HOME": "/xdg"}, filepath.Join("/xdg", "glab-cli", "config.yml")},
-		{"github home", forge.ProviderGitHub, "linux", map[string]string{"HOME": "/home/test"}, filepath.Join("/home/test", ".config", "gh", "hosts.yml")},
-		{"gitlab home", forge.ProviderGitLab, "linux", map[string]string{"HOME": "/home/test"}, filepath.Join("/home/test", ".config", "glab-cli", "config.yml")},
-		{"github windows appdata", forge.ProviderGitHub, "windows", map[string]string{"appdata": "/appdata"}, filepath.Join("/appdata", "GitHub CLI", "hosts.yml")},
-		{"gitlab windows appdata", forge.ProviderGitLab, "windows", map[string]string{"AppData": "/appdata"}, filepath.Join("/appdata", "glab-cli", "config.yml")},
+		{"override", "linux", map[string]string{"GLAB_CONFIG_DIR": "/override", "XDG_CONFIG_HOME": "/xdg"}, filepath.Join("/override", "config.yml")},
+		{"xdg", "linux", map[string]string{"XDG_CONFIG_HOME": "/xdg", "HOME": "/home/test"}, filepath.Join("/xdg", "glab-cli", "config.yml")},
+		{"home", "linux", map[string]string{"HOME": "/home/test"}, filepath.Join("/home/test", ".config", "glab-cli", "config.yml")},
+		{"windows appdata", "windows", map[string]string{"appdata": "/appdata", "HOME": "/home/test"}, filepath.Join("/appdata", "glab-cli", "config.yml")},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := providerConfigPathForOS(tt.provider, tt.env, tt.goos); got != tt.want {
-				t.Fatalf("provider config path=%q, want %q", got, tt.want)
+			if got := gitLabConfigPathForOS(tt.env, tt.goos); got != tt.want {
+				t.Fatalf("glab config path=%q, want %q", got, tt.want)
 			}
 		})
 	}
+}
+
+func TestLocalProviderProbeReportsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Cancellation is reported even when a credential can be found locally.
+	for _, configured := range []bool{false, true} {
+		_, err := LocalProviderProbe(ctx, ProviderInput{
+			Provider: forge.ProviderGitHub, ConfiguredToken: configured,
+		}, rejectProviderHTTP{t})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation was swallowed: %v", err)
+		}
+	}
+}
+
+type rejectProviderHTTP struct{ t *testing.T }
+
+func (tr rejectProviderHTTP) RoundTrip(*http.Request) (*http.Response, error) {
+	tr.t.Error("local provider probe attempted HTTP")
+	return nil, errors.New("HTTP is disabled")
 }
 
 func installProviderCLITrap(t *testing.T, command string) string {
@@ -146,4 +186,24 @@ func installProviderCLITrap(t *testing.T, command string) string {
 	t.Setenv("PATH", binDir)
 	t.Setenv("SPOON_PROVIDER_PROBE_SENTINEL", sentinel)
 	return sentinel
+}
+
+func TestLocalProviderProbeCredentialPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, want string
+		saved            bool
+		env              map[string]string
+	}{
+		{"saved before environment", "", "config", true, map[string]string{"GH_TOKEN": "env"}},
+		{"GH_TOKEN before GITHUB_TOKEN", "", "GH_TOKEN", false, map[string]string{"GH_TOKEN": "first", "GITHUB_TOKEN": "second"}},
+		{"GITHUB_TOKEN fallback", "", "GITHUB_TOKEN", false, map[string]string{"GH_TOKEN": " ", "GITHUB_TOKEN": "second"}},
+		{"enterprise fallback", "git.example.com", "GITHUB_ENTERPRISE_TOKEN", false, map[string]string{"GH_TOKEN": "public", "GITHUB_ENTERPRISE_TOKEN": "enterprise"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth, err := LocalProviderProbe(context.Background(), ProviderInput{Provider: forge.ProviderGitHub, Host: tc.host, ConfiguredToken: tc.saved, Environment: tc.env}, rejectProviderHTTP{t})
+			if err != nil || !auth.Configured || auth.Authenticated() || auth.TokenSource != tc.want {
+				t.Fatalf("unexpected local credential state: %+v, %v", auth, err)
+			}
+		})
+	}
 }

@@ -54,6 +54,10 @@ type tier2ResultMsg struct {
 	forkID string
 	t2     forge.T2Data
 	err    error
+	// unreachable is true when the fork's repository no longer exists
+	// (deleted, disabled or hidden): no compare was spent and the fork is
+	// dropped from the list rather than kept as a row that can never enrich.
+	unreachable bool
 	// budgetSkipped is true when the compare was not attempted because the
 	// rate-limit reserve floor was reached. Distinct from err: the fork is
 	// kept, just marked un-enriched rather than failed.
@@ -72,6 +76,19 @@ type tier2ResultMsg struct {
 	// skips it), and re-persisting would overwrite full rows with patch-less
 	// ones — and the rows are identical anyway.
 	fromCache bool
+	// cacheRefreshed persists updated scalars without replacing cached patches.
+	cacheRefreshed bool
+}
+
+// patchResultMsg carries the outcome of a live provider.Compare call fetched
+// on demand for the patch view (cached compares carry no patch text). forkID
+// lets the receiver ignore a stale result if the user has moved on to a
+// different fork before the round-trip completes.
+type patchResultMsg struct {
+	seq    int // Model.patchSeq at fetch time; older values are dropped
+	forkID string
+	t2     forge.T2Data
+	err    error
 }
 
 type startFetchMsg struct{}

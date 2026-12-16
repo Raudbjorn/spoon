@@ -17,6 +17,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/forksops"
 	"github.com/svnbjrn/spoon/internal/heat"
+	"github.com/svnbjrn/spoon/internal/pathmatch"
 	"github.com/svnbjrn/spoon/internal/store"
 	"github.com/svnbjrn/spoon/internal/topics"
 	"github.com/svnbjrn/spoon/internal/tui/keymap"
@@ -41,6 +42,8 @@ const (
 	viewRank
 	// Appended rather than inserted: the enum is positional.
 	viewSettings
+	// Appended rather than inserted: the enum is positional.
+	viewPatch
 )
 
 // ScoredFork holds a fork with its computed heat score.
@@ -82,15 +85,27 @@ type ScoredFork struct {
 	SiblingCount     int
 	SiblingPrimary   bool
 	SiblingCandidate string
+
+	// Rank is the shortlist rank summary from the last recomputeShortlist
+	// (P-score, P(rank ≤ k), interval, tie band); nil until ranked or when
+	// the row fell outside the rank pool. See shortlist.go.
+	Rank *forksops.RankStats
 }
 
 // Model is the top-level Bubble Tea model.
 type Model struct {
 	// State
-	view     viewState
-	width    int
-	height   int
-	quitting bool
+	view viewState
+	// shortlist is the pool-level rank report (POTH, cPOTH_k) from the last
+	// recomputeShortlist; nil before the first scoring pass.
+	shortlist *forksops.RankReport
+	// shortlistHash is the signature (fork IDs + heat scores) recomputeShortlist
+	// last ranked. A resort that doesn't change any heat score matches this
+	// hash and skips the O(n³) rank pass instead of repeating it.
+	shortlistHash string
+	width         int
+	height        int
+	quitting      bool
 
 	// fullscreen hides table/detail chrome without changing selection,
 	// scroll offsets, or paging geometry.
@@ -140,6 +155,9 @@ type Model struct {
 	// the table renders and what the cursor may land on; it never reslices
 	// m.forks, which stays the canonical, complete list. See filter.go.
 	filter string
+	// pathFilter is the compiled matcher for a "path:<glob>" filter query, or
+	// nil otherwise. Compiled once in applyFilter rather than per row.
+	pathFilter *pathmatch.Matcher
 	// filterInput is the in-progress prompt text, applied to filter on Enter;
 	// filterCursor is its insertion point as a rune offset, matching the
 	// input/export prompts.
@@ -151,6 +169,18 @@ type Model struct {
 	// inherit the detail view's scroll position.
 	detailOffset int
 	helpOffset   int
+
+	// Patch view (viewPatch): a live provider.Compare fetched on demand from
+	// the detail view's `p` key, since cached compares carry no patch text.
+	// Not persisted -- view-only, unlike the enrichment sweep's T2 cache.
+	patchBody    string
+	patchOffset  int
+	patchLoading bool
+	// patchSeq numbers patch fetches; a patchResultMsg whose seq is not the
+	// latest is stale (the user pressed p again, possibly on the same fork)
+	// and is dropped before it can clear the loading flag or overwrite the
+	// newer result.
+	patchSeq int
 
 	// Enrichment
 	enriching    bool
@@ -173,6 +203,22 @@ type Model struct {
 	// a re-enrichment pass shares one limiter with the original run instead of
 	// doubling effective concurrency against the rate limit.
 	enrichSem chan struct{}
+	// enrichQueue orders live compares for the current pass (see
+	// enrich_queue.go); nil between passes.
+	enrichQueue *enrichQueue
+	// batchResolving is true while GraphQL divergence-batch chunks remain;
+	// batchPending holds the forks not yet sent to it, in priority order.
+	// batchStats/batchErr accumulate over the chunks.
+	batchResolving   bool
+	batchProvider    forge.BatchCompareProvider
+	batchPending     []enrichEntry
+	batchChunksDone  int
+	batchChunksTotal int
+	batchStats       *forge.BatchStats
+	batchErr         string
+	// unreachable counts forks dropped from the list because their
+	// repository no longer exists (see tier2ResultMsg.unreachable).
+	unreachable int
 
 	// Global store (mandatory at runtime; nil only in unit tests). cached is
 	// the repo's stored snapshot, used to serve fork lists within forkListTTL
@@ -404,7 +450,7 @@ func (m Model) Init() tea.Cmd {
 		m.authMsg = fmt.Sprintf("Authenticated (%s, %d req/%s)",
 			m.auth.Provider.String(), m.auth.RateLimit, m.auth.RateUnit)
 	} else {
-		m.authMsg = "Not authenticated. Run `gh auth login` for 5,000 req/hr (currently 60/hr)."
+		m.authMsg = "Not authenticated. Run `spoon auth login` for 5,000 req/hr (currently 60/hr)."
 	}
 	pump := waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)
 	if m.initRepo != "" {
@@ -477,11 +523,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pendingUpdates = append(m.pendingUpdates, msg)
 		return m, nil
 
+	case batchDivergenceMsg:
+		return m.handleBatchDivergence(msg)
+
+	case patchResultMsg:
+		// Only the most recent fetch may clear the loading flag or apply a
+		// body: an older request (same fork or not) resolving after a newer
+		// one must not hide the newer request's loading state or overwrite
+		// its result. The fork check below is the second line of defence.
+		if msg.seq != m.patchSeq {
+			return m, nil
+		}
+		m.patchLoading = false
+		if m.cursor < 0 || m.cursor >= len(m.forks) || m.forks[m.cursor].Fork.ID != msg.forkID {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.patchBody = "Patch fetch failed: " + msg.err.Error()
+		} else {
+			m.patchBody = renderPatch(m.themeContext(), msg.t2, m.pathFilter, maxPatchChars)
+		}
+		return m, nil
+
 	case enrichBatchTickMsg:
 		return m.processPendingUpdates()
 
 	case branchDivergenceMsg:
 		return m.handleBranchDivergence(msg)
+
+	case linearHistoryMsg:
+		return m.handleLinearHistory(msg)
 
 	case enrichmentDoneMsg:
 		m.enriching = false
@@ -567,6 +638,10 @@ func (m *Model) handleCachedLoad(msg cachedLoadMsg) (tea.Model, tea.Cmd) {
 	m.cached = msg.snap
 	m.loading = false
 	m.loadMsg = fmt.Sprintf("Loaded %d forks from cache", len(msg.forks))
+	// A cached list carries no acquisition report; keep the previous
+	// repository's listing figures off this one.
+	m.acquisition = nil
+	m.unreachable = 0
 
 	m.scoreForks(msg.forks)
 	m.view = viewTable
@@ -592,6 +667,16 @@ func (m *Model) handleCachedLoad(msg cachedLoadMsg) (tea.Model, tea.Cmd) {
 	}
 	if bc := m.startBranchDivergenceSweep(); bc != nil {
 		cmds = append(cmds, bc)
+	}
+
+	// Local derivation: if a cached fork carries a MergeCommitHistory vector
+	// but no LinearHistory boolean, derive it now without a network call.
+	m.deriveLinearHistoryFromCached()
+
+	// If the provider supports linear-history, schedule a sweep for forks
+	// that still have no data at all (both vector and boolean missing).
+	if lh := m.startLinearHistorySweep(); lh != nil {
+		cmds = append(cmds, lh)
 	}
 
 	cmd := m.startEnrichment()
@@ -657,6 +742,7 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 
 	// Store the terminal acquisition report if the provider supplied one.
 	m.acquisition = msg.Report
+	m.unreachable = 0
 
 	m.scoreForks(msg.forks)
 	m.view = viewTable
@@ -669,11 +755,31 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 	m.applyCachedCompares(m.cached)
 
 	cmds := []tea.Cmd{}
-	if persist := m.persistForkList(); persist != nil {
+	persist := m.persistForkList()
+	coverage := m.loadEmbedCoverage()
+	lh := m.startLinearHistorySweep()
+	if persist != nil {
 		// Sequenced, not batched: the coverage read has to see the documents
 		// the persist writes, or the EMB column reports nothing on first paint
 		// and only corrects itself after some later reload.
-		cmds = append(cmds, tea.Sequence(persist, m.loadEmbedCoverage()))
+		var tail tea.Cmd
+		switch {
+		case coverage != nil && lh != nil:
+			tail = tea.Batch(coverage, lh)
+		case coverage != nil:
+			tail = coverage
+		case lh != nil:
+			// Linear-history sweep sequenced after the persist itself so the
+			// relational merge_commit_history rows land in the second persist
+			// handleLinearHistory triggers. Folding it into the same
+			// sequence is the only way to avoid the race where the
+			// LinearHistory boolean is reported before its underlying
+			// vector rows hit the table.
+			tail = lh
+		}
+		cmds = append(cmds, tea.Sequence(persist, tail))
+	} else if lh != nil {
+		cmds = append(cmds, lh)
 	}
 	if bc := m.startBranchDivergenceSweep(); bc != nil {
 		cmds = append(cmds, bc)
@@ -700,9 +806,21 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	coverageDirty := false
+	// Captured before any row is dropped below, so the cursor stays on the
+	// same fork rather than the same index.
+	var selectedID string
+	if m.cursor >= 0 && m.cursor < len(m.forks) {
+		selectedID = m.forks[m.cursor].Fork.ID
+	}
+	gone := map[string]bool{}
 
 	for _, update := range m.pendingUpdates {
 		m.enrichDone++
+
+		if update.unreachable {
+			gone[update.forkID] = true
+			continue
+		}
 
 		// Rate-reserve skip: keep the fork, mark it un-enriched/degraded (not
 		// failed, not zero divergence) so the export can distinguish it.
@@ -761,9 +879,13 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 
 				// Cache-served compares are already in the store, verbatim
 				// minus patch text — re-persisting would degrade the rows.
-				if !update.fromCache {
-					m.persistCompare(i)
-					coverageDirty = true
+				if !update.fromCache || update.cacheRefreshed {
+					var cached *forge.T2Data
+					if update.fromCache {
+						cached = &update.t2
+					}
+					m.persistCompare(i, cached)
+					coverageDirty = coverageDirty || !update.fromCache
 				}
 
 				break
@@ -771,21 +893,31 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		}
 	}
 	m.pendingUpdates = m.pendingUpdates[:0]
+	if len(gone) > 0 {
+		kept := m.forks[:0]
+		for _, sf := range m.forks {
+			if !gone[sf.Fork.ID] {
+				kept = append(kept, sf)
+			}
+		}
+		m.unreachable += len(m.forks) - len(kept)
+		// The tail past kept still holds the dropped rows' pointers (T2Data
+		// and friends); zero it so they can be collected.
+		clear(m.forks[len(kept):])
+		m.forks = kept
+	}
 
 	// Re-group after each settled batch: T2 landing can sharpen a fork's key
 	// from the diff-shape fallback to an exact head SHA. Gather rather than
 	// re-sort: the rows are already in the user's chosen order, and gathering
 	// only moves the members of a freshly-formed group next to each other
-	// instead of reordering everything. It can still move rows, though — so
-	// capture the fork under the cursor first and restore it afterward, same
+	// instead of reordering everything. It can still move rows, though -- so
+	// the fork under the cursor (captured above) is restored afterward, same
 	// as the sweep handler does for its own re-sort.
-	var selectedID string
-	if m.cursor >= 0 && m.cursor < len(m.forks) {
-		selectedID = m.forks[m.cursor].Fork.ID
-	}
 	m.assignDuplicateGroups()
 	m.gatherDuplicateGroups(0, len(m.forks))
 	m.restoreCursorByID(selectedID)
+	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
 
 	cmds := make([]tea.Cmd, 0, 3)
 	if coverageDirty {
@@ -810,10 +942,10 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// recomputeT2Score recalculates the heat score for a fork after T2 data arrives.
+// recomputeT2Score recalculates heat after T2 arrives or becomes stale.
 func (m *Model) recomputeT2Score(i int) {
 	t2 := m.forks[i].T2
-	if t2 == nil || m.parent == nil || m.scorer == nil {
+	if m.parent == nil || m.scorer == nil {
 		return
 	}
 
@@ -821,11 +953,16 @@ func (m *Model) recomputeT2Score(i int) {
 	now := time.Now()
 
 	input := buildTUIScoreInput(f, *m.parent, now)
-	input.T2 = &heat.Tier2ParamsV2{
-		MNA:                t2.MNA,
-		AheadBy:            t2.AheadCount,
-		BehindBy:           t2.BehindCount,
-		FeatureCommitRatio: t2.FeatureCommitRatio,
+	penalty := heat.PenaltyInput{Archived: f.IsArchived}
+	if t2 != nil {
+		input.T2 = &heat.Tier2ParamsV2{
+			MNA:                t2.MNA,
+			AheadBy:            t2.AheadCount,
+			BehindBy:           t2.BehindCount,
+			FeatureCommitRatio: t2.FeatureCommitRatio,
+		}
+		penalty.AheadKnown = true
+		penalty.AheadAllBranches = t2.AheadCount
 	}
 
 	// Wire v2 lone wolf when we have commits to analyze -- but only up to the
@@ -833,7 +970,7 @@ func (m *Model) recomputeT2Score(i int) {
 	// drops out of the score and the 🐺 badge clears on its own: result is
 	// freshly built by ScoreRaw below, and LoneWolfV2 is only set when
 	// input.T3 is non-nil.
-	if m.maxTier() >= 3 && len(t2.Commits) > 0 {
+	if t2 != nil && m.maxTier() >= 3 && len(t2.Commits) > 0 {
 		lw := buildTUILoneWolfInput(f, now, t2)
 		input.T3 = &heat.Tier3ParamsV2{
 			LoneWolf: heat.DetectLoneWolfV2(lw),
@@ -844,11 +981,7 @@ func (m *Model) recomputeT2Score(i int) {
 	if input.T3 != nil && input.T3.LoneWolf != nil {
 		result.LoneWolfV2 = input.T3.LoneWolf
 	}
-	m.scorer.Finalize(&result, m.forks[i].statID, heat.PenaltyInput{
-		AheadKnown:       true,
-		AheadAllBranches: t2.AheadCount,
-		Archived:         f.IsArchived,
-	})
+	m.scorer.Finalize(&result, m.forks[i].statID, penalty)
 
 	// result is a fresh HeatResult, so assigning it wholesale would erase
 	// everything the cluster pipeline wrote in place through &forks[i].Heat
@@ -920,6 +1053,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleTableKey(key)
 	case viewDetail:
 		return m.handleDetailKey(key)
+	case viewPatch:
+		return m.handlePatchKey(key)
 	case viewExportPath:
 		return m.handleExportPathKey(key, typed)
 	case viewTopicPicker:
@@ -1083,6 +1218,10 @@ func (m *Model) toggleGroupByCluster() {
 // reapplySort routes through either sortForks (flat) or
 // sortForksByCluster (grouped) depending on the current toggle.
 func (m *Model) reapplySort() {
+	// Every heat change (initial score, per-compare rescore, ceiling rescore,
+	// cluster novelty) ends in a reapplySort, so ranking here keeps the P
+	// column and the precision segment in step with the heat the rows show.
+	m.recomputeShortlist()
 	if m.groupByCluster {
 		m.sortForksByCluster()
 	} else {
@@ -1147,6 +1286,18 @@ func (m *Model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 		m.fullscreen = !m.fullscreen
 	case keymap.Yank:
 		return m, m.yankCloneCommand()
+	case keymap.ViewPatch:
+		// fetchPatchCmd returns nil when there is no provider or the cursor
+		// is out of range; switching to viewPatch anyway would render
+		// whatever patchBody a previous fork's fetch left behind. Only
+		// commit to the view -- and clear that stale body -- once a real
+		// fetch is in flight.
+		if cmd := m.fetchPatchCmd(); cmd != nil {
+			m.patchBody = ""
+			m.patchOffset = 0
+			m.view = viewPatch
+			return m, cmd
+		}
 	}
 	return m, nil
 }
@@ -1157,8 +1308,18 @@ func (m *Model) startFetch() tea.Cmd {
 	m.cancelEnrichment()
 	m.loading = true
 	m.errMsg = ""
-	m.forks = nil
-	m.parent = nil
+	// A refresh keeps the existing fork list visible during the network
+	// round-trip: the user pressed `r` to see what changed, not to stare at
+	// an empty table while the request is in flight. The new slices are
+	// swapped in by handleForksFetched on a successful response, and the
+	// existing list stays in place on error so the user is never told
+	// "no forks" mid-refresh.
+	if !m.refresh {
+		m.forks = nil
+		m.parent = nil
+		m.acquisition = nil
+		m.unreachable = 0
+	}
 	// A new fork list gets its own automatic pass. Latching per list rather
 	// than per session is what makes `r` and `n` behave like the first load.
 	m.autoIndexDone = false
@@ -1205,7 +1366,7 @@ func (m *Model) startFetch() tea.Cmd {
 		var snap *store.RepoSnapshot
 		if !refresh && db != nil {
 			snap, _ = db.LoadRepoSnapshotExact(context.Background(), storeProvider, storeHost, owner, name,
-			m.auth.APIVersion, m.auth.AuthMode, m.auth.AuthScopeID)
+				m.auth.APIVersion, m.auth.AuthMode, m.auth.AuthScopeID)
 		}
 		if snap != nil && snap.Parent != nil && len(snap.Forks) > 0 && time.Since(snap.ForksSyncedAt) < forkListTTL {
 			// This path returns without calling provider.Parent, which is
@@ -1213,8 +1374,18 @@ func (m *Model) startFetch() tea.Cmd {
 			// Restore it from the snapshot, or every Compare below is issued
 			// against an empty upstream and 404s. The ok-guard only tolerates
 			// test doubles — the real providers implement the setter.
+			baseOwner, baseName := owner, name
+			baseBranch := snap.Parent.DefaultBranch
+			if src := snap.Parent.SourceFullPath; src != "" {
+				if o, n, ok := splitFullName(src); ok {
+					baseOwner, baseName = o, n
+					if snap.Parent.SourceDefaultBranch != "" {
+						baseBranch = snap.Parent.SourceDefaultBranch
+					}
+				}
+			}
 			if setter, ok := provider.(forge.CompareBaselineSetter); ok {
-				setter.SetCompareBaseline(owner, name, snap.Parent.DefaultBranch)
+				setter.SetCompareBaseline(baseOwner, baseName, baseBranch)
 			}
 			forks := make([]forge.T1Data, 0, len(snap.Forks))
 			for _, cf := range snap.Forks {
@@ -1255,16 +1426,16 @@ func (m *Model) storeRepoRecord(withParent bool, syncedAt time.Time) (store.Repo
 	providerName, host := m.storeIdentity()
 	now := time.Now().UTC()
 	rec := store.RepoRecord{
-		Provider:           providerName,
-		Host:               host,
-		Owner:              parts[0],
-		Name:               parts[1],
-		FirstSeen:          now,
-		LastSeen:           now,
-		ForksSyncedAt:      syncedAt,
-		APIVersion:         m.auth.APIVersion,
-		AcquisitionMethod:   m.auth.AuthMode,
-		AuthScopeID:        m.auth.AuthScopeID,
+		Provider:          providerName,
+		Host:              host,
+		Owner:             parts[0],
+		Name:              parts[1],
+		FirstSeen:         now,
+		LastSeen:          now,
+		ForksSyncedAt:     syncedAt,
+		APIVersion:        m.auth.APIVersion,
+		AcquisitionMethod: m.auth.AuthMode,
+		AuthScopeID:       m.auth.AuthScopeID,
 	}
 	if withParent {
 		p := *m.parent
@@ -1300,10 +1471,9 @@ func (m *Model) persistForkList() tea.Cmd {
 	}
 }
 
-// persistCompare writes one fork's fresh compare (with its full T1 context and
-// updated heat) to the store, synchronously — a single-fork snapshot is a few
-// milliseconds and keeps the update loop simple.
-func (m *Model) persistCompare(i int) {
+// persistCompare writes a fresh compare or refreshes/invalidates the supplied
+// cached comparison without replacing its patches.
+func (m *Model) persistCompare(i int, cached *forge.T2Data) {
 	if m.db == nil || i < 0 || i >= len(m.forks) {
 		return
 	}
@@ -1313,7 +1483,18 @@ func (m *Model) persistCompare(i int) {
 	}
 	f := &m.forks[i]
 	snap := store.SnapshotFromForge(repo, f.Fork, f.T2, f.Heat.Score, f.Heat.Tier, time.Now().UTC())
-	attachDocument(&snap, f)
+	if cached != nil {
+		snap.T2Present = false
+		if f.T2 != nil {
+			snap.T2Refresh = f.T2
+		} else {
+			snap.T2Invalidate = cached
+			// Superseded compare evidence must also leave the search document.
+			attachDocument(&snap, f)
+		}
+	} else {
+		attachDocument(&snap, f)
+	}
 	if err := m.db.UpsertSnapshot(context.Background(), snap); err != nil {
 		m.errMsg = fmt.Sprintf("Store write failed: %s", err)
 		m.errMsgTime = time.Now()
@@ -1336,6 +1517,7 @@ func (m *Model) fetchForks() tea.Cmd {
 		var forks []forge.T1Data
 		var streamErr error
 		var report *forge.AcquisitionReport
+		seen := make(map[string]struct{})
 		for msg := range ch {
 			if msg.Err != nil {
 				streamErr = msg.Err // remember; per-fork errors are tolerated below
@@ -1347,6 +1529,15 @@ func (m *Model) fetchForks() tea.Cmd {
 				report = msg.Report
 				continue
 			}
+			// One row per fork is assumed by everything downstream: a repeat
+			// becomes a second scored row, gets its own compare, and the
+			// result lands only on the first copy (processPendingUpdates
+			// matches by ID), leaving enriched/stub twins in the export.
+			// Providers dedup; this guards against one that doesn't.
+			if _, dup := seen[msg.Fork.ID]; dup {
+				continue
+			}
+			seen[msg.Fork.ID] = struct{}{}
 			forks = append(forks, msg.Fork)
 		}
 
@@ -1377,11 +1568,11 @@ func (m *Model) fetchForks() tea.Cmd {
 func (m *Model) doRefresh() tea.Cmd {
 	m.refresh = true
 	m.cancelEnrichment()
-	m.forks = nil
-	m.parent = nil
-	m.cached = nil
+	// m.forks and m.parent are NOT wiped here. startFetch is conditional on
+	// m.refresh and keeps the existing list visible during the round-trip;
+	// wiping here would race the wipe in startFetch and pull the rug out
+	// from under the user's table view before the new forks arrive.
 	m.enrichDone = 0
-	m.enrichTotal = 0
 
 	// Results buffered from the run cancelEnrichment just cancelled describe
 	// forks in the slice being thrown away. Keeping them would apply a dead
@@ -1543,107 +1734,51 @@ func (m *Model) startEnrichment() tea.Cmd {
 		return nil
 	}
 
-	// Enrich best-first: order by EVPR (DispatchPriority over the cheap
-	// divergence signal), so when the rate-limit reserve floor cuts the pass
-	// short, the forks that DID get compared are the ones most likely to have
-	// real divergence — not the most popular or a random sample.
+	// Cached compares join the batch for count refresh; their patches are reused.
+	bp, hasBatch := m.provider.(forge.BatchCompareProvider)
 	parentPushed := m.parent.PushedAt
-	toEnrich := make([]int, len(m.forks))
-	for i := range toEnrich {
-		toEnrich[i] = i
+	var order []enrichEntry
+	for i := range m.forks {
+		if m.forks[i].T2 != nil && (!hasBatch || m.refresh) {
+			continue
+		}
+		m.forks[i].Enriching = true
+		order = append(order, enrichEntry{
+			fork:     m.forks[i].Fork,
+			priority: forksops.DispatchPriority(m.forks[i].Fork, parentPushed, m.forks[i].Heat.Score),
+			cached:   m.forks[i].T2,
+		})
 	}
-	sort.SliceStable(toEnrich, func(a, b int) bool {
-		fa, fb := m.forks[toEnrich[a]], m.forks[toEnrich[b]]
-		return forksops.DispatchPriority(fa.Fork, parentPushed, fa.Heat.Score) >
-			forksops.DispatchPriority(fb.Fork, parentPushed, fb.Heat.Score)
-	})
-
-	m.enrichTotal = len(toEnrich)
-	for _, idx := range toEnrich {
-		m.forks[idx].Enriching = true
+	m.enrichTotal = len(order)
+	if len(order) == 0 {
+		m.enriching = false
+		return nil
 	}
+	// Best-first: enrichQueue hands forks out in this order, so when the
+	// rate-limit reserve cuts the pass short, the forks that DID get compared
+	// are the ones most likely to have real divergence.
+	sort.SliceStable(order, func(a, b int) bool { return order[a].priority > order[b].priority })
 
-	// Concurrency from auth info
 	concurrency := m.auth.Concurrency
 	if concurrency <= 0 {
 		concurrency = 2
 	}
-
 	m.enrichSem = make(chan struct{}, concurrency)
+	m.enrichQueue = &enrichQueue{}
+	m.batchStats, m.batchErr = nil, ""
 
-	cmds := make([]tea.Cmd, 0, len(toEnrich)+1)
-	cmds = append(cmds, batchTick())
-
-	for _, idx := range toEnrich {
-		cmds = append(cmds, m.compareCmd(m.forks[idx].Fork))
+	// Resolve divergence for the whole list in one GraphQL sweep first,
+	// as `spn forks list` does: forks with nothing ahead then never spend a
+	// REST compare, and divergent ones carry a pre-chosen branch.
+	if hasBatch {
+		m.batchResolving = true
+		m.batchProvider = bp
+		m.batchPending = order
+		m.batchChunksDone = 0
+		m.batchChunksTotal = (len(order) + batchChunkForks - 1) / batchChunkForks
+		return tea.Batch(batchTick(), m.nextBatchChunk())
 	}
-
-	return tea.Batch(cmds...)
-}
-
-// compareCmd builds the per-fork enrichment command. Extracted so the initial
-// pass and a later re-enrichment (after the ceiling is raised) run byte-identical
-// logic -- the store fast path and the rate-limit reserve apply to both for
-// free, rather than one path drifting from the other.
-//
-// Gate order is deliberate and mirrors forksops/stream.go: a stored compare
-// costs no API budget, so it is consulted before both the ceiling and the
-// reserve floor. The consequence, worth knowing: at ceiling T1 a cached repo
-// still shows AHEAD/BEHIND. The ceiling is a spend ceiling, not a display one.
-func (m *Model) compareCmd(f forge.T1Data) tea.Cmd {
-	forkID := f.ID
-	provider := m.provider
-	refresh := m.refresh
-	cached := m.cached
-	ctx := m.enrichCtx
-	sem := m.enrichSem
-	ceiling := m.tierCeiling
-
-	// Read through the same clamping rule maxTier uses; a nil ceiling means
-	// no limit was ever set.
-	tierAllows := func() bool {
-		if ceiling == nil {
-			return defaultMaxTier >= 2
-		}
-		return clampInt(int(ceiling.Load()), 1, 3) >= 2
-	}
-
-	return func() tea.Msg {
-		// Serve the compare from the store when the fork hasn't been pushed
-		// since it was recorded.
-		if !refresh {
-			if t2 := cached.ValidT2(f); t2 != nil {
-				return tier2ResultMsg{forkID: forkID, t2: *t2, fromCache: true}
-			}
-		}
-
-		// Acquire semaphore
-		select {
-		case <-ctx.Done():
-			return tier2ResultMsg{forkID: forkID, err: ctx.Err()}
-		case sem <- struct{}{}:
-		}
-		defer func() { <-sem }()
-
-		// The user's ceiling, read here rather than when this closure was
-		// built: every command is handed to tea.Batch up front, so lowering
-		// the ceiling mid-run can only take effect if the value is read at
-		// execution time.
-		if !tierAllows() {
-			return tier2ResultMsg{forkID: forkID, tierSkipped: true}
-		}
-
-		// Auto-budget reserve: stop spending the rate window once headroom
-		// hits the floor. Best-first ordering means the forks already
-		// compared are the most promising; this one is marked degraded
-		// (not failed, not zeroed) so the export can say so.
-		if provider.Headroom() < forksops.ReserveHeadroom {
-			return tier2ResultMsg{forkID: forkID, budgetSkipped: true}
-		}
-
-		t2, err := provider.Compare(ctx, f, f.DefaultBranch)
-		return tier2ResultMsg{forkID: forkID, t2: t2, err: err}
-	}
+	return tea.Batch(append([]tea.Cmd{batchTick()}, m.dispatchQueued(order)...)...)
 }
 
 func (m *Model) cancelEnrichment() {
@@ -1652,9 +1787,13 @@ func (m *Model) cancelEnrichment() {
 		m.enrichCancel = nil
 	}
 	m.enriching = false
-	// Drop the limiter with the run it belonged to, so a fresh fetch builds a
-	// new one rather than inheriting slots held by dead closures.
+	m.batchResolving = false
+	m.batchPending = nil
+	// Drop the limiter and queue with the run they belonged to, so a fresh
+	// fetch builds new ones rather than inheriting slots held by dead
+	// closures.
 	m.enrichSem = nil
+	m.enrichQueue = nil
 }
 
 // cycleMaxTier steps the enrichment ceiling T3 → T2 → T1 → T3.
@@ -1756,12 +1895,21 @@ func (m *Model) reenrichPending() tea.Cmd {
 	if !wasEnriching {
 		cmds = append(cmds, batchTick())
 	}
+	parentPushed := m.parent.PushedAt
+	entries := make([]enrichEntry, 0, len(pending))
 	for _, i := range pending {
 		m.forks[i].Enriching = true
 		m.forks[i].TierSkipped = false
 		m.forks[i].BudgetSkipped = false
-		cmds = append(cmds, m.compareCmd(m.forks[i].Fork))
+		entries = append(entries, enrichEntry{
+			fork:      m.forks[i].Fork,
+			priority:  forksops.DispatchPriority(m.forks[i].Fork, parentPushed, m.forks[i].Heat.Score),
+			skipCache: true, // cached compares were served before the initial pass
+		})
 	}
+	// Appended to a running pass's queue, these are ordered against the
+	// forks it has not reached yet rather than queued behind them.
+	cmds = append(cmds, m.dispatchQueued(entries)...)
 	return tea.Batch(cmds...)
 }
 
@@ -1797,8 +1945,15 @@ func (m *Model) openCompare() tea.Cmd {
 		return nil
 	}
 	fork := m.forks[m.cursor].Fork
+	compareBase, compareBranch := m.parent.FullName, m.parent.DefaultBranch
+	if m.parent.SourceFullPath != "" {
+		compareBase = m.parent.SourceFullPath
+		if m.parent.SourceDefaultBranch != "" {
+			compareBranch = m.parent.SourceDefaultBranch
+		}
+	}
 	url := forge.CompareURL(m.auth.Provider, m.auth.Host,
-		m.parent.FullName, m.parent.DefaultBranch,
+		compareBase, compareBranch,
 		fork.Owner, fork.DefaultBranch)
 	return func() tea.Msg {
 		b := browser.New("", os.Stdout, os.Stderr)
@@ -1831,6 +1986,8 @@ func (m Model) View() string {
 		return m.viewTable()
 	case viewDetail:
 		return m.viewDetail()
+	case viewPatch:
+		return m.viewPatch()
 	case viewExportPath:
 		return m.viewExportPath()
 	case viewTopicPicker:
