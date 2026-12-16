@@ -130,6 +130,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 		return doExportPatches(rest, stderr)
 	case "search":
 		return doSearchLedger(rest, stdout, stderr)
+	case "watch-diff":
+		return doWatchDiff(rest, stdout, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}

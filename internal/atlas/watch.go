@@ -4,9 +4,9 @@ import "sort"
 
 // WatchDelta is the fork set that changed between two tip maps.
 type WatchDelta struct {
-	Added []string
-	Moved []string
-	Gone  []string
+	Added []string `json:"added"`
+	Moved []string `json:"moved"`
+	Gone  []string `json:"gone"`
 }
 
 // DiffWatch compares fork to head SHA maps. It does not fetch or schedule.
