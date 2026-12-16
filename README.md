@@ -662,6 +662,10 @@ directory prefix + the most discriminative commit/path tokens). Tune with
 uses a zero cosine-distance cutoff (identical vectors may still cluster);
 omitting the flag retains the default cutoff.
 
+Sibling search fetches up to ten candidate READMEs concurrently and keeps
+search order for embedding. These optional reads preserve a 10% core API
+reserve even when `SPOON_NO_RESERVE=1` disables the enrichment reserve.
+
 `--query` relevance is scored over each fork's change digest — by the built-in
 lexical scorer with no extra runtime, or by the Voyage cross-encoder when a key
 is configured. In the TUI, `R` ranks the fork table the same way; it composes

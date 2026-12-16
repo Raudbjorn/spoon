@@ -67,6 +67,10 @@ func (l *limiter) SetRPM(rpm float64) {
 
 // Wait blocks until one token is available or ctx is cancelled.
 func (l *limiter) Wait(ctx context.Context) error {
+	return l.wait(ctx, nil)
+}
+
+func (l *limiter) wait(ctx context.Context, beforeSleep func() error) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -95,6 +99,12 @@ func (l *limiter) Wait(ctx context.Context) error {
 		wait := time.Duration(deficit / rate * float64(time.Second))
 		if wait <= 0 {
 			wait = time.Nanosecond
+		}
+		// A competing worker may have used the last spendable point while we slept.
+		if beforeSleep != nil {
+			if err := beforeSleep(); err != nil {
+				return err
+			}
 		}
 		if err := l.sleep(ctx, wait); err != nil {
 			return err
