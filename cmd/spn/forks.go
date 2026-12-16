@@ -1365,7 +1365,7 @@ func changeUnits(r forksops.Result, seed string) map[string]any {
 		result.Unknown = append(result.Unknown, atlas.Gap{Reason: "comparison unavailable"})
 	} else {
 		out["branch"], out["base"], out["head"] = t.ComparedBranch, t.BaseSHA, t.HeadSHA
-		if r.T2FilesUnfetched {
+		if r.T2FilesUnfetched || len(t.Diffs) == 0 && (t.TotalAdditions > 0 || t.TotalDeletions > 0) {
 			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file evidence unavailable"})
 		} else {
 			result = atlas.Slice(t.Diffs)
