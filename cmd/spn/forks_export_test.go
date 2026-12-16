@@ -163,7 +163,9 @@ func TestForksExport(t *testing.T) {
 			seen[fork.FullName] = true
 			switch fork.FullName {
 			case "alice/project":
-				if !fork.Enriched || fork.Divergence == nil || fork.Divergence.Ahead != 1 || fork.Divergence.Additions != 1 {
+				// A measured zero must survive the round trip alongside nonzero counts.
+				if !fork.Enriched || fork.Divergence == nil || fork.Divergence.Ahead != 1 || fork.Divergence.Additions == nil || *fork.Divergence.Additions != 1 ||
+					fork.Divergence.Deletions == nil || *fork.Divergence.Deletions != 0 {
 					t.Errorf("%s dropped performed work: %+v", format, fork)
 				}
 			case "bob/project":
@@ -256,7 +258,7 @@ func TestForksExportPartialEvidence(t *testing.T) {
 				t.Errorf("%s lost branch evidence for %s: %+v", format, row.Owner, d)
 			}
 			// Different heads with unknown file sets cannot establish matching diff shapes.
-			if row.Enriched || row.SiblingCandidate != "" || d == nil || !d.FilesUnfetched || d.ExportFileTotals != nil {
+			if row.Enriched || row.SiblingCandidate != "" || d == nil || !d.FilesUnfetched || d.FilesChanged != nil || d.Additions != nil || d.Deletions != nil {
 				t.Errorf("%s fabricated file evidence for %s: %+v", format, row.Owner, d)
 			}
 		}

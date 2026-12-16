@@ -208,13 +208,6 @@ type ExportComponent struct {
 	Raw    float64 `json:"raw"`
 }
 
-// ExportFileTotals is absent when files were never requested. Measured zeros stay visible.
-type ExportFileTotals struct {
-	FilesChanged int `json:"files_changed"`
-	Additions    int `json:"additions"`
-	Deletions    int `json:"deletions"`
-}
-
 // ExportDiv is the divergence data from compare.
 type ExportDiv struct {
 	FilesTruncated       bool   `json:"files_truncated,omitempty"`
@@ -227,7 +220,10 @@ type ExportDiv struct {
 	Behind               int    `json:"behind"`
 	ComparedBranch       string `json:"compared_branch,omitempty"`
 	FilesUnfetched       bool   `json:"files_unfetched,omitempty"`
-	*ExportFileTotals
+	// Omit unfetched totals and preserve measured zeros.
+	FilesChanged *int `json:"files_changed,omitempty"`
+	Additions    *int `json:"additions,omitempty"`
+	Deletions    *int `json:"deletions,omitempty"`
 
 	// The fields below are already computed during T2 and feed the heat score,
 	// but were previously dropped on the way to the export. They are what a
@@ -449,11 +445,7 @@ func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFor
 		Rank:                    exportRank(sf.Rank),
 		CompareURL:              sf.compareURL(parent, auth),
 	}
-	ef.Divergence = forgeT2ToExportDiv(sf.T2)
-	if ef.Divergence != nil && sf.T2FilesUnfetched {
-		ef.Divergence.FilesUnfetched = true
-		ef.Divergence.ExportFileTotals = nil
-	}
+	ef.Divergence = forgeT2ToExportDiv(sf.T2, sf.T2FilesUnfetched)
 
 	// Components (v2 point budget breakdown).
 	if len(sf.Heat.Components) > 0 {
