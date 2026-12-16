@@ -33,9 +33,6 @@ func TestConvergeFrozenPairShapes(t *testing.T) {
 	if flat.IndependentSourceCount == nil || *flat.IndependentSourceCount != 2 || len(flat.UnitIDs) != 2 {
 		t.Fatalf("004/010 %+v", flat)
 	}
-	if len(joined["ParsePayload"].UnitIDs) != 0 && joined["ParsePayload"].ID != "" {
-		// opposite exports must not be one candidate
-	}
 	parse := 0
 	for _, c := range got {
 		if c.Anchor == "ParsePayload" {

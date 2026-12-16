@@ -21,6 +21,9 @@ func Converge(units []ChangeUnit) []CandidateFeature {
 		}
 	}
 	half := len(units) / 2
+	if half < 2 {
+		half = 2
+	}
 	type key struct{ anchor, intent string }
 	groups := map[key][]ChangeUnit{}
 	var order []key
@@ -34,7 +37,9 @@ func Converge(units []ChangeUnit) []CandidateFeature {
 			break
 		}
 		if anchor == "" && len(u.NewExportsOrFlags) > 0 {
-			anchor = "new:" + u.NewExportsOrFlags[0]
+			flags := append([]string(nil), u.NewExportsOrFlags...)
+			sort.Strings(flags)
+			anchor = "new:" + flags[0]
 		}
 		if anchor == "" {
 			continue
