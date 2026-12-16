@@ -46,7 +46,7 @@ func forkIdentityKey(sf ScoredFork) (string, bool) {
 // and rebased copies of the same work share it while their SHAs differ — so
 // shape matches only ever set SiblingCandidate, never a foldable group.
 func forkShapeKey(sf ScoredFork) (string, bool) {
-	if sf.T2 == nil || !sf.T2.Performed || sf.T2.AheadCount == 0 {
+	if sf.T2FilesUnfetched || sf.T2 == nil || !sf.T2.Performed || sf.T2.AheadCount == 0 {
 		return "", false
 	}
 	totalAdds, totalDels := 0, 0

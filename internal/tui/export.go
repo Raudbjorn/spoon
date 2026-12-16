@@ -20,11 +20,8 @@ type ExportData struct {
 	Parent     ExportParent `json:"parent"`
 	ExportedAt string       `json:"exported_at"`
 
-	// Degraded is true when one or more forks could not be enriched (compare)
-	// because the rate-limit reserve was reached — so their divergence is
-	// absent, not zero. EnrichedCount/TotalCount quantify it. Consumers should
-	// treat a degraded export as partial and re-run after the rate window
-	// resets (cached compares resume) for complete data.
+	// Degraded means at least one exported row lacks a full comparison.
+	// Check each row for available branch evidence. Listing reports network coverage separately.
 	Degraded      bool `json:"degraded"`
 	EnrichedCount int  `json:"enriched_count"`
 	TotalCount    int  `json:"total_count"`
@@ -45,6 +42,9 @@ type ExportData struct {
 
 // ExportListing summarises the fork-list acquisition for an export.
 type ExportListing struct {
+	Scope            string                        `json:"scope,omitempty"`
+	CapReason        string                        `json:"cap_reason,omitempty"`
+	Unresolved       int                           `json:"unresolved,omitempty"`
 	Related          []forge.RelatedRepoOutcome    `json:"related,omitempty"`
 	RelatedDiscovery *forge.RelatedDiscoveryReport `json:"related_discovery,omitempty"`
 	// Listed is the number of unique forks spoon listed for the repo.
@@ -75,6 +75,9 @@ func exportListing(report *forge.AcquisitionReport, surviving, unreachable int) 
 		listed = surviving + unreachable
 	}
 	return &ExportListing{
+		Scope:            report.Scope,
+		CapReason:        report.CapReason,
+		Unresolved:       report.Unresolved,
 		Related:          report.Related,
 		RelatedDiscovery: report.RelatedDiscovery,
 		Listed:           listed,
@@ -112,9 +115,8 @@ type ExportFork struct {
 	// provider path supplies it, and "0001-01-01T00:00:00Z" reads as real data.
 	CreatedAt string `json:"created_at,omitempty"`
 
-	// Enriched is true when this fork's compare (divergence) actually ran. When
-	// false, Divergence is absent (omitted) rather than reported as zero — the
-	// fork was skipped at the rate-limit reserve, not found inert.
+	// Enriched means the compare ran. A last-touch skip can still supply
+	// branch divergence, with files_unfetched and no file totals.
 	Enriched bool `json:"enriched"`
 
 	Heat        ExportHeat        `json:"heat"`
@@ -206,6 +208,13 @@ type ExportComponent struct {
 	Raw    float64 `json:"raw"`
 }
 
+// ExportFileTotals is absent when files were never requested. Measured zeros stay visible.
+type ExportFileTotals struct {
+	FilesChanged int `json:"files_changed"`
+	Additions    int `json:"additions"`
+	Deletions    int `json:"deletions"`
+}
+
 // ExportDiv is the divergence data from compare.
 type ExportDiv struct {
 	FilesTruncated       bool   `json:"files_truncated,omitempty"`
@@ -216,9 +225,9 @@ type ExportDiv struct {
 	Source               string `json:"source,omitempty"`
 	Ahead                int    `json:"ahead"`
 	Behind               int    `json:"behind"`
-	FilesChanged         int    `json:"files_changed"`
-	Additions            int    `json:"additions"`
-	Deletions            int    `json:"deletions"`
+	ComparedBranch       string `json:"compared_branch,omitempty"`
+	FilesUnfetched       bool   `json:"files_unfetched,omitempty"`
+	*ExportFileTotals
 
 	// The fields below are already computed during T2 and feed the heat score,
 	// but were previously dropped on the way to the export. They are what a
@@ -441,6 +450,10 @@ func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFor
 		CompareURL:              sf.compareURL(parent, auth),
 	}
 	ef.Divergence = forgeT2ToExportDiv(sf.T2)
+	if ef.Divergence != nil && sf.T2FilesUnfetched {
+		ef.Divergence.FilesUnfetched = true
+		ef.Divergence.ExportFileTotals = nil
+	}
 
 	// Components (v2 point budget breakdown).
 	if len(sf.Heat.Components) > 0 {
