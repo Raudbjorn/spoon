@@ -912,3 +912,45 @@ func TestDirectoryCentralitySourceHost(t *testing.T) {
 		t.Fatalf("expected a fresh computation per host and a same-host hit, got %d computations", calls)
 	}
 }
+
+func TestTopicIDFDefaultRejectsPreUpgradeMembership(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	run := func(applyTopics bool) ([]EnrichedFork, bool) {
+		t.Helper()
+		forks := []EnrichedFork{
+			makePipelineFork("o/first", 3, []string{"src/core.go"}, 20),
+			makePipelineFork("o/second", 3, []string{"src/core.go"}, 19),
+			makePipelineFork("o/third", 3, []string{"src/core.go"}, 18),
+		}
+		// The previous TUI omitted these topics. The embedded table now
+		// displaces the first fork even though TopN and the model stay fixed.
+		if applyTopics {
+			heat.NewScorer(nil).Finalize(forks[0].Heat, 0, heat.PenaltyInput{
+				AheadKnown: true, AheadAllBranches: 3, ForkTopics: []string{"cert-manager"}, ParentTopics: []string{"kubernetes"},
+			})
+			if forks[0].Heat.Score >= forks[2].Heat.Score {
+				t.Fatal("fixture no longer changes membership")
+			}
+		}
+		var log bytes.Buffer
+		skip, err := RunPipeline(t.Context(), PipelineOptions{Enabled: true, MinimumCandidates: 2, TopN: 2, MinClusterSize: 2, Embedder: pipelineStubEmbedder{}}, PipelineInputs{Provider: "github", UpstreamOwner: "up", UpstreamRepo: "r", Forks: forks}, &log)
+		if err != nil || skip != nil {
+			t.Fatalf("pipeline skip=%v err=%v log=%s", skip, err, log.String())
+		}
+		return forks, strings.Contains(log.String(), "cache hit")
+	}
+	old, _ := run(false)
+	if old[0].Heat.ClusterID == "" || old[2].Heat.ClusterID != "" {
+		t.Fatal("invalid pre-upgrade fixture")
+	}
+	if _, hit := run(false); !hit {
+		t.Fatal("pre-upgrade fixture did not seed a usable cache")
+	}
+	current, hit := run(true)
+	if hit || current[0].Heat.ClusterID != "" || current[2].Heat.ClusterID == "" {
+		t.Fatalf("reused stale assignments: hit=%t first=%q third=%q", hit, current[0].Heat.ClusterID, current[2].Heat.ClusterID)
+	}
+	if _, hit := run(true); !hit {
+		t.Fatal("current membership should remain cacheable")
+	}
+}
