@@ -262,8 +262,8 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	skipClusterCache := opts.SiblingSimEnabled && siblingMode == SiblingSimModeForkIntent
 	if !opts.DisableCache && !opts.Refresh && !skipClusterCache {
 		if cached, ok := LoadCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo,
-			"", modelName, fingerprint); ok {
-			applyAssignmentsToForks(cached.Clusters, cached.Assignments, inputs.Forks)
+			"", modelName, fingerprint); ok && assignmentsMatchCandidates(cached.Assignments, candidates) {
+			applyAssignmentsToForks(cached.Clusters, cached.Assignments, candidates)
 			fmt.Fprintf(logger, "[cluster] cache hit: %d clusters, %d assignments (skipping embed)\n",
 				len(cached.Clusters), len(cached.Assignments))
 			return nil, nil
@@ -477,6 +477,26 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	fmt.Fprintf(logger, "[cluster] embedded %d forks → %d clusters (incl. noise)\n",
 		len(candidates), len(clusters))
 	return nil, nil
+}
+
+// The configuration fingerprint includes the top-N count, but scoring
+// changes can replace members without changing that count. Require each
+// selected fork exactly once before restoring its novelty and cluster.
+func assignmentsMatchCandidates(assignments []Assignment, candidates []EnrichedFork) bool {
+	if len(assignments) != len(candidates) {
+		return false
+	}
+	remaining := make(map[string]struct{}, len(candidates))
+	for i := range candidates {
+		remaining[candidates[i].T1.ID] = struct{}{}
+	}
+	for _, a := range assignments {
+		if _, ok := remaining[a.ForkID]; !ok {
+			return false
+		}
+		delete(remaining, a.ForkID)
+	}
+	return true
 }
 
 // applyAssignmentsToForks writes ClusterID / ClusterLabel / NoveltyScore /

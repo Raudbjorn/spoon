@@ -175,7 +175,7 @@ Nouns and verbs:
         --shortlist-rule / --eb defaults.
         --rank-prob wraps the live report with rankProbability, the top 200
         forks' rank distributions under shared component weight changes.
-  forks export <repo> [--format json|ndjson] [--out FILE|-] [forks list selection flags]
+  forks export <repo> [--format json|ndjson] [--out FILE|-] [--topic-idf PATH] [forks list selection flags]
         Write a TUI-compatible JSON document for offline evaluation, or one
         fork per NDJSON line. Use -o FILE to save the output instead of stdout.
   forks list <repo|topic:NAME> [--tier 1|2|3] [--top N] [--budget N] [--shortlist N] [--shortlist-rule expected|membership] [--rank-diagnostics] [--eb [--prior-scale F]] [--bot-allowlist L] [--refresh|--no-cache] [--csv] [--forge github|gitlab] [--forge-host H]
@@ -185,7 +185,7 @@ Nouns and verbs:
                     [--related-discovery] (search public GitHub history via commit search and local Git)
                     [--no-batch-compare] [--no-tree-commit-info]
                     [--no-cluster] [--cluster-top N] [--cluster-epsilon F] [--cluster-min-size N]
-                    [--no-embed] [--heat-weights W] [--strict-mdg] [--full-mdg] [--no-mdg]
+                    [--no-embed] [--heat-weights W] [--topic-idf PATH] [--strict-mdg] [--full-mdg] [--no-mdg]
                     [--query "intent"] [--priors PATH] [--touching PATH]
                     [--sibling-sim | --no-sibling-sim] [--sibling-sim-mode MODE] [--owner-cache-ttl DUR]
                     [--topic-repos N] [--topic-lanes LIST] [--topic-lane-budget N]
@@ -240,6 +240,8 @@ Nouns and verbs:
         tree-commit-info page is consulted anonymously to skip compares
         for forks whose last commit touching the target equals upstream's;
         best-effort, off the API budgets. --no-tree-commit-info disables it.
+        --topic-idf PATH replaces the topic-IDF JSON table for this run.
+        The flag takes precedence over SPOON_TOPIC_IDF.
         topic:NAME evaluates the fork networks of the best repositories
         representing a GitHub topic (selection by stars + fork-network size +
         recency; cap with --topic-repos N, default 5). Each record gains an

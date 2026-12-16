@@ -145,7 +145,7 @@ func doForksList(args []string, stdout, stderr io.Writer, effective config.Effec
 
 func runForksList(ctx context.Context, verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	deps = deps.withDefaults()
-	var repo, botList string
+	var repo, botList, topicIDFPath string
 	var relatedRepos []string
 	relatedDiscovery := false
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
@@ -419,6 +419,12 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			}
 			topicLaneBudget = n
 			topicLaneBudgetSet = true
+		case "--topic-idf":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
+				return agentio.NewError(agentio.CodeBadInput, "--topic-idf requires a path", agentio.RemediationBadInput("forks", verb)).Emit(stderr)
+			}
+			i++
+			topicIDFPath = args[i]
 		case "--heat-weights":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--heat-weights requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -577,6 +583,11 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 	if repo == "" {
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
+	topicIDF, topicErr := heat.LoadTopicIDFOverride(topicIDFPath, env["SPOON_TOPIC_IDF"])
+	if topicErr != nil {
+		return agentio.NewError(agentio.CodeBadInput, topicErr.Error(), agentio.RemediationBadInput("forks", verb)).Emit(stderr)
+	}
+	opts.TopicIDF = topicIDF
 	if verb == "export" {
 		if csvMode || opts.Patterns || details.files || details.commits || details.changeUnits || strings.HasPrefix(repo, "topic:") || topicRepos != 0 {
 			return agentio.NewError(agentio.CodeBadInput, "forks export requires a single repository without CSV or list-only detail flags", agentio.RemediationBadInput("forks", verb)).Emit(stderr)

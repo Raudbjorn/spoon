@@ -1,5 +1,7 @@
 package heat
 
+import "maps"
+
 // Scorer is the shared scoring orchestrator used by both the TUI and spn
 // paths. It holds the percentile table (built after T1 completes), the fork
 // count, and the user's component weights.
@@ -7,6 +9,7 @@ type Scorer struct {
 	pctTable  *PercentileTable
 	forkCount int
 	weights   map[string]float64
+	topicIDF  TopicIDF
 }
 
 // NewScorer creates a Scorer from fork stats with default weights.
@@ -31,6 +34,13 @@ func NewScorerWeighted(stats []ForkStats, weights map[string]float64) *Scorer {
 		forkCount: len(stats),
 		weights:   w,
 	}
+}
+
+// WithTopicIDF returns a scorer with a private snapshot of the override.
+// Nil keeps the embedded corpus. No run changes another run's weights.
+func (s Scorer) WithTopicIDF(corpus TopicIDF) *Scorer {
+	s.topicIDF = maps.Clone(corpus)
+	return &s
 }
 
 // IsTinySet returns true if the fork count is below the percentile threshold.
@@ -67,6 +77,7 @@ func (s *Scorer) Finalize(result *HeatResult, forkID int64, penalty PenaltyInput
 		// low-recency penalty rather than feed it garbage.
 		penalty.RecencyPct = 1
 	}
+	penalty.topicIDF = s.topicIDF
 	ApplyPenalties(result, penalty, s.weights)
 }
 

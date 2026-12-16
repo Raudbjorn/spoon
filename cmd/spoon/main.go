@@ -73,6 +73,7 @@ func main() {
 	// turns it off. Embedding runs in-process — no external services involved.
 	noCluster := false
 	var heatWeights map[string]float64
+	var topicIDFPath string
 	maxTier := 3
 	clusterTop := 50
 	clusterEpsilon := 0.0 // 0.55 (lexical) unless set explicitly
@@ -127,6 +128,13 @@ func main() {
 			}
 			i++
 			forgeHost = args[i]
+		case "--topic-idf":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
+				fmt.Fprintln(os.Stderr, "Error: --topic-idf requires a path")
+				os.Exit(1)
+			}
+			i++
+			topicIDFPath = args[i]
 		case "--heat-weights":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --heat-weights requires a value")
@@ -237,6 +245,11 @@ func main() {
 		}
 	}
 
+	topicIDF, err := heat.LoadTopicIDFOverride(topicIDFPath, env["SPOON_TOPIC_IDF"])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	tuiContext, err := resolveTUIContextWithNoColor(effective, noColor)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -316,7 +329,7 @@ func main() {
 		WithEffective(effective).
 		WithActionDeps(settingsActionDeps(env))
 	m := tui.NewModelWithCluster(provider, auth, repoArg, refresh, tuiClusterOpts).
-		WithHeatWeights(heatWeights).WithMaxTier(maxTier).WithStore(db).
+		WithHeatWeights(heatWeights).WithTopicIDF(topicIDF).WithMaxTier(maxTier).WithStore(db).
 		WithQueryScorer(tuiQueryScorer(db, effective, env)).WithTheme(tuiContext).WithSettings(settingsModel)
 	p := tea.NewProgram(m, tea.WithAltScreen())
 
@@ -472,6 +485,7 @@ Flags:
   --related-discovery     Search for public GitHub repositories with shared ancestry.
                           Uses the GitHub commit index and local Git (off by default).
   --refresh, --no-cache    Bypass cache (re-fetch all data)
+  --topic-idf path         Replace the topic-IDF JSON table (env SPOON_TOPIC_IDF)
   --heat-weights path      Path to JSON weight override file
   --tier N                 Max enrichment tier 1-3 (default 3). 1 fetches no
                            compares at all; 2 skips lone-wolf scoring. Cycled

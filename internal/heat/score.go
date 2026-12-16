@@ -175,6 +175,7 @@ type PenaltyInput struct {
 	// ParentTopics is the parent's topic set; nil/empty disables the
 	// P1 deviation comparison (we have no reference to compare against).
 	ParentTopics []string
+	topicIDF     TopicIDF // Set by the run scorer. Nil selects the embedded topic corpus.
 	// OwnerProfile is the fork-owner's farmer signal (P3). Nil means
 	// "no signal" — the fetch was skipped, failed, or the provider
 	// does not implement the owner-profile path. A profile whose

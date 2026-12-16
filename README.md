@@ -463,6 +463,27 @@ skip the percentile trust (too few samples).
 Override component weights with `--heat-weights path/to/weights.json`
 (each value in `[0.0, 2.0]`; works on both `spoon` and `spn forks list`).
 
+### Topic specificity
+
+`spoon`, `spn forks list` and `spn forks export` use the embedded [topic IDF table](internal/heat/topicidf.json)
+when comparing forks with work ahead and topics on both repositories.
+The `topic_tag` penalty can deduct up to five points for a higher average
+topic specificity than upstream and two more for a long list of generic tags.
+
+To replace the table for a run, use `--topic-idf PATH` or set
+`SPOON_TOPIC_IDF` to a file path. The flag wins. For example, a file can contain
+
+```json
+{"compiler": 2.3, "llvm": 4.8, "zig": 5.1}
+```
+
+Use a nonempty UTF-8 JSON object with unique topic names and nonnegative
+numeric values, in a regular file up to 4 MiB. Topic names match exactly.
+Scores use values clamped to 1 through 8 and assign 1 to missing topics.
+Invalid overrides stop the command before fetching repositories.
+A custom table can change which forks qualify for clustering, so these runs
+neither reuse nor overwrite cached cluster assignments.
+
 ## Curated priors (`--priors`)
 
 Bias the ordering toward a subsystem you care about — without hiding any fork
