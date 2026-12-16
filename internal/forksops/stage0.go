@@ -1,6 +1,7 @@
 package forksops
 
 import (
+	"context"
 	"sort"
 	"sync/atomic"
 
@@ -33,14 +34,14 @@ type Stage0Hooks struct {
 	Cap         int
 	Budget      *atomic.Int64
 	Embed       func()
-	Compare     func(id string) error
-	CommitFiles func(id string) error
+	Compare     func(ctx context.Context, id string) error
+	CommitFiles func(ctx context.Context, id string) error
 }
 
 // Stage0 selects a deterministic shortlist. It does not rank and it does not
 // embed. Compare and commit-file hooks run only for forks that survive the
 // cheap filter and the cap.
-func Stage0(cands []Stage0Candidate, hooks Stage0Hooks) (kept, skipped []Stage0Row, compareCalls, commitFileCalls int) {
+func Stage0(ctx context.Context, cands []Stage0Candidate, hooks Stage0Hooks) (kept, skipped []Stage0Row, compareCalls, commitFileCalls int) {
 	capN := hooks.Cap
 	if capN <= 0 {
 		capN = Stage0DefaultCap
@@ -57,9 +58,13 @@ func Stage0(cands []Stage0Candidate, hooks Stage0Hooks) (kept, skipped []Stage0R
 			skipped = append(skipped, Stage0Row{ID: c.ID, LineageRoot: c.LineageRoot, Reason: "cap"})
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			skipped = append(skipped, Stage0Row{ID: c.ID, LineageRoot: c.LineageRoot, Reason: err.Error()})
+			continue
+		}
 		if hooks.Compare != nil {
 			compareCalls++
-			if err := hooks.Compare(c.ID); err != nil {
+			if err := hooks.Compare(ctx, c.ID); err != nil {
 				skipped = append(skipped, Stage0Row{ID: c.ID, LineageRoot: c.LineageRoot, Reason: err.Error()})
 				continue
 			}
@@ -70,7 +75,7 @@ func Stage0(cands []Stage0Candidate, hooks Stage0Hooks) (kept, skipped []Stage0R
 				continue
 			}
 			commitFileCalls++
-			if err := hooks.CommitFiles(c.ID); err != nil {
+			if err := hooks.CommitFiles(ctx, c.ID); err != nil {
 				skipped = append(skipped, Stage0Row{ID: c.ID, LineageRoot: c.LineageRoot, Reason: err.Error()})
 				continue
 			}
