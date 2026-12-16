@@ -1,19 +1,19 @@
 package cluster
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-// SchemaVersion is the current on-disk schema version. Bump when the
-// ClusterCache shape or evidence requirements invalidate older files. Version 4
-// rejects assignments and labels derived from unvalidated web patches, including
-// caches left behind by stores that already completed SQL migration 8. All older
-// JSON caches recompute once because those stores erased the affected repo set.
-const SchemaVersion = 4
+// Version 5 requires the selected comparisons as well as the configuration.
+// Earlier assignments could survive a retry that filled in a missing diff.
+const SchemaVersion = 5
 
 // cacheTTL is the maximum age of a cached cluster result before it is
 // considered stale.
@@ -22,19 +22,48 @@ const cacheTTL = 24 * time.Hour
 // ClusterCache is the serialized output of a clustering pass for a single
 // upstream repository. Stored as JSON.
 type ClusterCache struct {
-	SchemaVersion     int          `json:"schemaVersion"`
-	ComputedAt        time.Time    `json:"computedAt"`
-	EmbedderModel     string       `json:"embedderModel"`
-	EmbedderEndpoint  string       `json:"embedderEndpoint"`
-	ConfigFingerprint string       `json:"configFingerprint"`
-	Provider          string       `json:"provider"`
-	Owner             string       `json:"owner"`
-	Repo              string       `json:"repo"`
-	Epsilon           float64      `json:"epsilon"`
-	MinClusterSize    int          `json:"minClusterSize"`
-	TopM              int          `json:"topM"`
-	Clusters          []Cluster    `json:"clusters"`
-	Assignments       []Assignment `json:"assignments"`
+	SchemaVersion         int          `json:"schemaVersion"`
+	ComputedAt            time.Time    `json:"computedAt"`
+	EmbedderModel         string       `json:"embedderModel"`
+	EmbedderEndpoint      string       `json:"embedderEndpoint"`
+	ComparisonFingerprint string       `json:"comparisonFingerprint"`
+	ConfigFingerprint     string       `json:"configFingerprint"`
+	Provider              string       `json:"provider"`
+	Owner                 string       `json:"owner"`
+	Repo                  string       `json:"repo"`
+	Epsilon               float64      `json:"epsilon"`
+	MinClusterSize        int          `json:"minClusterSize"`
+	TopM                  int          `json:"topM"`
+	Clusters              []Cluster    `json:"clusters"`
+	Assignments           []Assignment `json:"assignments"`
+}
+
+// Keep row order and heat out of the digest. A retry can change the
+// comparison without moving a fork into or out of the selected set.
+func comparisonFingerprint(host string, candidates []EnrichedFork) string {
+	rows := make([]string, 0, len(candidates))
+	for _, f := range candidates {
+		h := sha256.New()
+		fmt.Fprintf(h, "fork %q %q %q %q\n", f.T1.ID, f.T1.DefaultBranch, f.T1.DefaultTipSHA, f.T1.Language)
+		if t := f.T2; t != nil {
+			fmt.Fprintf(h, "compare %t %q %q %q %q %q %q %q %d %d %d\n", t.Performed, t.BaselineRepo, t.BaselineBranch,
+				t.UpstreamHeadSHA, t.ComparedBranch, t.ActiveBranch, t.BaseSHA, t.HeadSHA, t.AheadCount, t.BehindCount, t.MNA)
+			for _, d := range t.Diffs {
+				fmt.Fprintf(h, "file %q %q %d %d %x\n", d.Path, d.PreviousPath, d.Additions, d.Deletions, sha256.Sum256([]byte(d.Patch)))
+			}
+			for _, c := range t.Commits {
+				fmt.Fprintf(h, "commit %q %x\n", c.SHA, sha256.Sum256([]byte(c.Message)))
+			}
+		}
+		rows = append(rows, string(h.Sum(nil)))
+	}
+	sort.Strings(rows)
+	h := sha256.New()
+	fmt.Fprintf(h, "host %q\n", host)
+	for _, row := range rows {
+		h.Write([]byte(row))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // CachePath returns the canonical cache location for a cluster result:

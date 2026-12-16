@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/tui/theme"
 )
@@ -299,5 +300,27 @@ func TestFailedRefreshHonorsOnlyNewNegativeEvidence(t *testing.T) {
 		if row.RelationshipInvalidated != tc.invalid || row.Enriched == tc.invalid || (row.Divergence == nil) != tc.invalid || (m.acquisition.Related[0].Status == "changed") != tc.invalid {
 			t.Fatalf("status %s, observed %v: inconsistent retained evidence", tc.status, tc.observed)
 		}
+	}
+}
+
+func TestLateSweepWriteCannotReplaceNewList(t *testing.T) {
+	m := refreshModel(t)
+	m.db, _ = documentStore(t)
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	m.forks = m.forks[:1]
+	m.forks[0].Fork.Name = "tool"
+	_, late := m.handleBranchDivergence(branchDivergenceMsg{fingerprints: map[string]string{"alice/tool": "before"}})
+	m.doRefresh()
+	m.parent.DefaultBranch = "next"
+	m.forks[0].Fork.BranchFingerprint = "after"
+	fresh := m.persistForkList()
+	for _, cmd := range []func() tea.Msg{fresh, late} {
+		if msg := cmd(); msg != nil {
+			t.Fatalf("write: %v", msg)
+		}
+	}
+	snap, err := m.db.LoadRepoSnapshot(t.Context(), "github", "github.com", "owner", "repo")
+	if err != nil || snap == nil || len(snap.Forks) != 1 || snap.Parent.DefaultBranch != "next" || snap.Forks[0].T1.BranchFingerprint != "after" {
+		t.Fatalf("late write replaced the newer snapshot: %v", err)
 	}
 }

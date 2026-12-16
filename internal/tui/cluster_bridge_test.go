@@ -381,3 +381,29 @@ func TestInteractiveRefreshDoesNotFollowRepositorySwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterCacheRejectsReplacedComparison(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	g := clusterGate{entered: make(chan struct{}, 6)}
+	m := clusterRefreshModel(g)
+	m.forks[0].T2 = nil
+	start := m.maybeStartClusterPipeline()
+	m.forks[0].T2 = clusterRefreshModel(g).forks[0].T2
+	start()
+	m.handleClusterResult((<-m.clusterMsgs).(clusterResultMsg))
+	if m.clusterStatus != "skipped" || len(g.entered) != 1 {
+		t.Fatal("expected a stale result after the retry")
+	}
+	for _, tc := range []struct {
+		path  string
+		calls int
+	}{{"feat/core.go", 2}, {"feat/core.go", 2}, {"feat/changed.go", 3}} {
+		reopened := clusterRefreshModel(g)
+		reopened.forks[0].T2.Diffs[0].Path = tc.path
+		reopened.maybeStartClusterPipeline()()
+		msg := (<-reopened.clusterMsgs).(clusterResultMsg)
+		if msg.Err != nil || msg.Skip != nil || len(g.entered) != tc.calls {
+			t.Fatalf("path %s: calls %d, want %d, skip %v err %v", tc.path, len(g.entered), tc.calls, msg.Skip, msg.Err)
+		}
+	}
+}

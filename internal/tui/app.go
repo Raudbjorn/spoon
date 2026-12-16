@@ -196,13 +196,15 @@ type Model struct {
 	patchSeq int
 
 	// Enrichment
-	enriching    bool
-	enrichDone   int
-	enrichTotal  int
-	enrichCtx    context.Context
-	enrichCancel context.CancelFunc
-	sweepCtx     context.Context
-	sweepCancel  context.CancelFunc
+	enriching       bool
+	enrichDone      int
+	enrichTotal     int
+	enrichCtx       context.Context
+	enrichCancel    context.CancelFunc
+	sweepCtx        context.Context
+	sweepCancel     context.CancelFunc
+	listWriteCancel context.CancelFunc
+	listWriteSlot   chan struct{}
 
 	// tierCeiling is the user's maximum enrichment tier, cycled by `c`.
 	// It is a pointer to an atomic rather than a plain int because
@@ -1612,9 +1614,29 @@ func (m *Model) persistForkList() tea.Cmd {
 		attachDocument(&snap, f)
 		snaps = append(snaps, snap)
 	}
-	db := m.db
+	// Each snapshot includes all prior sweeps. Drop superseded commands
+	// before BEGIN and let a transaction already running finish first.
+	if m.listWriteCancel != nil {
+		m.listWriteCancel()
+	}
+	ctx, cancel := context.WithCancel(m.sweepContext())
+	m.listWriteCancel = cancel
+	if m.listWriteSlot == nil {
+		m.listWriteSlot = make(chan struct{}, 1)
+	}
+	db, slot := m.db, m.listWriteSlot
 	return func() tea.Msg {
-		if err := db.UpsertSnapshots(context.Background(), snaps); err != nil {
+		defer cancel()
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return nil
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := db.UpsertSnapshots(context.WithoutCancel(ctx), snaps); err != nil {
 			return errMsg{err: fmt.Errorf("persist fork list: %w", err)}
 		}
 		return nil

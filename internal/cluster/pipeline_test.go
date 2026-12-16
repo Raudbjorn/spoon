@@ -676,18 +676,19 @@ func TestRunPipeline_CacheBypassedByThreshold(t *testing.T) {
 		t.Fatalf("Fingerprint: %v", err)
 	}
 	if err := SaveCache(ClusterCache{
-		SchemaVersion:     SchemaVersion,
-		ComputedAt:        time.Now().UTC(),
-		EmbedderModel:     embed.BuiltinModelName,
-		ConfigFingerprint: fingerprint,
-		Provider:          "github",
-		Owner:             "up",
-		Repo:              "stream",
-		Epsilon:           0.6,
-		MinClusterSize:    3,
-		TopM:              10,
-		Clusters:          []Cluster{{ID: "cached", Members: members}},
-		Assignments:       assignments,
+		SchemaVersion:         SchemaVersion,
+		ComputedAt:            time.Now().UTC(),
+		EmbedderModel:         embed.BuiltinModelName,
+		ComparisonFingerprint: comparisonFingerprint("", forks),
+		ConfigFingerprint:     fingerprint,
+		Provider:              "github",
+		Owner:                 "up",
+		Repo:                  "stream",
+		Epsilon:               0.6,
+		MinClusterSize:        3,
+		TopM:                  10,
+		Clusters:              []Cluster{{ID: "cached", Members: members}},
+		Assignments:           assignments,
 	}); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
