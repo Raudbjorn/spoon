@@ -94,10 +94,8 @@ func waitForClusterMsg(ch <-chan tea.Msg, ctx context.Context) tea.Cmd {
 
 // maybeStartClusterPipeline returns a tea.Cmd that launches the cluster
 // pipeline in a background goroutine, or nil when clustering is disabled,
-// already run, or there is nothing to cluster. The returned Cmd performs
-// the pipeline-launch synchronously inside the Bubble Tea worker pool but
-// the heavy lifting happens in a spawned goroutine that pushes results
-// onto m.clusterMsgs.
+// already run, or there is nothing to cluster. The returned command runs in
+// Bubble Tea's worker and publishes to m.clusterMsgs.
 func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 	if m == nil {
 		return nil
@@ -138,8 +136,15 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 		result.forks = append(result.forks, cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: &h})
 	}
 
+	ctx := m.lifecycleCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	m.clusterCancel = cancel
 	return func() tea.Msg {
-		go runTUIClusterPipeline(provider, parent, owner, repoName, opts, result, out)
+		defer cancel()
+		runTUIClusterPipeline(ctx, provider, parent, owner, repoName, opts, result, out)
 		return nil
 	}
 }
@@ -149,6 +154,7 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 // pushed onto `out` as a clusterResultMsg so the Update loop can apply
 // them.
 func runTUIClusterPipeline(
+	ctx context.Context,
 	provider forge.Forge,
 	parent forge.ParentData,
 	owner, repoName string,
@@ -164,7 +170,7 @@ func runTUIClusterPipeline(
 		Forks:         result.forks,
 	}
 	if ghp, ok := provider.(*gh.GHProvider); ok {
-		auth, _ := ghp.Auth(context.Background())
+		auth, _ := ghp.Auth(ctx)
 		inputs.Host = auth.Host
 		if client := ghp.Client(); client != nil {
 			inputs.TreeSource = &gh.TreeSourceForRepo{Client: client, Ref: parent.DefaultBranch}
@@ -203,7 +209,7 @@ func runTUIClusterPipeline(
 		CentralityHeadSHA: pin,
 		StrictMDG:         opts.StrictMDG,
 	}
-	result.Skip, result.Err = cluster.RunPipeline(context.Background(), pipelineOpts, inputs, &silentWriter{})
+	result.Skip, result.Err = cluster.RunPipeline(ctx, pipelineOpts, inputs, &silentWriter{})
 	send(out, result)
 }
 

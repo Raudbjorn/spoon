@@ -248,7 +248,7 @@ type Model struct {
 	// so a suggested filename could not be corrected — every keystroke landed
 	// after ".json".
 	exportCursor int
-	exportForks  []ScoredFork // forks staged for export (nil = export all)
+	exportMarked bool // Select rows at submission, together with listing and rank evidence.
 
 	// Cluster pipeline
 	// Topic picker state (topic mode).
@@ -258,6 +258,7 @@ type Model struct {
 
 	listSeq           int // Identifies the current fork list across refreshes.
 	clusterOpts       ClusterOptions
+	clusterCancel     context.CancelFunc
 	clusterRan        bool         // true after the pipeline has been kicked off
 	clusterStatus     string       // "pending", "running", "skipped: <reason>", "done"
 	clusterSkipReason string       // human-readable skip reason when clusters were skipped
@@ -1671,8 +1672,10 @@ func (m *Model) fetchForks() tea.Cmd {
 }
 
 func (m *Model) doRefresh() tea.Cmd {
+	if m.loading {
+		return nil
+	}
 	m.refresh = true
-	m.cancelEnrichment()
 	// m.forks and m.parent are NOT wiped here. startFetch is conditional on
 	// m.refresh and keeps the existing list visible during the round-trip;
 	// wiping here would race the wipe in startFetch and pull the rug out
@@ -1715,6 +1718,13 @@ func (m *Model) scoreForks(forks []forge.T1Data) {
 	stats := makeTUIStats(live, now)
 	m.scorer = heat.NewScorerWeighted(stats, m.heatWeights).WithTopicIDF(m.topicIDF)
 
+	// Results can have arrived after refresh started but before this list replaced the old one.
+	m.cancelEnrichment()
+	if m.clusterCancel != nil {
+		m.clusterCancel()
+		m.clusterCancel = nil
+	}
+	m.clusterRan = false
 	m.listSeq++
 	m.clusterStatus, m.clusterSkipReason = "", ""
 	m.forks = make([]ScoredFork, 0, len(live))

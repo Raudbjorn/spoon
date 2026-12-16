@@ -282,7 +282,8 @@ func TestMarksSurviveFilterAndExportIgnoresIt(t *testing.T) {
 	}
 	_, _ = m.handleTableKey("e")
 	found := false
-	for _, sf := range m.exportForks {
+	// Read the same selection used when the path is submitted.
+	for _, sf := range m.exportRows() {
 		if sf.Fork.ID == "alice/tool" {
 			found = true
 		}

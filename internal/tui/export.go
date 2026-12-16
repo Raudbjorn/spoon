@@ -257,44 +257,41 @@ func (m *Model) defaultExportPath() string {
 		repoName, time.Now().Format("2006-01-02"))
 }
 
-// promptExportMarked stages marked forks and shows the path prompt.
 func (m *Model) promptExportMarked() tea.Cmd {
-	if m.parent == nil {
-		return nil
-	}
-
-	var toExport []ScoredFork
-	for _, f := range m.forks {
-		if f.Marked {
-			toExport = append(toExport, f)
-		}
-	}
-	if len(toExport) == 0 {
+	if m.markedCount() == 0 {
 		m.errMsg = "No forks marked - use Space to mark, then e to export"
 		m.errMsgTime = time.Now()
 		return nil
 	}
+	return m.promptExport(true)
+}
 
-	m.exportForks = toExport
+func (m *Model) promptExportAll() tea.Cmd {
+	return m.promptExport(false)
+}
+
+func (m *Model) promptExport(marked bool) tea.Cmd {
+	if m.parent == nil || len(m.forks) == 0 {
+		return nil
+	}
+	m.exportMarked = marked
 	m.exportPath = m.defaultExportPath()
 	m.exportCursor = len([]rune(m.exportPath))
 	m.view = viewExportPath
 	return nil
 }
 
-// promptExportAll stages all forks and shows the path prompt.
-func (m *Model) promptExportAll() tea.Cmd {
-	if m.parent == nil || len(m.forks) == 0 {
-		return nil
+func (m Model) exportRows() []ScoredFork {
+	if !m.exportMarked {
+		return slices.Clone(m.forks)
 	}
-
-	toExport := make([]ScoredFork, len(m.forks))
-	copy(toExport, m.forks)
-	m.exportForks = toExport
-	m.exportPath = m.defaultExportPath()
-	m.exportCursor = len([]rune(m.exportPath))
-	m.view = viewExportPath
-	return nil
+	var rows []ScoredFork
+	for i := range m.forks {
+		if m.forks[i].Marked {
+			rows = append(rows, m.forks[i])
+		}
+	}
+	return rows
 }
 
 // handleExportPathKey handles input in the export path prompt.
@@ -307,12 +304,15 @@ func (m *Model) handleExportPathKey(key string, typed string) (tea.Model, tea.Cm
 			m.view = viewTable
 			return m, nil
 		}
-		cmd := m.doExport(m.exportForks, path)
-		m.exportForks = nil
 		m.view = viewTable
-		return m, cmd
+		rows := m.exportRows()
+		if len(rows) == 0 {
+			m.errMsg = "No selected repositories remain to export"
+			m.errMsgTime = time.Now()
+			return m, nil
+		}
+		return m, m.doExport(rows, path)
 	case keymap.Back:
-		m.exportForks = nil
 		m.view = viewTable
 	default:
 		m.exportPath, m.exportCursor, _ = lineEdit(m.exportPath, m.exportCursor, action, typed)
@@ -324,7 +324,10 @@ func (m *Model) handleExportPathKey(key string, typed string) (tea.Model, tea.Cm
 func (m Model) viewExportPath() string {
 	var b strings.Builder
 	b.WriteString("\n")
-	count := len(m.exportForks)
+	count := len(m.forks)
+	if m.exportMarked {
+		count = m.markedCount()
+	}
 	b.WriteString(fmt.Sprintf("  Exporting %d fork(s) to JSON\n", count))
 	// Export deliberately ignores the filter -- marks are global and `E` means
 	// all forks -- so say so here, where the user can still back out, rather

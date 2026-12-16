@@ -418,4 +418,61 @@ func TestRelatedClusterResultHonorsCurrentComparisons(t *testing.T) {
 	if _, pump := m.handleClusterResult(result); pump == nil || m.clusterStatus == "done" || m.forks[0].Heat.ClusterID != "" {
 		t.Fatal("stale result affected a refreshed list or stopped the pump")
 	}
+	if m.maybeStartClusterPipeline() == nil {
+		t.Fatal("fresh list still latched to previous clustering run")
+	}
+}
+
+func TestRelatedReplacementDropsBufferedCompare(t *testing.T) {
+	m := queueTestModel(&orderFakeForge{tierFakeForge: tierFakeForge{headroom: 1}})
+	m.input = "owner/repo"
+	m.doRefresh()
+	if m.doRefresh() != nil {
+		t.Error("started overlapping refresh")
+	}
+	row := forge.T1Data{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "a"}}
+	m.handleForksFetched(forksFetchedMsg{forks: []forge.T1Data{row}})
+	defer m.enrichCancel()
+	first := m.enrichCtx
+	m.pendingUpdates = []tier2ResultMsg{{forkID: row.ID, t2: forge.T2Data{RelationshipInvalidated: true}}}
+	row.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "b"}
+	m.handleForksFetched(forksFetchedMsg{forks: []forge.T1Data{row}})
+	defer m.cancelEnrichment()
+	m.processPendingUpdates()
+	if first.Err() == nil || m.enrichDone != 0 || m.forks[0].RelationshipInvalidated {
+		t.Fatal("old work crossed into new list")
+	}
+}
+
+func TestRelatedExportUsesSubmissionEvidence(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		m := movementModel(2)
+		f := &m.forks[0]
+		f.Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+		f.Marked, f.Enriched = true, true
+		f.T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+		m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: f.Fork.ID, Status: "verified"}}}
+		if marked {
+			m.promptExportMarked()
+		} else {
+			m.promptExportAll()
+		}
+		m.invalidateRelated(0, forge.T2Data{RelationshipInvalidated: true})
+		m.exportPath = filepath.Join(t.TempDir(), "out.json")
+		_, cmd := m.handleExportPathKey("enter", "")
+		if msg := cmd().(exportDoneMsg); msg.err != nil {
+			t.Fatal(msg.err)
+		}
+		raw, err := os.ReadFile(m.exportPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data ExportData
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		if len(data.Forks) == 0 || marked != (len(data.Forks) == 1) || data.Listing.Related[0].Status != "changed" || !data.Forks[0].RelationshipInvalidated || data.Forks[0].Enriched || data.Forks[0].Divergence != nil {
+			t.Fatalf("inconsistent submitted export, marked=%t", marked)
+		}
+	}
 }

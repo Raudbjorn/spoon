@@ -468,6 +468,16 @@ func (m Model) tableLegends() string {
 	return strings.Join(parts, "  ")
 }
 
+func (m Model) markedCount() int {
+	marked := 0
+	for _, fork := range m.forks {
+		if fork.Marked {
+			marked++
+		}
+	}
+	return marked
+}
+
 func (m Model) nativeForkCount() int {
 	n := len(m.forks)
 	for i := range m.forks {
@@ -605,13 +615,7 @@ func (m Model) renderStatusBar() string {
 	} else if source := m.auth.CredentialSource(); source != "" {
 		appendTail(6, "Auth: "+source)
 	}
-	marked := 0
-	for _, fork := range m.forks {
-		if fork.Marked {
-			marked++
-		}
-	}
-	if marked > 0 {
+	if marked := m.markedCount(); marked > 0 {
 		appendTail(5, fmt.Sprintf("%d marked", marked))
 	}
 
