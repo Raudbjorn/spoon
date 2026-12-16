@@ -133,6 +133,7 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 
 type detailOptions struct {
 	changeUnits bool
+	atlasView   bool
 	seed        string
 	files       bool
 	commits     bool
@@ -237,6 +238,9 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			opts.Patterns = true
 		case "--change-units":
 			details.changeUnits = true
+		case "--view=atlas":
+			details.atlasView = true
+			noEmbed = true
 		case "--files":
 			details.files = true
 		case "--commits":
@@ -614,6 +618,9 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 	}
 	if details.changeUnits && csvMode {
 		return agentio.NewError(agentio.CodeBadInput, "--change-units requires NDJSON output", "Drop --csv.").Emit(stderr)
+	}
+	if details.atlasView && csvMode {
+		return agentio.NewError(agentio.CodeBadInput, "--view=atlas requires JSON output", "Drop --csv.").Emit(stderr)
 	}
 	if botList != "" {
 		opts.BotAllowlist = map[string]bool{}
@@ -1014,6 +1021,7 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 	degraded, total := 0, 0
 	storeWarned := false
 	truncWarned := false
+	var atlasRows []forksops.Result
 	for r := range ch {
 		if r.ClusterSkip != nil {
 			if r.ClusterSkip.Code == "mdg_unavailable" {
@@ -1047,12 +1055,19 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			continue
 		}
 		var err error
-		if verb == "export" {
+		if details.atlasView {
+			atlasRows = append(atlasRows, r)
+		} else if verb == "export" {
 			err = export.add(stdout, auth, r)
 		} else {
 			err = emitForkRecord(stdout, r, details, "")
 		}
 		if err != nil {
+			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
+		}
+	}
+	if details.atlasView {
+		if err := writeAtlasView(stdout, atlasRows); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2216,6 +2231,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 	degraded, total := 0, 0
 	storeWarned := false
 	truncWarned := false
+	var atlasRows []forksops.Result
 	for r := range ch {
 		if r.ClusterSkip != nil {
 			emitClusterWarning(stderr, r.ClusterSkip)
@@ -2244,7 +2260,16 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		if !shouldEmitFork(opts, r) {
 			continue
 		}
+		if details.atlasView {
+			atlasRows = append(atlasRows, r)
+			continue
+		}
 		if err := emitForkRecord(stdout, r, details, upstream); err != nil {
+			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
+		}
+	}
+	if details.atlasView {
+		if err := writeAtlasView(stdout, atlasRows); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}

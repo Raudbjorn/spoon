@@ -102,6 +102,13 @@ func TestChangeUnitsOutput(t *testing.T) {
 	check(false, 0)
 }
 
+func TestAtlasViewRejectsCSV(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := runForksWith([]string{"list", "o/r", "--csv", "--view=atlas"}, &out, &errOut); code != 2 || out.Len() != 0 || !json.Valid(errOut.Bytes()) || !bytes.Contains(errOut.Bytes(), []byte("bad_input")) {
+		t.Fatalf("%d %q %q", code, out.String(), errOut.String())
+	}
+}
+
 func TestChangeUnitsRejectCSV(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := runForksWith([]string{"list", "o/r", "--csv", "--change-units"}, &out, &errOut); code != 2 || out.Len() != 0 || !json.Valid(errOut.Bytes()) || !bytes.Contains(errOut.Bytes(), []byte("bad_input")) || !bytes.Contains(errOut.Bytes(), []byte("requires NDJSON")) {
