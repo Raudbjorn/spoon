@@ -301,6 +301,15 @@ func clusterRecord(c Cluster, id string) map[string]any {
 			novel += n
 		}
 	}
+	var paths []string
+	for _, u := range c.Units {
+		for _, op := range u.FileOps {
+			if op.HeadPath != "" {
+				paths = append(paths, op.HeadPath)
+			}
+		}
+	}
+	ev := ScanEvidence(paths)
 	return map[string]any{
 		"type":               "fork_cluster",
 		"cluster_id":         id,
@@ -315,6 +324,7 @@ func clusterRecord(c Cluster, id string) map[string]any {
 		"diff_source":        diffSource(c),
 		"loc":                map[string]int{"novel": novel, "upstream_sync": sync, "docs_only": docs, "artifact": len(c.FilteredPaths)},
 		"filtered_artifacts": artifactGroups(c.FilteredPaths),
+		"evidence":           map[string]bool{"has_tests": ev.HasTests, "has_docs": ev.HasDocs, "has_bench": ev.HasBench},
 		"signal_score":       signal(c),
 	}
 }
