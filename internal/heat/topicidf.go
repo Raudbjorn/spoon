@@ -200,7 +200,10 @@ func ComputeTopicTagFitness(forkTopics, parentTopics []string, p PenaltyInput) f
 	if p.AheadAllBranches <= 0 {
 		return 0
 	}
-	corpus := LoadTopicIDF()
+	corpus := p.topicIDF
+	if corpus == nil {
+		corpus = LoadTopicIDF()
+	}
 	dev := corpus.deviation(forkTopics, parentTopics)
 	penalty := -5 * (dev / 0.5) // -5 at full deviation, 0 at threshold
 	if bonus := corpus.spammyBonus(forkTopics); bonus > 0 {

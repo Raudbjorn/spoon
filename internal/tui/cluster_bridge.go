@@ -126,6 +126,8 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 		return nil
 	}
 	opts := m.clusterOpts
+	// A topic override can change which forks qualify for clustering.
+	opts.DisableCache = opts.DisableCache || m.topicIDF != nil
 	out := m.clusterMsgs
 	forksRef := m.forks
 

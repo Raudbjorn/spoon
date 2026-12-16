@@ -2034,3 +2034,43 @@ func TestStreamBatchRespectsReserveAndServesCache(t *testing.T) {
 		})
 	}
 }
+
+func TestTopicIDFBypassesDefaultClusterAssignments(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	now := time.Now().UTC()
+	provider := &fakeForge{parent: forge.ParentData{DefaultBranch: "main", Topics: []string{"upstream-fixture"}, PushedAt: now.Add(-time.Hour)}, concurrency: 1, t2: map[string]forge.T2Data{}}
+	// Eleven otherwise identical forks compete for ten slots. A topic penalty
+	// should displace one member without replacing the cached default selection.
+	for i := range 11 {
+		owner := fmt.Sprintf("fixture-%02d", i)
+		id := owner + "/r"
+		provider.forks = append(provider.forks, forge.T1Data{ID: id, Owner: owner, Name: "r", Stars: 20, DefaultBranch: "main", Topics: []string{owner}, PushedAt: now})
+		provider.t2[id] = forge.T2Data{Performed: true, AheadCount: 10, MNA: 100, Diffs: []forge.FileDiff{{Path: "src/a.go", Additions: 3}}}
+	}
+	run := func(corpus heat.TopicIDF) []string {
+		t.Helper()
+		opts := Options{Tier: 2, TopicIDF: corpus, Now: func() time.Time { return now }, Cluster: ClusterOptions{Enabled: true, TopN: 10, MinClusterSize: 3}}
+		ch, err := Stream(t.Context(), provider, "up", "r", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var owners []string
+		for row := range ch {
+			if row.Heat.ClusterID != "" {
+				owners = append(owners, row.Fork.Owner)
+			}
+		}
+		slices.Sort(owners)
+		if len(owners) != 10 {
+			t.Fatalf("expected ten cluster members, got %v", owners)
+		}
+		return owners
+	}
+	baseline := run(nil)
+	if got := run(heat.TopicIDF{baseline[0]: 4}); slices.Contains(got, baseline[0]) {
+		t.Fatalf("reused default membership after topic penalty: %v", got)
+	}
+	if got := run(nil); !slices.Equal(got, baseline) {
+		t.Fatalf("overwrote the default cluster membership: %v -> %v", baseline, got)
+	}
+}

@@ -32,6 +32,7 @@ type Options struct {
 	TopN         int
 	BotAllowlist map[string]bool
 	HeatWeights  map[string]float64
+	TopicIDF     heat.TopicIDF // Optional replacement for the embedded topic corpus.
 
 	// Now is an optional run clock. Nil uses time.Now. Callers that need
 	// reproducible stream records may supply one fixed instant.
@@ -461,6 +462,9 @@ type Error struct {
 // cluster pipeline runs over the batch, and each Result is then emitted with
 // its cluster fields populated. See Options.Cluster for the trade-off rationale.
 func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts Options) (<-chan Result, error) {
+	// A custom topic penalty can change the top-N candidates even when the
+	// repo, model and cluster configuration all match a previous run.
+	opts.Cluster.DisableCache = opts.Cluster.DisableCache || opts.TopicIDF != nil
 	touching := len(opts.Touching) > 0
 	var touchMatcher pathmatch.Matcher
 	if touching {
@@ -576,7 +580,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		}
 
 		stats := makeStats(t1Forks, now)
-		scorer := heat.NewScorerWeighted(stats, opts.HeatWeights)
+		scorer := heat.NewScorerWeighted(stats, opts.HeatWeights).WithTopicIDF(opts.TopicIDF)
 
 		type scored struct {
 			fork    forge.T1Data

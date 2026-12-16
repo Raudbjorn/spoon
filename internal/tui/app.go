@@ -143,6 +143,7 @@ type Model struct {
 	forks       []ScoredFork
 	scorer      *heat.Scorer // v2 scorer, created in scoreForks and reused for T2 rescoring
 	heatWeights map[string]float64
+	topicIDF    heat.TopicIDF
 	loading     bool
 	loadMsg     string
 	errMsg      string
@@ -376,6 +377,12 @@ func NewModel(provider forge.Forge, auth forge.AuthInfo, repo string, refresh bo
 func NewModelWithCluster(provider forge.Forge, auth forge.AuthInfo, repo string, refresh bool, opts ClusterOptions) Model {
 	m := NewModel(provider, auth, repo, refresh)
 	m.clusterOpts = opts
+	return m
+}
+
+// WithTopicIDF selects a topic corpus for this model and its refreshes.
+func (m Model) WithTopicIDF(corpus heat.TopicIDF) Model {
+	m.topicIDF = corpus
 	return m
 }
 
@@ -1012,7 +1019,7 @@ func (m *Model) recomputeT2Score(i int) {
 	now := time.Now()
 
 	input := buildTUIScoreInput(f, *m.parent, now)
-	penalty := heat.PenaltyInput{Archived: f.IsArchived}
+	penalty := heat.PenaltyInput{Archived: f.IsArchived, ForkTopics: f.Topics, ParentTopics: m.parent.Topics}
 	if t2 != nil {
 		input.T2 = &heat.Tier2ParamsV2{
 			MNA:                t2.MNA,
@@ -1709,7 +1716,7 @@ func (m *Model) scoreForks(forks []forge.T1Data) {
 	}
 
 	stats := makeTUIStats(live, now)
-	m.scorer = heat.NewScorerWeighted(stats, m.heatWeights)
+	m.scorer = heat.NewScorerWeighted(stats, m.heatWeights).WithTopicIDF(m.topicIDF)
 
 	m.forks = make([]ScoredFork, 0, len(live))
 	for i, f := range live {

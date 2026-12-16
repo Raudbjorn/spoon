@@ -145,7 +145,7 @@ func doForksList(args []string, stdout, stderr io.Writer, effective config.Effec
 
 func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	deps = deps.withDefaults()
-	var repo, botList string
+	var repo, botList, topicIDFPath string
 	var relatedRepos []string
 	relatedDiscovery := false
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
@@ -401,6 +401,12 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			}
 			topicLaneBudget = n
 			topicLaneBudgetSet = true
+		case "--topic-idf":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
+				return agentio.NewError(agentio.CodeBadInput, "--topic-idf requires a path", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			topicIDFPath = args[i]
 		case "--heat-weights":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--heat-weights requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -570,6 +576,11 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		}
 		opts.Cluster.DisableCache = true
 	}
+	topicIDF, topicErr := heat.LoadTopicIDFOverride(topicIDFPath, env["SPOON_TOPIC_IDF"])
+	if topicErr != nil {
+		return agentio.NewError(agentio.CodeBadInput, topicErr.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	opts.TopicIDF = topicIDF
 	if details.changeUnits && csvMode {
 		return agentio.NewError(agentio.CodeBadInput, "--change-units requires NDJSON output", "Drop --csv.").Emit(stderr)
 	}
