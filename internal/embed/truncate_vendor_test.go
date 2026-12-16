@@ -1,9 +1,16 @@
 package embed
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	tok "github.com/sugarme/tokenizer"
+	"github.com/sugarme/tokenizer/processor"
 )
 
 // TestTruncateEncodingsNilPairSafe: regression for the panic in
@@ -15,7 +22,7 @@ import (
 // panic happens in a child goroutine that the embedder never recovers.
 //
 // The patched util.go now treats nil pairEncoding as a degenerate
-// LongestFirst over nFirst alone, and clamps counts at 0. This test
+// LongestFirst over nFirst alone, and guards the effective budget. This test
 // drives the public TruncateEncodings API directly with the parameters
 // that triggered the user crash (encoding of length 600, MaxLength 512,
 // LongestFirst, pairEncoding == nil).
@@ -157,5 +164,83 @@ func TestTruncateEncodingsPairedLongestFirst(t *testing.T) {
 	}
 	if len(gotPair.GetIds()) != 256 {
 		t.Errorf("pair ids = %d, want 256", len(gotPair.GetIds()))
+	}
+}
+
+func TestTruncateEncodingsSpecialTokenBudget(t *testing.T) {
+	tokenizer := tok.NewTokenizer(nil)
+	bert := processor.NewBertProcessing(processor.PostToken{Value: "[SEP]", Id: 102}, processor.PostToken{Value: "[CLS]", Id: 101})
+	tokenizer.WithPostProcessor(bert)
+	for _, maxLength := range []int{1, 2, 3, 4} {
+		tokenizer.WithTruncation(&tok.TruncationParams{MaxLength: maxLength, Strategy: tok.LongestFirst})
+		for _, pair := range []*tok.Encoding{nil, tok.NewEncodingWithCapacity(3)} {
+			// Special tokens are mandatory even when there is no room for content.
+			got := tokenizer.PostProcess(tok.NewEncodingWithCapacity(3), pair, true)
+			if len(got.GetIds()) != max(bert.AddedTokens(pair != nil), maxLength) {
+				t.Errorf("limit %d, paired %v: got %d tokens", maxLength, pair != nil, len(got.GetIds()))
+			}
+		}
+	}
+	// The protected sequence survives even if it makes the limit impossible.
+	for strategy, want := range map[tok.TruncationStrategy][]int{
+		tok.OnlyFirst:  {101, 102, 42, 102},
+		tok.OnlySecond: {101, 41, 102, 102},
+	} {
+		tokenizer.WithTruncation(&tok.TruncationParams{MaxLength: 3, Strategy: strategy})
+		first, second := tok.NewEncodingWithCapacity(1), tok.NewEncodingWithCapacity(1)
+		first.Ids[0], second.Ids[0] = 41, 42
+		first.Offsets[0], second.Offsets[0] = []int{0, 1}, []int{0, 1}
+		got := tokenizer.PostProcess(first, second, true)
+		if !slices.Equal(got.GetIds(), want) {
+			t.Errorf("strategy %d: got %v, want %v", strategy, got.GetIds(), want)
+		}
+	}
+}
+
+func TestTruncateEncodingsLeftPadExhaustedBudget(t *testing.T) {
+	tokenizer := tok.NewTokenizer(nil)
+	tokenizer.WithPostProcessor(processor.NewBertProcessing(processor.PostToken{Value: "[SEP]", Id: 102}, processor.PostToken{Value: "[CLS]", Id: 101}))
+	tokenizer.WithTruncation(&tok.TruncationParams{MaxLength: 2, Strategy: tok.LongestFirst})
+	tokenizer.WithPadding(&tok.PaddingParams{Strategy: *tok.NewPaddingStrategy(tok.WithFixed(5)), Direction: tok.Left, PadTypeId: 7})
+	got := tokenizer.PostProcess(tok.NewEncodingWithCapacity(8), nil, true)
+	if !slices.Equal(got.Ids, []int{0, 0, 0, 101, 102}) || !slices.Equal(got.TypeIds, []int{7, 7, 7, 0, 0}) || len(got.Offsets) != 5 {
+		t.Fatalf("inconsistent padded encoding: ids=%v types=%v offsets=%v", got.Ids, got.TypeIds, got.Offsets)
+	}
+}
+
+func TestTokenizerImportDoesNotCreateCache(t *testing.T) {
+	if os.Getenv("SPOON_TOKENIZER_CHILD") == "1" {
+		if tok.CachedDir != os.Getenv("GO_TOKENIZER") {
+			t.Fatal("ignored cache override")
+		}
+		return
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cache")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTokenizerImportDoesNotCreateCache$")
+	cmd.Env = append(os.Environ(), "SPOON_TOKENIZER_CHILD=1", "GO_TOKENIZER="+path, "TMPDIR="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil || bytes.Contains(out, []byte("CachedDir=")) {
+		t.Fatalf("tokenizer import: %v: %s", err, out)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("tokenizer import created cache entries %v, err=%v", files, err)
+	}
+}
+
+func TestTokenizerCacheCreationError(t *testing.T) {
+	// A local source keeps the regression offline even if the cache guard regresses.
+	dir := t.TempDir()
+	file := filepath.Join(dir, "tokenizer.json")
+	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := tok.CachedDir
+	defer func() { tok.CachedDir = previous }()
+	tok.CachedDir = file
+	_, err := tok.CachedPath(dir, "tokenizer.json")
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "mkdir" {
+		t.Fatalf("expected cache directory error, got %v", err)
 	}
 }
