@@ -47,6 +47,7 @@ type Gap struct {
 	Deletions    int    `json:"deletions,omitempty"`
 	PatchBytes   int    `json:"patch_bytes,omitempty"`
 	HunkCount    int    `json:"hunk_count,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 type Result struct {

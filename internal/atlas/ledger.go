@@ -4,16 +4,29 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"path"
+	"sort"
 	"strings"
 	"time"
 )
 
 // LedgerMeta is the provenance the stream can actually know. Empty fields are omitted.
 type LedgerMeta struct {
-	TargetRepo     string
-	GeneratedAt    time.Time
-	SocialDisabled bool
+	TargetRepo          string
+	TargetDefaultBranch string
+	TargetHeadSHA       string
+	GeneratedAt         time.Time
+	SocialDisabled      bool
+	SubtractedUpstream  string
+	SubtractedRef       string
+	ReplayRepo          string
+	ReplayRef           string
+	GraphQLPages        int
+	RawDiffFetches      int
+	LocalGitDiffs       int
+	RESTCompareRequests int
 }
 
 // WriteLedger emits one atlas.v2 record per line in contract order, then a checksum trailer.
@@ -55,7 +68,8 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 	if when.IsZero() {
 		when = time.Now().UTC()
 	}
-	if err := write(map[string]any{
+	fatal := fatalCount(gaps)
+	metaRec := map[string]any{
 		"type":           "meta",
 		"schema_version": "atlas.v2",
 		"slicer_version": SlicerVersion,
@@ -64,14 +78,40 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 		"census": map[string]any{
 			"forks_discovered":               discovered,
 			"forks_identical_or_behind":      len(dispositions),
+			"forks_ahead":                    aheadForks(aheadClusters),
 			"unique_head_clusters":           len(aheadClusters),
 			"clusters_with_novel_code":       novel,
 			"clusters_upstream_sync_only":    syncOnly,
 			"clusters_artifact_or_docs_only": artifactOnly,
+			"fatal_gap_forks":                fatal,
 		},
-		"acquisition": map[string]any{"social_enrichment": socialState(meta.SocialDisabled)},
-		"complete":    fatalCount(gaps) == 0,
-	}, "meta"); err != nil {
+		"acquisition": map[string]any{
+			"graphql_pages":            meta.GraphQLPages,
+			"raw_diff_fetches":         meta.RawDiffFetches,
+			"local_git_promisor_diffs": meta.LocalGitDiffs,
+			"rest_compare_requests":    meta.RESTCompareRequests,
+			"social_enrichment":        socialState(meta.SocialDisabled),
+		},
+		"complete":          fatal == 0,
+		"completeness_note": completenessNote(fatal, gaps),
+	}
+	if meta.TargetDefaultBranch != "" {
+		metaRec["target_default_branch"] = meta.TargetDefaultBranch
+	}
+	if meta.TargetHeadSHA != "" {
+		metaRec["target_head_sha"] = meta.TargetHeadSHA
+	}
+	if meta.SubtractedUpstream != "" {
+		metaRec["subtracted_upstream"] = map[string]any{
+			"repo":   meta.SubtractedUpstream,
+			"ref":    meta.SubtractedRef,
+			"method": "commit_ancestry_and_patch_id",
+		}
+	}
+	if meta.ReplayRepo != "" {
+		metaRec["replay_target"] = map[string]any{"repo": meta.ReplayRepo, "ref": meta.ReplayRef}
+	}
+	if err := write(metaRec, "meta"); err != nil {
 		return err
 	}
 	for _, c := range dispositions {
@@ -108,7 +148,7 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 			if u.SourceFork == "" {
 				unattributed++
 			}
-			key := u.SourceFork + "\x00" + u.UnitID
+			key := id + "\x00" + u.UnitID
 			if seen[key] {
 				collisions++
 			}
@@ -125,25 +165,12 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 		}
 	}
 	for _, comp := range syn.Composites {
-		if err := write(map[string]any{
-			"type":         "composite",
-			"composite_id": comp.ID,
-			"unit_ids":     comp.MemberIDs,
-			"adjacency":    comp.Adjacency,
-		}, "composite"); err != nil {
+		if err := write(compositeRecord(comp, idByUnit, units, meta), "composite"); err != nil {
 			return err
 		}
 	}
 	for i, h := range syn.Hotspots {
-		if err := write(map[string]any{
-			"type":       "hotspot",
-			"hotspot_id": h.Symbol,
-			"kind":       "missing_extension_point",
-			"path":       h.Path,
-			"symbol":     h.Symbol,
-			"unit_ids":   h.UnitIDs,
-			"index":      i,
-		}, "hotspot"); err != nil {
+		if err := write(hotspotRecord(h, i, idByUnit, units), "hotspot"); err != nil {
 			return err
 		}
 	}
@@ -288,6 +315,28 @@ func dispositionRecord(c Cluster) map[string]any {
 	}
 }
 
+func aheadForks(clusters []Cluster) int {
+	n := 0
+	for _, c := range clusters {
+		k := len(c.Forks)
+		if k == 0 {
+			k = 1
+		}
+		n += k
+	}
+	return n
+}
+
+func completenessNote(fatal int, gaps []Gap) string {
+	missing := 0
+	for _, g := range gaps {
+		if g.Reason == "missing patch" {
+			missing++
+		}
+	}
+	return fmt.Sprintf("%d forks had non-recoverable acquisition; %d missing-patch drops", fatal, missing)
+}
+
 func clusterRecord(c Cluster, id string) map[string]any {
 	novel, sync, docs := 0, 0, 0
 	for _, u := range c.Units {
@@ -313,7 +362,7 @@ func clusterRecord(c Cluster, id string) map[string]any {
 		}
 	}
 	ev := ScanEvidence(paths)
-	return map[string]any{
+	rec := map[string]any{
 		"type":               "fork_cluster",
 		"cluster_id":         id,
 		"canonical_fork":     firstFork(c),
@@ -330,6 +379,47 @@ func clusterRecord(c Cluster, id string) map[string]any {
 		"evidence":           map[string]bool{"has_tests": ev.HasTests, "has_docs": ev.HasDocs, "has_bench": ev.HasBench},
 		"signal_score":       signal(c),
 	}
+	if c.TreeSHA != "" {
+		rec["tree_sha"] = c.TreeSHA
+	}
+	if summary := upstreamSyncSummary(c); summary != nil {
+		rec["upstream_sync_summary"] = summary
+	}
+	return rec
+}
+
+func upstreamSyncSummary(c Cluster) map[string]any {
+	commits := map[string]bool{}
+	files := map[string]bool{}
+	var sample []string
+	for _, u := range c.Units {
+		if u.Classification != "upstream_sync" {
+			continue
+		}
+		for _, sha := range u.CommitSHAs {
+			commits[sha] = true
+		}
+		for _, op := range u.FileOps {
+			p := op.HeadPath
+			if p == "" {
+				p = op.BasePath
+			}
+			if p != "" && !files[p] {
+				files[p] = true
+				if len(sample) < 3 {
+					sample = append(sample, p)
+				}
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	return map[string]any{
+		"commits_subtracted": len(commits),
+		"files_touched":      len(files),
+		"sample_paths":       sample,
+	}
 }
 
 func diffSource(c Cluster) string {
@@ -341,14 +431,30 @@ func diffSource(c Cluster) string {
 
 func artifactGroups(paths []string) []map[string]any {
 	counts := map[string]int{}
+	cats := map[string]string{}
 	for _, p := range paths {
-		counts[artifactCategory(p)]++
+		pattern := artifactPattern(p)
+		counts[pattern]++
+		cats[pattern] = artifactCategory(p)
 	}
-	var out []map[string]any
-	for cat, n := range counts {
-		out = append(out, map[string]any{"pattern": cat, "file_count": n, "category": cat})
+	patterns := make([]string, 0, len(counts))
+	for pattern := range counts {
+		patterns = append(patterns, pattern)
+	}
+	sort.Strings(patterns)
+	out := make([]map[string]any, 0, len(patterns))
+	for _, pattern := range patterns {
+		out = append(out, map[string]any{"pattern": pattern, "file_count": counts[pattern], "category": cats[pattern]})
 	}
 	return out
+}
+
+func artifactPattern(p string) string {
+	clean := strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./")
+	if i := strings.Index(clean, "/"); i > 0 {
+		return clean[:i] + "/**"
+	}
+	return artifactCategory(clean)
 }
 
 func artifactCategory(p string) string {
@@ -391,13 +497,33 @@ func unitRecord(u ChangeUnit, clusterID string) map[string]any {
 	}
 	var spans []map[string]any
 	for _, s := range u.FileSpans {
-		spans = append(spans, map[string]any{"path": s.Path, "head_start": s.HeadStart, "base_start": s.BaseStart})
+		span := map[string]any{"path": s.Path}
+		if s.BaseStart != nil {
+			span["base_start"] = *s.BaseStart
+		}
+		if n := spanLines(s.BaseStart, s.BaseEnd); n > 0 {
+			span["base_lines"] = n
+		}
+		if s.HeadStart != nil {
+			span["head_start"] = *s.HeadStart
+		}
+		if n := spanLines(s.HeadStart, s.HeadEnd); n > 0 {
+			span["head_lines"] = n
+		}
+		spans = append(spans, span)
 	}
 	var symbols []string
+	var anchors []map[string]any
 	for _, a := range u.UpstreamAnchors {
-		if a.Symbol != "" {
-			symbols = append(symbols, a.Symbol)
+		if a.Symbol == "" {
+			continue
 		}
+		symbols = append(symbols, a.Symbol)
+		anchors = append(anchors, map[string]any{
+			"path":     a.Path,
+			"symbol":   a.Symbol,
+			"relation": anchorRelation(a.Kind),
+		})
 	}
 	oid := u.PatchOID
 	if oid != "" && !strings.HasPrefix(oid, "sha256:") {
@@ -419,13 +545,44 @@ func unitRecord(u ChangeUnit, clusterID string) map[string]any {
 		"patch_oid":       oid,
 		"patch_preview":   u.PatchPreview,
 	}
+	if len(u.CommitSHAs) > 0 {
+		rec["commit_shas"] = u.CommitSHAs
+	}
+	if len(anchors) > 0 {
+		rec["upstream_anchors"] = anchors
+	}
+	if len(u.NewExportsOrFlags) > 0 {
+		rec["new_exports_or_flags"] = u.NewExportsOrFlags
+	}
+	if len(u.DepDelta) > 0 {
+		rec["dep_delta"] = u.DepDelta
+	}
 	if u.PatchLines != nil {
 		rec["patch_lines"] = *u.PatchLines
+	}
+	if u.PatchTruncated != nil {
+		rec["patch_truncated"] = *u.PatchTruncated
 	}
 	if u.HasTests != nil {
 		rec["has_tests"] = *u.HasTests
 	}
 	return rec
+}
+
+func spanLines(start, end *int) int {
+	if start == nil || end == nil || *end < *start {
+		return 0
+	}
+	return *end - *start + 1
+}
+
+func anchorRelation(kind string) string {
+	switch kind {
+	case "python", "regex", "ast_symbol":
+		return "modified_in_place"
+	default:
+		return "hunk_header"
+	}
 }
 
 func subsystem(ops []map[string]string) string {
@@ -463,18 +620,219 @@ func candidateRecord(c CandidateFeature, unitCluster map[string]string, units []
 	if c.IndependentSourceCount != nil {
 		n = *c.IndependentSourceCount
 	}
+	byID := map[string]ChangeUnit{}
+	for _, u := range units {
+		byID[u.UnitID] = u
+	}
+	var canonical []string
+	seenPath := map[string]bool{}
+	classification := ""
+	for _, id := range c.UnitIDs {
+		u, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if classification == "" {
+			classification = u.Classification
+		}
+		for _, op := range u.FileOps {
+			p := op.HeadPath
+			if p == "" {
+				p = op.BasePath
+			}
+			if p != "" && !seenPath[p] {
+				seenPath[p] = true
+				canonical = append(canonical, p)
+			}
+		}
+	}
+	sort.Strings(canonical)
 	return map[string]any{
 		"type":                     "candidate",
 		"candidate_id":             c.ID,
+		"classification":           classification,
 		"independent_source_count": n,
 		"cluster_ids":              clusters,
 		"unit_ids":                 c.UnitIDs,
 		"anchor":                   c.Anchor,
+		"consensus_level":          consensusLevel(n),
+		"canonical_paths":          canonical,
 		"similarity": map[string]any{
-			"basis":       "identifier_jaccard",
-			"min_jaccard": minJaccard(c.UnitIDs, units),
+			"basis":                  "identifier_jaccard",
+			"min_jaccard":            minJaccard(c.UnitIDs, units),
+			"exact_patch_id_matches": exactPatchIDMatches(c.UnitIDs, units),
 		},
 	}
+}
+
+func consensusLevel(independent int) string {
+	switch {
+	case independent >= 5:
+		return "consensus_fix"
+	case independent >= 2:
+		return "convergent_multi_fork"
+	default:
+		return "unique_gem"
+	}
+}
+
+func exactPatchIDMatches(ids []string, units []ChangeUnit) int {
+	byID := map[string]string{}
+	for _, u := range units {
+		byID[u.UnitID] = u.PatchOID
+	}
+	seen := map[string]int{}
+	for _, id := range ids {
+		if oid := byID[id]; oid != "" {
+			seen[oid]++
+		}
+	}
+	n := 0
+	for _, c := range seen {
+		if c > 1 {
+			n += c
+		}
+	}
+	return n
+}
+
+func compositeRecord(comp CompositeFeature, unitCluster map[string]string, units []ChangeUnit, meta LedgerMeta) map[string]any {
+	byID := map[string]ChangeUnit{}
+	for _, u := range units {
+		byID[u.UnitID] = u
+	}
+	clusterSeen := map[string]bool{}
+	forkSeen := map[string]bool{}
+	var clusters, forks, paths []string
+	subsystemSeen := map[string]bool{}
+	backends := map[string]bool{}
+	for _, id := range comp.MemberIDs {
+		if cl := unitCluster[id]; cl != "" && !clusterSeen[cl] {
+			clusterSeen[cl] = true
+			clusters = append(clusters, cl)
+		}
+		u, ok := byID[id]
+		if !ok {
+			continue
+		}
+		if u.SourceFork != "" && !forkSeen[u.SourceFork] {
+			forkSeen[u.SourceFork] = true
+			forks = append(forks, u.SourceFork)
+		}
+		for _, op := range u.FileOps {
+			p := op.HeadPath
+			if p == "" {
+				p = op.BasePath
+			}
+			paths = append(paths, p)
+			if s := subsystemOf(p); s != "" && !subsystemSeen[s] {
+				subsystemSeen[s] = true
+			}
+			if b := backendOf(p); b != "" {
+				backends[b] = true
+			}
+		}
+	}
+	ev := ScanEvidence(paths)
+	rec := map[string]any{
+		"type":            "composite",
+		"composite_id":    comp.ID,
+		"title":           comp.Module,
+		"source_clusters": clusters,
+		"source_forks":    forks,
+		"unit_ids":        comp.MemberIDs,
+		"subsystems":      sortedKeys(subsystemSeen),
+		"backends":        sortedKeys(backends),
+		"adjacency":       comp.Adjacency,
+		"evidence": map[string]any{
+			"has_unit_tests": ev.HasTests,
+			"has_docs":       ev.HasDocs,
+			"has_benchmarks": ev.HasBench,
+		},
+	}
+	if meta.ReplayRepo != "" || comp.ReplayStatus != "" {
+		replay := map[string]any{"status": string(comp.ReplayStatus)}
+		if meta.ReplayRepo != "" {
+			replay["against_repo"] = meta.ReplayRepo
+			replay["against_ref"] = meta.ReplayRef
+		}
+		rec["replay"] = replay
+	}
+	return rec
+}
+
+func hotspotRecord(h MissingExtensionPoint, index int, unitCluster map[string]string, units []ChangeUnit) map[string]any {
+	byID := map[string]ChangeUnit{}
+	for _, u := range units {
+		byID[u.UnitID] = u
+	}
+	clusterSeen := map[string]bool{}
+	for _, id := range h.UnitIDs {
+		if cl := unitCluster[id]; cl != "" {
+			clusterSeen[cl] = true
+		}
+	}
+	rec := map[string]any{
+		"type":                      "hotspot",
+		"hotspot_id":                h.Symbol,
+		"kind":                      "missing_extension_point",
+		"path":                      h.Path,
+		"symbol":                    h.Symbol,
+		"unit_ids":                  h.UnitIDs,
+		"index":                     index,
+		"independent_cluster_count": len(clusterSeen),
+		"divergent_intent":          h.DivergentIntent != nil && *h.DivergentIntent,
+	}
+	return rec
+}
+
+func subsystemOf(p string) string {
+	switch {
+	case strings.Contains(p, "ggml-sycl"):
+		return "ggml-sycl"
+	case strings.Contains(p, "ggml-cuda"):
+		return "ggml-cuda"
+	case strings.Contains(p, "ggml-metal"):
+		return "ggml-metal"
+	case strings.Contains(p, "ggml-vulkan"):
+		return "ggml-vulkan"
+	case strings.HasPrefix(p, "src/"):
+		return "llama"
+	case strings.HasSuffix(p, "CMakeLists.txt"):
+		return "cmake"
+	case strings.HasPrefix(p, "tests/"):
+		return "tests"
+	default:
+		return ""
+	}
+}
+
+func backendOf(p string) string {
+	switch {
+	case strings.Contains(p, "ggml-cuda"):
+		return "cuda"
+	case strings.Contains(p, "ggml-metal"):
+		return "metal"
+	case strings.Contains(p, "ggml-sycl"):
+		return "sycl"
+	case strings.Contains(p, "ggml-vulkan"):
+		return "vulkan"
+	case strings.Contains(p, "ggml-cpu"):
+		return "cpu"
+	default:
+		return ""
+	}
+}
+
+func sortedKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k, ok := range set {
+		if ok && k != "" {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func minJaccard(ids []string, units []ChangeUnit) float64 {
@@ -503,6 +861,10 @@ func gapRecord(g Gap) map[string]any {
 	if reason == "comparison unavailable" {
 		reason = "not_compared"
 	}
+	detail := g.Detail
+	if detail == "" {
+		detail = fmt.Sprintf("%s at stage %s", reason, g.Stage)
+	}
 	return map[string]any{
 		"type":        "gap",
 		"source_fork": g.SourceFork,
@@ -511,5 +873,6 @@ func gapRecord(g Gap) map[string]any {
 		"path":        g.Path,
 		"reason":      reason,
 		"fatal":       reason == "no_common_ancestor" || reason == "fork_inaccessible" || reason == "api_error",
+		"detail":      detail,
 	}
 }

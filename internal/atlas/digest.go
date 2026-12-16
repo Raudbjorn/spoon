@@ -9,6 +9,7 @@ import (
 // Cluster is one unique head and the forks that share it.
 type Cluster struct {
 	HeadSHA       string
+	TreeSHA       string
 	Forks         []string
 	Units         []ChangeUnit
 	Gaps          []Gap
