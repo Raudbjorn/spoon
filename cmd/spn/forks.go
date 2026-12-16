@@ -1101,7 +1101,11 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, gitFallbackPath(details, repo)); err != nil {
+		gitRepo := gitFallbackPath(details, repo)
+		if details.gitFallback {
+			_ = ensureBareIfMissing(ctx, gitRepo, "https://github.com/"+repo+".git")
+		}
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, gitRepo); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2303,7 +2307,11 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream, gitFallbackPath(details, upstream)); err != nil {
+		gitRepo := gitFallbackPath(details, upstream)
+		if details.gitFallback {
+			_ = ensureBareIfMissing(ctx, gitRepo, "https://github.com/"+upstream+".git")
+		}
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream, gitRepo); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
