@@ -179,10 +179,9 @@ func TestPersistSnapshot_RotatesScopeMismatch(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected hit for scopeB")
 	}
-	for _, f := range got.Forks {
-		if f.T1.ID == "alice/stream" {
-			t.Errorf("stale scopeA fork %q was not cleared on rotation", f.T1.ID)
-		}
+	// A scope miss must remove stale rows without dropping the replacement.
+	if len(got.Forks) != 1 || got.Forks[0].T1.ID != "bob/stream" {
+		t.Fatalf("scopeB should contain only bob/stream, got %+v", got.Forks)
 	}
 }
 

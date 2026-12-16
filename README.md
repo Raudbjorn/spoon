@@ -293,7 +293,7 @@ spn forks list <repo> [--tier N] [--top N] [--budget N] [--shortlist N]
     [--no-batch-compare] [--no-tree-commit-info] [...]
 spn forks list topic:zig [--topic-repos 5] [...]
 spn search "oauth rate limiting" [--repo owner/repo] [--top N] [--voyage]
-spn forks eval <repo> --judgments FILE [--from-export EXPORT --rank-variant V]
+spn forks eval <repo> --judgments FILE [--rank-prob | --from-export EXPORT --rank-variant V]
 spn repo centrality <owner/repo>
 spn repo search "<github-query>" [--limit N] [--page N] [--sort S]
 ```
@@ -531,6 +531,11 @@ model fits) and `pD`. `--prior-scale F` caps τ̂ at 2F (a half-normal prior on
 τ with ≈5% mass above the cap); the default F is 1.4826 × MAD of the scores
 and is printed in the report. Zero-heat forks are never shrunk. Off by
 default until offline evaluation confirms it does not regress nDCG.
+
+Use `spn forks eval <repo> --judgments FILE --rank-prob` to see how often
+each fork stays in the top ten as component weights vary. This live-only
+option wraps the usual `report` with [rank distributions](docs/ranking.md#component-weight-sensitivity)
+for up to 200 forks. It leaves the scores and judgment metrics unchanged.
 
 To compare ranking variants without network access, evaluate an export:
 

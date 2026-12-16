@@ -38,12 +38,13 @@ role entrypoints guide navigation, not ownership.
 ```sh
 go build ./cmd/...                 # builds both; needs a C compiler (tree-sitter via cgo, keep CGO_ENABLED=1)
 go build -o spoon ./cmd/spoon && go build -o spn ./cmd/spn   # /spoon and /spn are gitignored
-go test ./...
+go test ./...                       # ordinary suite excludes native model tests
 go vet ./...
 go test -run TestName ./internal/forksops/                   # single test
 go test -tags integration -run TestFetchForksIntegration ./internal/github/   # network; unauthenticated = 60 req/hr
 ```
 
+- Native model tests require the `fastembed_integration` build tag. See [the opt-in instructions](docs/embedders.md) before running them. A discovered ONNX runtime does not authorize downloading models.
 - Go version is pinned by `go.mod` (1.26.2). The module path `github.com/svnbjrn/spoon` is not a published repo (real remote is `Raudbjorn/spoon`), so `go install ...@latest` does not work.
 - `vendor/` is **tracked**, including local fixes and native libraries absent from regenerated output. After `go.mod` changes, follow the preservation procedure in `packaging/arch/README.md` before committing vendor changes; a bare `go mod vendor` drops required patches.
 - No CI workflows and no Makefile; the verification path is the three commands above.
