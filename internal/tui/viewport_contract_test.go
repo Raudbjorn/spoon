@@ -156,6 +156,7 @@ func TestNarrowStatusPreservesActionableTailAndElidesVariables(t *testing.T) {
 }
 
 func TestGoldenViewportTableSizes(t *testing.T) {
+	// Each fixture has one native fork, so all widths must use the singular status label.
 	ctx, err := theme.ResolveContext("", "", "no-color", "", "ascii")
 	if err != nil {
 		t.Fatal(err)

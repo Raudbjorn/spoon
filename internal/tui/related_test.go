@@ -285,3 +285,34 @@ func TestRelatedLatePatchOnlyInvalidatesRequestedWitness(t *testing.T) {
 		}
 	}
 }
+
+func TestRelatedStatusSeparatesNativeForkTotals(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		native, expected int
+		filter, want     string
+	}{
+		{"related only", 0, 0, "", "0 forks"},
+		{"one native", 1, 1, "", "1 fork "},
+		{"complete inventory", 2, 2, "", "2 forks"},
+		{"incomplete inventory", 2, 5, "", "2 of 5 forks listed"},
+		{"filter matches related", 2, 2, "other", "1/3 repositories"},
+		{"filter matches native", 2, 2, "native", "2/3 repositories"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := movementModel(tc.native + 1)
+			m.width = 300
+			m.parent = &forge.ParentData{FullName: "up/repo"}
+			m.acquisition = &forge.AcquisitionReport{ExpectedRows: tc.expected, Related: []forge.RelatedRepoOutcome{{Repository: "other/copy", Status: "verified"}}}
+			m.forks[0].Fork = forge.T1Data{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}
+			for i := 1; i < len(m.forks); i++ {
+				m.forks[i].Fork.ID = "native/" + m.forks[i].Fork.ID
+			}
+			m.filter = tc.filter
+			bar := m.renderStatusBar()
+			if !strings.Contains(bar, tc.want) || !strings.Contains(bar, "related: 1/1 verified") {
+				t.Fatalf("want %q and separate verification status, got %q", tc.want, bar)
+			}
+		})
+	}
+}

@@ -128,7 +128,7 @@ func (m Model) viewTable() string {
 	// early return above only covers len(m.forks) == 0, so without this the
 	// frame renders a header, zero rows and no way out.
 	if len(vis) == 0 {
-		b.WriteString("\n  " + styles.subtitle.Render(fmt.Sprintf("No forks match %q", m.filter)) + "\n")
+		b.WriteString("\n  " + styles.subtitle.Render(fmt.Sprintf("No %s match %q", m.filterUnit(0), m.filter)) + "\n")
 		b.WriteString(styles.help.Render("  Esc clear filter  /  edit filter  ? help  q quit"))
 		return b.String()
 	}
@@ -468,6 +468,16 @@ func (m Model) tableLegends() string {
 	return strings.Join(parts, "  ")
 }
 
+func (m Model) nativeForkCount() int {
+	n := len(m.forks)
+	for i := range m.forks {
+		if m.forks[i].Fork.IsRelated() {
+			n--
+		}
+	}
+	return n
+}
+
 func (m Model) renderStatusBar() string {
 	type statusSegment struct {
 		text     string
@@ -498,25 +508,19 @@ func (m Model) renderStatusBar() string {
 
 	if m.parent != nil {
 		variable = append(variable, m.parent.FullName)
-		nativeCount := len(m.forks)
-		for _, sf := range m.forks {
-			if sf.Fork.IsRelated() {
-				nativeCount--
-			}
-		}
 		if m.filter != "" {
-			// Both numbers, so a filter can never quietly shrink the fork
-			// count into looking like the repo has fewer forks than it does.
-			appendTail(1, fmt.Sprintf("%d/%d forks", m.visibleCount(), len(m.forks)))
+			appendTail(1, fmt.Sprintf("%d/%d %s", m.visibleCount(), len(m.forks), m.filterUnit(len(m.forks))))
 			variable = append(variable, fmt.Sprintf("filter: %q", m.filter))
-		} else if a := m.acquisition; a != nil && a.ExpectedRows > nativeCount+m.unreachable {
+		} else if nativeCount, a := m.nativeForkCount(), m.acquisition; a != nil && a.ExpectedRows > nativeCount+m.unreachable {
 			// Say when the list itself is short: forks missing from it can
 			// never be ranked, and nothing else on screen would show it.
 			// Rows dropped as gone were listed, so they do not count as
 			// missing (they get their own "gone" figure below).
 			appendTail(1, fmt.Sprintf("%d of %d forks listed", nativeCount+m.unreachable, a.ExpectedRows))
+		} else if nativeCount == 1 {
+			appendTail(1, "1 fork")
 		} else {
-			appendTail(1, fmt.Sprintf("%d forks", len(m.forks)))
+			appendTail(1, fmt.Sprintf("%d forks", nativeCount))
 		}
 		if m.unreachable > 0 {
 			appendTail(1, fmt.Sprintf("%d gone", m.unreachable))
