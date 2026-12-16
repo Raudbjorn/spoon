@@ -12,7 +12,8 @@ import (
 )
 
 func TestGoldenSettingsSectionsAt80x24(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// The model resolves cache defaults from its snapshot, falling back to the real home.
+	env := map[string]string{"NO_COLOR": "1", "XDG_CACHE_HOME": "/settings-golden/cache"}
 	profiles := []struct {
 		name, color, glyph string
 		termenv            termenv.Profile
@@ -33,7 +34,7 @@ func TestGoldenSettingsSectionsAt80x24(t *testing.T) {
 				for _, descriptor := range config.CredentialDescriptors() {
 					descriptor.Set(cfg, "sentinel-secret")
 				}
-				m := Model{Config: cfg, Path: "/settings-golden/config.json", Environment: map[string]string{"NO_COLOR": "1"}, Host: HostFacts{SystemConfig: "absent", StorePath: "/settings-golden/store.db", CachePath: "/settings-golden/cache", Home: "/settings-golden/home"}, Theme: ctx}
+				m := Model{Config: cfg, Path: "/settings-golden/config.json", Environment: env, Host: HostFacts{SystemConfig: "absent", StorePath: "/settings-golden/store.db", CachePath: "/settings-golden/cache", Home: "/settings-golden/home"}, Theme: ctx}
 				m.width, m.height, m.section = 80, 24, section
 				got := m.View()
 				if strings.Contains(got, "sentinel-secret") {
