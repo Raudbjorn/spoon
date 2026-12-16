@@ -49,6 +49,7 @@ const (
 
 // ScoredFork holds a fork with its computed heat score.
 type ScoredFork struct {
+	Touching                map[string]any // Optional path verdict from spn forks export.
 	ComparisonUnavailable   string
 	RelationshipInvalidated bool
 	RelationshipCheckedAt   time.Time

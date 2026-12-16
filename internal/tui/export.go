@@ -95,6 +95,7 @@ type ExportParent struct {
 
 // ExportFork is the per-fork export data.
 type ExportFork struct {
+	Touching                map[string]any              `json:"touching,omitempty"`
 	Relationship            *forge.RelationshipEvidence `json:"relationship,omitempty"`
 	ComparisonUnavailable   string                      `json:"comparison_unavailable,omitempty"`
 	RelationshipInvalidated bool                        `json:"relationship_invalidated,omitempty"`
@@ -207,15 +208,17 @@ type ExportComponent struct {
 
 // ExportDiv is the divergence data from compare.
 type ExportDiv struct {
-	BaselineRepo    string `json:"baseline_repo,omitempty"`
-	BaselineBranch  string `json:"baseline_branch,omitempty"`
-	UpstreamHeadSHA string `json:"upstream_head_sha,omitempty"`
-	Source          string `json:"source,omitempty"`
-	Ahead           int    `json:"ahead"`
-	Behind          int    `json:"behind"`
-	FilesChanged    int    `json:"files_changed"`
-	Additions       int    `json:"additions"`
-	Deletions       int    `json:"deletions"`
+	FilesTruncated       bool   `json:"files_truncated,omitempty"`
+	FilesTruncatedReason string `json:"files_truncated_reason,omitempty"`
+	BaselineRepo         string `json:"baseline_repo,omitempty"`
+	BaselineBranch       string `json:"baseline_branch,omitempty"`
+	UpstreamHeadSHA      string `json:"upstream_head_sha,omitempty"`
+	Source               string `json:"source,omitempty"`
+	Ahead                int    `json:"ahead"`
+	Behind               int    `json:"behind"`
+	FilesChanged         int    `json:"files_changed"`
+	Additions            int    `json:"additions"`
+	Deletions            int    `json:"deletions"`
 
 	// The fields below are already computed during T2 and feed the heat score,
 	// but were previously dropped on the way to the export. They are what a
@@ -419,6 +422,7 @@ func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFor
 	}
 
 	ef := ExportFork{
+		Touching:                sf.Touching,
 		Relationship:            sf.Fork.Relationship,
 		ComparisonUnavailable:   sf.ComparisonUnavailable,
 		RelationshipInvalidated: sf.RelationshipInvalidated,

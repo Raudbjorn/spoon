@@ -41,6 +41,9 @@ func (e *forkExport) cleanup() {
 func (e *forkExport) add(out io.Writer, auth forge.AuthInfo, r forksops.Result) error {
 	sf := tui.ScoredFork{Fork: r.Fork, Heat: r.Heat, Rank: r.Rank,
 		ComparisonUnavailable: r.ComparisonUnavailable, RelationshipInvalidated: r.RelationshipInvalidated}
+	if r.Touching != nil {
+		sf.Touching = touchingToJSON(*r.Touching)
+	}
 	if r.T2 != nil && r.T2.Performed && !r.T2FilesUnfetched {
 		sf.T2 = r.T2
 		sf.Enriched = true

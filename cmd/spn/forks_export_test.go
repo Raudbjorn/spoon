@@ -115,6 +115,26 @@ func TestForksExport(t *testing.T) {
 	if run("--tier", "2", "--refresh", "--format", "ndjson") != 0 || !strings.Contains(stdout.String(), ":work%2Fside") {
 		t.Fatalf("branch link: %s %s", stdout.String(), stderr.String())
 	}
+	f.t2["alice/project"] = forge.T2Data{Performed: true, AheadCount: 1, Diffs: []forge.FileDiff{{Path: "hit.go", Additions: 1}}, FilesTruncated: true, FilesTruncatedReason: "provider cap"}
+	for _, format := range []string{"json", "ndjson"} {
+		if run("--tier", "2", "--refresh", "--touching", "*.go", "--format", format) != 0 {
+			t.Fatal(stderr.String())
+		}
+		if format == "json" {
+			if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil || len(doc.Forks) != 1 {
+				t.Fatalf("document: %s %v", stdout.String(), err)
+			}
+			row = doc.Forks[0]
+		} else {
+			row = tui.ExportFork{}
+			if err := json.Unmarshal(stdout.Bytes(), &row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if row.Touching["status"] != "matched" || row.Touching["partial"] != true || row.Divergence == nil || !row.Divergence.FilesTruncated || row.Divergence.FilesTruncatedReason != "provider cap" {
+			t.Fatalf("%s lost capped match: %s", format, stdout.String())
+		}
+	}
 	f.forks[0].Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CommonAncestorSHA: "abc"}
 	if run("--format", "ndjson") != 0 {
 		t.Fatal(stderr.String())
