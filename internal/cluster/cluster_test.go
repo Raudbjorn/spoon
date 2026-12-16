@@ -379,9 +379,9 @@ func TestCluster_AssignmentsSortedByForkID(t *testing.T) {
 func TestExplicitZeroSeparatesNearbyPoints(t *testing.T) {
 	// Exact duplicates may cluster at zero. Nearby points must not use the default radius.
 	points := []Point{
-		{ForkID: "a", Vec: []float32{1, 0}},
-		{ForkID: "b", Vec: []float32{0.9998, 0.02}},
-		{ForkID: "c", Vec: []float32{0.9998, -0.02}},
+		{ForkID: "a", Vec: normalize([]float32{1, 0})},
+		{ForkID: "b", Vec: normalize([]float32{0.9998, 0.02})},
+		{ForkID: "c", Vec: normalize([]float32{0.9998, -0.02})},
 	}
 	for _, explicit := range []bool{false, true} {
 		_, assignments := Run(points, Options{EpsilonSet: explicit, MinClusterSize: 3})
