@@ -97,6 +97,7 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 	collisions := 0
 	seen := map[string]bool{}
 	missingHead := 0
+	unattributed := 0
 	for _, c := range aheadClusters {
 		id := clusterID(c)
 		for _, u := range c.Units {
@@ -104,7 +105,10 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 			if u.HeadSHA == "" {
 				missingHead++
 			}
-			key := id + "\x00" + u.UnitID
+			if u.SourceFork == "" {
+				unattributed++
+			}
+			key := u.SourceFork + "\x00" + u.UnitID
 			if seen[key] {
 				collisions++
 			}
@@ -143,7 +147,6 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 			return err
 		}
 	}
-	unattributed := 0
 	missingPatch := 0
 	for _, g := range gaps {
 		if g.SourceFork == "" {
