@@ -30,7 +30,9 @@ func FillMissingPatches(ctx context.Context, repo, base, head string, diffs []fo
 	if err != nil {
 		return diffs, err
 	}
-	parsed, err := unidiff.Parse(bytes.NewReader(out), 8<<20)
+	// The local fallback must not inherit GitHub's compare-size ceiling; the
+	// output is already bounded to one fork and parsed sequentially.
+	parsed, err := unidiff.Parse(bytes.NewReader(out), 256<<20)
 	if err != nil {
 		return diffs, err
 	}
