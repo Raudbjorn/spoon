@@ -76,16 +76,17 @@ func TestPatternEmbeddingAndFallback(t *testing.T) {
 
 type patternForge struct {
 	fakeForge
-	host string
+	host     string
+	provider forge.Provider
 }
 
 func (p patternForge) Auth(context.Context) (forge.AuthInfo, error) {
-	return forge.AuthInfo{Provider: forge.ProviderGitHub, Host: p.host}, nil
+	return forge.AuthInfo{Provider: p.provider, Host: p.host}, nil
 }
 
 func TestPatternCentralityChecksBaseline(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	err := repo.SaveCache(repo.DirectoryCentrality{Provider: "github", Owner: "o", Repo: "r", ComputedAt: time.Now(), DirScore: map[string]float64{"src/": .9}})
+	err := repo.SaveCache(repo.DirectoryCentrality{Provider: "github", Host: "github.com", Owner: "o", Repo: "r", ComputedAt: time.Now(), DirScore: map[string]float64{"src/": .9}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,11 +94,49 @@ func TestPatternCentralityChecksBaseline(t *testing.T) {
 		host, root string
 		want       bool
 	}{
-		{"github.com", "", true}, {"example.com", "", false}, {"github.com", "root/r", false},
+		{"github.com", "", true}, {"", "", false}, {"example.com", "", false}, {"github.com", "root/r", false},
 	} {
 		c := patternCentrality(t.Context(), &patternForge{host: tc.host}, forge.ParentData{SourceFullPath: tc.root}, "o", "r", ClusterOptions{})
 		if (c != nil) != tc.want {
 			t.Errorf("wrong centrality for %s %s: %v", tc.host, tc.root, c)
 		}
+	}
+}
+
+func TestPatternCentralityRejectsLegacyCache(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	err := repo.SaveCache(repo.DirectoryCentrality{Provider: "github", Owner: "o", Repo: "r", ComputedAt: time.Now(), DirScore: map[string]float64{"src/": .9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := patternCentrality(t.Context(), &patternForge{host: "github.com"}, forge.ParentData{}, "o", "r", ClusterOptions{}); got != nil {
+		t.Fatal("reused centrality without a known source host")
+	}
+}
+
+func TestPatternsLegacyCappedGiteaComparison(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	now := time.Now().UTC()
+	cache := &forge.T2Data{Performed: true, FilesTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
+		{SHA: "a", Message: "one", Timestamp: now.AddDate(0, 0, -45)},
+		{SHA: "b", Message: "two", Timestamp: now.AddDate(0, 0, -44)},
+		{SHA: "c", Message: "three", Timestamp: now.AddDate(0, 0, -43)},
+	}}
+	for _, provider := range []forge.Provider{forge.ProviderGitea, forge.ProviderGitHub} {
+		prov := &patternForge{provider: provider, fakeForge: fakeForge{parent: forge.ParentData{DefaultBranch: "main"}, forks: []forge.T1Data{{ID: "fork/r", PushedAt: now}}}}
+		ch, err := Stream(t.Context(), prov, "o", "r", Options{Patterns: true, Tier: 2, CachedT2: func(forge.T1Data) *forge.T2Data { return cache }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := <-ch
+		if !r.T2FromCache || r.Pattern == nil || (r.Pattern.Aliveness.CommitSignals == nil) != (provider == forge.ProviderGitea) {
+			t.Fatalf("wrong legacy history for %s: %+v", provider, r.Pattern)
+		}
+		for range ch {
+			t.Error("unexpected extra fork")
+		}
+	}
+	if cache.CommitsTruncated {
+		t.Fatal("mutated shared cache")
 	}
 }

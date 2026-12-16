@@ -630,12 +630,19 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 			tier = 3
 		}
 
+		auth, _ := provider.Auth(ctx)
 		cachedT2 := make(map[string]*forge.T2Data)
 		if tier >= 2 && opts.CachedT2 != nil {
 			for i, s := range all {
 				if eligible(s.fork.ID, i) {
 					if t2 := opts.CachedT2(s.fork); t2 != nil {
 						copy := *t2
+						// Older Gitea rows marked a capped walk with a truncated
+						// diff and no merge base. A file cap alone on another
+						// provider says nothing about commit completeness.
+						if auth.Provider == forge.ProviderGitea && t2.FilesTruncated && t2.BaseSHA == "" {
+							copy.CommitsTruncated = true
+						}
 						cachedT2[s.fork.ID] = &copy
 					}
 				}
@@ -743,8 +750,8 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		}
 
 		concurrency := 4
-		if a, _ := provider.Auth(ctx); a.Concurrency > 0 {
-			concurrency = a.Concurrency
+		if auth.Concurrency > 0 {
+			concurrency = auth.Concurrency
 		}
 
 		// EVPR best-first dispatch (see secretary.go DispatchPriority): workers
@@ -1292,8 +1299,10 @@ func enrichCommitFiles(ctx context.Context, provider forge.Forge, collected []Re
 // leaving Upstream to the caller keeps this function usable from a context
 // that only wants centrality, not a full cluster pass.
 func clusterEnv(ctx context.Context, provider forge.Forge, parent *forge.ParentData, owner, repoName string, opts ClusterOptions) (cluster.PipelineInputs, cluster.PipelineOptions) {
+	providerKey, host := providerIdentity(ctx, provider)
 	inputs := cluster.PipelineInputs{
-		Provider:      providerName(ctx, provider),
+		Provider:      providerKey,
+		Host:          host,
 		UpstreamOwner: owner,
 		UpstreamRepo:  repoName,
 	}
@@ -1387,25 +1396,25 @@ func runForksClusterPipeline(
 	}
 }
 
-// providerName returns the canonical provider string ("github" / "gitlab")
+// providerIdentity returns the canonical provider string and source host
 // derived from forge.AuthInfo. Falls back to "other" when Auth fails or
 // the provider is unknown — the cluster cache keys on this value, so it
 // must be stable per provider.
-func providerName(ctx context.Context, p forge.Forge) string {
+func providerIdentity(ctx context.Context, p forge.Forge) (string, string) {
 	if p == nil {
-		return "other"
+		return "other", ""
 	}
 	auth, err := p.Auth(ctx)
 	if err != nil {
-		return "other"
+		return "other", ""
 	}
 	switch auth.Provider {
 	case forge.ProviderGitHub:
-		return "github"
+		return "github", auth.Host
 	case forge.ProviderGitLab:
-		return "gitlab"
+		return "gitlab", auth.Host
 	default:
-		return "other"
+		return "other", ""
 	}
 }
 

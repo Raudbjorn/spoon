@@ -17,6 +17,7 @@ func TestCacheRoundTrip(t *testing.T) {
 		CoreDirs:   []string{"internal/", "cmd/"},
 		ComputedAt: time.Now().UTC().Truncate(time.Second),
 		Provider:   "github",
+		Host:       "github.com",
 		Owner:      "acme",
 		Repo:       "widget",
 	}
@@ -24,7 +25,7 @@ func TestCacheRoundTrip(t *testing.T) {
 		t.Fatalf("SaveCache: %v", err)
 	}
 
-	got, ok := LoadCache("github", "acme", "widget")
+	got, ok := LoadCache("github", "github.com", "acme", "widget")
 	if !ok {
 		t.Fatal("expected cache hit, got miss")
 	}
@@ -37,7 +38,7 @@ func TestCacheRoundTrip(t *testing.T) {
 	if !got.ComputedAt.Equal(original.ComputedAt) {
 		t.Errorf("ComputedAt mismatch: got %v, want %v", got.ComputedAt, original.ComputedAt)
 	}
-	if got.Provider != original.Provider || got.Owner != original.Owner || got.Repo != original.Repo {
+	if got.Host != original.Host || got.Provider != original.Provider || got.Owner != original.Owner || got.Repo != original.Repo {
 		t.Errorf("metadata mismatch: got %+v, want %+v", got, original)
 	}
 }
@@ -47,7 +48,7 @@ func TestLoadCache_Miss(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", tmp)
 	t.Setenv("HOME", tmp)
 
-	dc, ok := LoadCache("github", "nothing", "here")
+	dc, ok := LoadCache("github", "github.com", "nothing", "here")
 	if ok {
 		t.Errorf("expected miss, got hit: %+v", dc)
 	}
@@ -63,13 +64,14 @@ func TestLoadCache_Stale(t *testing.T) {
 		CoreDirs:   []string{"x/"},
 		ComputedAt: time.Now().Add(-25 * time.Hour),
 		Provider:   "github",
+		Host:       "github.com",
 		Owner:      "old",
 		Repo:       "thing",
 	}
 	if err := SaveCache(stale); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}
-	dc, ok := LoadCache("github", "old", "thing")
+	dc, ok := LoadCache("github", "github.com", "old", "thing")
 	if ok {
 		t.Errorf("expected stale miss, got hit: %+v", dc)
 	}

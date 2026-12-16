@@ -279,14 +279,15 @@ func TestScaleIncludesSmallCoreSeam(t *testing.T) {
 
 func TestCappedMergeBaseWalkDoesNotImplyCompleteHistory(t *testing.T) {
 	// Gitea reports the observed length as AheadCount when it cannot reach
-	// a merge base. The same count with a known base can be a files-only cap.
-	t2 := &forge.T2Data{Performed: true, FilesTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
+	// a merge base. A separate history flag distinguishes a file-only cap.
+	t2 := &forge.T2Data{Performed: true, FilesTruncated: true, CommitsTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
 		commit("a", "one", 80), commit("b", "two", 70), commit("c", "three", 60),
 	}}
 	p := Analyze(Inputs{T2: t2, Now: testNow})
 	if p.Aliveness.Verdict != VerdictInsufficient || p.Aliveness.CommitSignals != nil {
 		t.Fatalf("judged a partial walk: %+v", p.Aliveness)
 	}
+	t2.CommitsTruncated = false
 	t2.BaseSHA, t2.HeadSHA = "base", "c"
 	p = Analyze(Inputs{T2: t2, Now: testNow})
 	if p.Aliveness.Verdict != VerdictLiving || p.Seams != nil {
@@ -316,5 +317,15 @@ func TestMixedSeamKeepsKnownCoreImpact(t *testing.T) {
 	if len(p.Seams) != 1 || !p.Seams[0].CentralityKnown || p.Seams[0].Centrality != .8 || p.Scale != ScaleStructural ||
 		!strings.Contains(strings.Join(p.Unavailable, " "), "absent from upstream centrality") {
 		t.Fatalf("missing directory changed the known impact or hid coverage: %+v", p)
+	}
+}
+
+func TestFileCapWithoutBasePreservesHistory(t *testing.T) {
+	t2 := &forge.T2Data{Performed: true, FilesTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
+		commit("a", "one", 80), commit("b", "two", 70), commit("c", "three", 60),
+	}}
+	p := Analyze(Inputs{T2: t2, Now: testNow})
+	if p.Aliveness.Verdict != VerdictLiving || p.Seams != nil {
+		t.Fatalf("lost valid history under a file-only cap: %+v", p)
 	}
 }

@@ -165,6 +165,8 @@ func runTUIClusterPipeline(
 		Forks:         enriched,
 	}
 	if ghp, ok := provider.(*gh.GHProvider); ok {
+		auth, _ := ghp.Auth(context.Background())
+		inputs.Host = auth.Host
 		if client := ghp.Client(); client != nil {
 			inputs.TreeSource = &gh.TreeSourceForRepo{Client: client, Ref: parent.DefaultBranch}
 			inputs.CommitSource = &gh.CommitSourceForRepo{Client: client}

@@ -24,7 +24,7 @@ func Analyze(in Inputs) *Profile {
 
 	// A capped Gitea walk reports the observed count as a lower bound.
 	truncated := t2.IsFilesTruncated()
-	if len(t2.Commits) != t2.AheadCount || (truncated && t2.BaseSHA == "") {
+	if len(t2.Commits) != t2.AheadCount || t2.CommitsTruncated {
 		p.Unavailable = append(p.Unavailable, "incomplete ahead-commit history")
 	} else {
 		var gaps []string

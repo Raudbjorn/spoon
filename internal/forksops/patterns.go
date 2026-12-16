@@ -11,16 +11,16 @@ import (
 	"github.com/svnbjrn/spoon/internal/repo"
 )
 
-// Only the directory cache supports file-path lookup. Its key omits host
-// and network root, so skip custom hosts and mid-network seeds.
+// Only reuse directory scores for the public GitHub root under the
+// same host, owner and repo. Older entries lack host provenance.
 func patternCentrality(ctx context.Context, provider forge.Forge, parent forge.ParentData, owner, name string, opts ClusterOptions) *repo.DirectoryCentrality {
 	auth, err := provider.Auth(ctx)
 	if err != nil || auth.Provider != forge.ProviderGitHub || opts.CentralityBackend == "mdg" ||
-		(auth.Host != "" && auth.Host != forge.DefaultHost(auth.Provider)) ||
+		auth.Host != forge.DefaultHost(auth.Provider) ||
 		(parent.SourceFullPath != "" && !strings.EqualFold(parent.SourceFullPath, owner+"/"+name)) {
 		return nil
 	}
-	if c, ok := repo.LoadCache("github", owner, name); ok && c.Provider == "github" && c.Owner == owner && c.Repo == name {
+	if c, ok := repo.LoadCache("github", auth.Host, owner, name); ok {
 		return &c
 	}
 	return nil
