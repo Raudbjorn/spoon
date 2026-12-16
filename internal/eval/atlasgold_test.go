@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -49,7 +50,7 @@ func TestGoldBaselines(t *testing.T) {
 	single := map[string][]string{}
 	perFile := map[string][]string{}
 	for _, row := range rows {
-		single[row.ID] = Chars(repeat("A", len(row.Files)))
+		single[row.ID] = Chars(strings.Repeat("A", len(row.Files)))
 		perFile[row.ID] = Chars(row.Files)
 		if _, _, f, err := ScoreFork(row.Units, Chars(row.Units)); err != nil || f != 1 {
 			t.Fatalf("%s self-score %v", row.ID, err)
@@ -100,12 +101,15 @@ func TestPilotDecisionsPresent(t *testing.T) {
 	}
 }
 
-func repeat(s string, n int) string {
-	out := make([]byte, n)
-	for i := range out {
-		out[i] = s[0]
-	}
-	return string(out)
-}
-
 func splitIDs(s string) []string { return strings.Split(s, ",") }
+
+func TestLoadGoldRejectsMissingColumn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gold.tsv")
+	if err := os.WriteFile(path, []byte("id\tsplit\n000\tdev\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadGold(path); err == nil {
+		t.Fatal("missing column accepted")
+	}
+}

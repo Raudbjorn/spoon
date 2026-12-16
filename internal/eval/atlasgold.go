@@ -34,9 +34,15 @@ func LoadGold(path string) ([]GoldRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	required := []string{"id", "split", "files", "units", "roles", "rationale"}
 	col := map[string]int{}
 	for i, h := range header {
 		col[h] = i
+	}
+	for _, req := range required {
+		if _, ok := col[req]; !ok {
+			return nil, fmt.Errorf("missing required column %q", req)
+		}
 	}
 	var rows []GoldRow
 	seen := map[string]bool{}
@@ -47,6 +53,11 @@ func LoadGold(path string) ([]GoldRow, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		for _, req := range required {
+			if col[req] >= len(rec) {
+				return nil, fmt.Errorf("record too short: missing column %q", req)
+			}
 		}
 		row := GoldRow{
 			ID: rec[col["id"]], Split: rec[col["split"]], Files: rec[col["files"]],
@@ -81,7 +92,8 @@ func LoadGold(path string) ([]GoldRow, error) {
 // ScoreFork is B-cubed precision, recall and F1 for one fork.
 // Question marks and dashes are excluded. A short prediction is an error.
 func ScoreFork(units string, predicted []string) (precision, recall, f1 float64, err error) {
-	if len(predicted) != len(units) {
+	runes := []rune(units)
+	if len(predicted) != len(runes) {
 		return 0, 0, 0, fmt.Errorf("incomplete prediction")
 	}
 	type pair struct{ u, v string }
@@ -89,7 +101,7 @@ func ScoreFork(units string, predicted []string) (precision, recall, f1 float64,
 	actual := map[string]int{}
 	proposed := map[string]int{}
 	common := map[pair]int{}
-	for i, u := range units {
+	for i, u := range runes {
 		if u == '?' || u == '-' {
 			continue
 		}
@@ -152,8 +164,9 @@ func Format4(v float64) string { return fmt.Sprintf("%.4f", v) }
 
 // Chars splits a gold letter string into the prediction shape score.py zips.
 func Chars(s string) []string {
-	out := make([]string, len(s))
-	for i, r := range s {
+	runes := []rune(s)
+	out := make([]string, len(runes))
+	for i, r := range runes {
 		out[i] = string(r)
 	}
 	return out
@@ -162,10 +175,11 @@ func Chars(s string) []string {
 // NoiseCounts treats a dash as the positive class and a letter as negative.
 // Question marks are skipped. predicted true means "called noise".
 func NoiseCounts(units string, predicted []bool) (tp, fp, fn, support int, err error) {
-	if len(predicted) != len(units) {
+	runes := []rune(units)
+	if len(predicted) != len(runes) {
 		return 0, 0, 0, 0, fmt.Errorf("incomplete prediction")
 	}
-	for i, u := range units {
+	for i, u := range runes {
 		var positive bool
 		switch u {
 		case '-':
@@ -215,4 +229,3 @@ func LoadPilotDecisions(path string) (PilotDecisions, error) {
 	err = json.Unmarshal(raw, &d)
 	return d, err
 }
-
