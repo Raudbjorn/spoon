@@ -238,6 +238,7 @@ func splitLedger(clusters []Cluster) (disp, ahead []Cluster, gaps []Gap) {
 			if len(c.Gaps) == 0 {
 				c.Gaps = []Gap{{SourceFork: firstFork(c), HeadSHA: c.HeadSHA, Stage: "discover", Reason: "not_compared"}}
 			}
+			normalized := make([]Gap, 0, len(c.Gaps))
 			for _, g := range c.Gaps {
 				if g.SourceFork == "" {
 					g.SourceFork = firstFork(c)
@@ -252,7 +253,11 @@ func splitLedger(clusters []Cluster) (disp, ahead []Cluster, gaps []Gap) {
 					g.Reason = "not_compared"
 					g.Stage = "discover"
 				}
-				gaps = append(gaps, g)
+				normalized = append(normalized, g)
+			}
+			gaps = append(gaps, normalized...)
+			if !hasAcquisitionGap(normalized) {
+				disp = append(disp, dispositionClusters(c)...)
 			}
 			continue
 		}
@@ -265,6 +270,36 @@ func splitLedger(clusters []Cluster) (disp, ahead []Cluster, gaps []Gap) {
 		}
 	}
 	return disp, ahead, gaps
+}
+
+func hasAcquisitionGap(gaps []Gap) bool {
+	for _, g := range gaps {
+		switch g.Stage {
+		case "discover", "git_fetch", "git_merge_base":
+			return true
+		}
+	}
+	return false
+}
+
+// dispositionClusters emits one disposition per fork so a cluster that
+// produced no units still accounts for every fork it represents.
+func dispositionClusters(c Cluster) []Cluster {
+	reason := c.Reason
+	if reason == "" && len(c.Gaps) > 0 {
+		reason = c.Gaps[0].Reason
+	}
+	if reason == "" {
+		reason = "no_units"
+	}
+	if len(c.Forks) == 0 {
+		return []Cluster{{HeadSHA: c.HeadSHA, Branch: c.Branch, Ahead: c.Ahead, Behind: c.Behind, Reason: reason}}
+	}
+	out := make([]Cluster, 0, len(c.Forks))
+	for _, f := range c.Forks {
+		out = append(out, Cluster{HeadSHA: c.HeadSHA, Forks: []string{f}, Branch: c.Branch, Ahead: c.Ahead, Behind: c.Behind, Reason: reason})
+	}
+	return out
 }
 
 func firstFork(c Cluster) string {

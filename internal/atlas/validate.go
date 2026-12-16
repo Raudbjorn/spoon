@@ -19,6 +19,7 @@ func ValidateLedger(r io.Reader) ([]string, error) {
 	dispositions := 0
 	forkSum := 0
 	acquireGaps := 0
+	acquireForks := map[string]bool{}
 	seenUnit := map[string]bool{}
 
 	type pending struct {
@@ -73,7 +74,10 @@ func ValidateLedger(r io.Reader) ([]string, error) {
 			stage, _ := rec["stage"].(string)
 			switch stage {
 			case "discover", "git_fetch", "git_merge_base":
-				acquireGaps++
+				if src, _ := rec["source_fork"].(string); src != "" && !acquireForks[src] {
+					acquireForks[src] = true
+					acquireGaps++
+				}
 			}
 			source, _ := rec["source_fork"].(string)
 			reason, _ := rec["reason"].(string)
