@@ -2,7 +2,7 @@ package atlas
 
 import (
 	"path"
-	"strings"
+	"strconv"
 
 	"github.com/svnbjrn/spoon/internal/forge"
 )
@@ -17,14 +17,14 @@ func ChangeUnits(files []forge.FileDiff) (units []ChangeUnit, unknown []Gap) {
 	for _, u := range sliced.Units {
 		for _, h := range u.Hunks {
 			if gluePath(h.Path) {
-				glue = append(glue, h.Path+":"+itoa(h.Hunk))
+				glue = append(glue, h.Path+":"+strconv.Itoa(h.Hunk))
 			}
 		}
 	}
 	entangled := len(glue) > 0 && len(sliced.Units) > 1
-	for i, u := range sliced.Units {
+	for _, u := range sliced.Units {
 		cu := ChangeUnit{
-			UnitID:      UnitID(idInput(files, u, i)),
+			UnitID:      UnitID(idInput(u)),
 			SourceFork:  "",
 			Granularity: granularity(u),
 		}
@@ -56,10 +56,10 @@ func granularity(u Unit) string {
 
 func gluePath(p string) bool {
 	base := path.Base(p)
-	return base == "go.mod" || base == "go.sum" || strings.HasSuffix(base, "requirements.txt") || strings.HasSuffix(base, "package.json")
+	return base == "go.mod" || base == "go.sum" || base == "requirements.txt" || base == "package.json"
 }
 
-func idInput(files []forge.FileDiff, u Unit, index int) IDInput {
+func idInput(u Unit) IDInput {
 	var ops []FileOp
 	seen := map[string]bool{}
 	for _, h := range u.Hunks {
@@ -75,21 +75,5 @@ func idInput(files []forge.FileDiff, u Unit, index int) IDInput {
 		}
 		ops = append(ops, op)
 	}
-	_ = files
-	_ = index
 	return IDInput{SlicerVersion: "atlas.slicer.v0", FileOps: ops}
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [12]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
 }
