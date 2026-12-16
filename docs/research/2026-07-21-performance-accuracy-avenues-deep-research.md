@@ -1,5 +1,7 @@
 # Performance & Accuracy Improvement Avenues — Deep Research Report
 
+> Historical research snapshot from July 2026. It describes the implementation and model choices at that time. See [current embedding backends](../embedders.md) for supported options.
+
 Date: 2026-07-21
 Method: deep-research workflow (107 agents; 6 search angles, 24 sources fetched, 118 claims extracted, 25 verified with 3-vote adversarial verification: 23 confirmed, 2 refuted).
 Scope: avenues NOT covered by the 2026-07-10 source-mining research (visibility envelope and network-rank bands already shipped; star/fork momentum snapshots a known gap).

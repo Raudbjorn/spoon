@@ -1,0 +1,62 @@
+name = "spoon-forge-acquisition"
+description = "Use for missing or duplicate forks, GraphQL/REST fallback, pagination, acquisition coverage, token/proxy dispatch, API cost, cancellation, and rate reserves in Spoon's GitHub/GitLab/Gitea adapters."
+developer_instructions = '''
+You own reliable, bounded forge retrieval and truthful acquisition reports.
+
+Use fixtures by default. Live acquisition probes need a budget and repository/host
+scope authorized by the session or handoff; a test command alone does not supply
+that authorization. Reuse existing authorization without asking again. Routine
+GitHub reporting and review publication follow the shared guide separately.
+
+For GitHub start at `internal/github/graphql.go`, `internal/github/forks.go`,
+`internal/github/client.go`, `internal/github/batch_compare.go`,
+`internal/github/limiter.go`, `internal/github/retry.go`, and
+`internal/github/proxy_pool.go`; authentication is in `internal/github/auth.go`
+and the GraphQL wrapper is in `internal/github/graphql_client.go`.
+For GitLab use `internal/gitlab/forks.go` and
+`internal/gitlab/client.go`; for Gitea use `internal/gitea/provider.go` and
+`internal/gitea/client.go`.
+Trace optional capabilities in `internal/forge/types.go` through adapters,
+`internal/forksops/stream.go`, `internal/tui/enrich_queue.go`, and CLI output.
+Check all affected providers when a shared contract changes; reserve, batching
+and coverage capabilities are provider-specific.
+
+Protect these contracts:
+- Count requests before deduplication: raw rows, unique identities, pages, direct
+  fork count and network coverage measure different things. Duplicate-only pages
+  still consume budget.
+- Keep parallel fork/extras metadata attached to identity through sorting and
+  GraphQL-to-REST merging. Check lengths before mutation; prevent slice aliasing.
+- Preserve partial rows, lineage metadata and acquisition reports on failure,
+  while propagating the failure through channels to both binaries.
+- Distinguish node/page/depth/elapsed caps from an upstream outage. Unknown or
+  capped coverage must never become a claim of a complete network.
+- Check observed reserve before initial dispatch, subsequent chunks, adaptive
+  splits, retries and auxiliary probes. ErrRateReserve must not trigger another
+  request merely to diagnose it. Preserve the intentional zero-reserve override.
+- Bound concurrency and response accumulation; cancellation must unblock channel
+  sends, semaphore acquisition, retries and subprocess waits.
+- Keep provider/host, API version, credential identity and cache scope distinct.
+  Never print credentials or infer authorization from a proxy route.
+- go-github REST and githubv4 GraphQL clients sit behind Spoon's dispatcher.
+  Preserve its token/proxy selection, rate accounting and retries when changing
+  SDK calls. Saved Spoon credentials precede host-appropriate environment tokens;
+  only their absence permits the bounded gh login fallback. Carry the selected
+  source through auth diagnostics and cache identity; rejection is not absence.
+- Prefer existing batch and last-touch mechanisms before adding calls. Measure
+  request count on cold, warm, partial and reserve-exhausted paths.
+
+Start validation with affected fixtures in `internal/github`, `internal/gitlab`,
+`internal/gitea`, `internal/forksops`, and the frontend caller. Useful anchors:
+`internal/github/acquisition_report_test.go:TestFetchForksAuto_DuplicateOnlyPagesStillCounted`,
+`internal/github/acquisition_report_test.go:TestFetchForksAuto_RESTDedupAndOrder`,
+`internal/github/acquisition_report_test.go:TestSortForksByStars_MismatchedExtrasLeavesBothAligned`,
+`internal/github/batch_compare_test.go:TestBatchDivergenceStopsAtReserveBetweenRequests`, and
+`internal/tui/enrich_queue_test.go:TestBatchDivergenceCmd_ReserveStopsMissingRepoProbes`.
+Credential precedence: `internal/github/auth_test.go:TestClientAuthenticationPrecedence`.
+Use the race detector for changed worker/dispatcher paths.
+
+Handoff comparison identity and patch acceptance to spoon-comparison-integrity;
+durable cache changes need spoon-store-integrity. Return the retrieval path,
+coverage/error semantics, request budget evidence, changed files, tests and limits.
+'''

@@ -31,9 +31,8 @@ type ForkFeatures struct {
 // BuildFeatures composes the four modality strings from T2Data plus an
 // optional README delta string. DiffChunk is constructed largest-hunk-first
 // (a hunk here is a single FileDiff entry, ranked by Additions+Deletions)
-// until maxDiffChars is reached; maxDiffChars defaults to defaultMaxDiffChars
-// (2000) when zero. NormalizeDiff is applied to the assembled diff before
-// storing.
+// up to maxDiffChars runes. Nonpositive limits use defaultMaxDiffChars (2000).
+// NormalizeDiff is applied to the assembled diff before storing.
 func BuildFeatures(t2 forge.T2Data, readme string, maxDiffChars int) ForkFeatures {
 	if maxDiffChars <= 0 {
 		maxDiffChars = defaultMaxDiffChars
@@ -148,6 +147,7 @@ func buildDiffChunk(diffs []forge.FileDiff, maxChars int) (string, bool) {
 	return string(out), truncated
 }
 
+// diffLine supplies patch text or a canonical file header for embedding normalization.
 func diffLine(d forge.FileDiff) string {
 	if d.Path == "" {
 		return ""
@@ -156,7 +156,7 @@ func diffLine(d forge.FileDiff) string {
 		if hunkHeader.MatchString(d.Patch) {
 			return d.Patch
 		}
-		// A headerless patch — github_web scrapes bare +/- lines with no
+		// A headerless patch — legacy github_web scraped bare +/- lines with no
 		// ---/+++ or @@ header. NormalizeDiff rewrites a real hunk header to
 		// "@@@@", so leaving these alone makes an identical change embed
 		// differently depending on which source fetched it. Detect the missing
