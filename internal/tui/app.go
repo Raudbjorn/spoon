@@ -2002,7 +2002,7 @@ func (m *Model) reenrichPending() tea.Cmd {
 	var pending []int
 	for i := range m.forks {
 		sf := m.forks[i]
-		if !sf.Enriched && !sf.Enriching && (sf.TierSkipped || sf.BudgetSkipped) {
+		if !sf.RelationshipInvalidated && !sf.Enriched && !sf.Enriching && (sf.TierSkipped || sf.BudgetSkipped) {
 			pending = append(pending, i)
 		}
 	}

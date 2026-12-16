@@ -176,12 +176,16 @@ func TestProcessPendingUpdates_TierSkipAdvancesProgress(t *testing.T) {
 // Raising the ceiling must re-dispatch exactly the forks that were skipped --
 // not the enriched ones, and not the errored ones.
 func TestReenrichPending_SelectsOnlySkippedForks(t *testing.T) {
-	m := movementModel(4)
+	m := movementModel(6)
+	defer m.cancelEnrichment()
 	m.provider = &tierFakeForge{headroom: 1.0}
 	m.forks[0].Enriched = true      // done: skip
 	m.forks[1].TierSkipped = true   // ceiling skip: retry
 	m.forks[2].BudgetSkipped = true // budget skip: retry
 	m.forks[3].Enriching = true     // in flight: skip
+	// A failed patch recheck supersedes both kinds of retryable skip.
+	m.forks[4].TierSkipped, m.forks[4].RelationshipInvalidated = true, true
+	m.forks[5].BudgetSkipped, m.forks[5].RelationshipInvalidated = true, true
 	m.setMaxTier(3)
 
 	if cmd := m.reenrichPending(); cmd == nil {
@@ -192,6 +196,9 @@ func TestReenrichPending_SelectsOnlySkippedForks(t *testing.T) {
 	}
 	if !m.forks[1].Enriching || !m.forks[2].Enriching {
 		t.Error("skipped forks were not marked Enriching on re-dispatch")
+	}
+	if m.forks[4].Enriching || m.forks[5].Enriching {
+		t.Error("invalidated relationships were queued again")
 	}
 	if m.forks[1].TierSkipped || m.forks[2].BudgetSkipped {
 		t.Error("skip flags must be cleared when the fork is re-dispatched")
