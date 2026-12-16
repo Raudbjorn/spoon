@@ -255,6 +255,7 @@ type Model struct {
 	topicSelections []topics.Selection
 	topicCursor     int
 
+	listSeq           int // Identifies the current fork list across refreshes.
 	clusterOpts       ClusterOptions
 	clusterRan        bool         // true after the pipeline has been kicked off
 	clusterStatus     string       // "pending", "running", "skipped: <reason>", "done"
@@ -532,6 +533,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleForksFetched(msg)
 
 	case tier2ResultMsg:
+		if msg.ctx != m.enrichCtx || msg.ctx == nil || msg.ctx.Err() != nil {
+			return m, nil
+		}
 		m.pendingUpdates = append(m.pendingUpdates, msg)
 		return m, nil
 
@@ -548,6 +552,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					continue
 				}
 				m.invalidateRelated(i, msg.t2)
+				m.assignDuplicateGroups()
 				m.recomputeShortlist()
 				break
 			}
@@ -844,6 +849,7 @@ func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
 	f.RelationshipInvalidated, f.RelationshipCheckedAt = true, t2.RelationshipCheckedAt
 	f.ComparisonUnavailable = t2.UnavailableReason
 	f.T2, f.Enriched, f.Enriching = nil, false, false
+	f.Heat = heat.HeatResult{} // Drop prior cluster fields and bonuses before rescoring.
 	m.recomputeT2Score(i)
 	m.acquisition.MarkRelatedChanged(f.Fork.ID, t2.UnavailableReason, t2.RelationshipCheckedAt)
 	m.persistCompare(i, nil)
@@ -1050,13 +1056,7 @@ func (m *Model) recomputeT2Score(i int) {
 	}
 	m.scorer.Finalize(&result, m.forks[i].statID, penalty)
 
-	// result is a fresh HeatResult, so assigning it wholesale would erase
-	// everything the cluster pipeline wrote in place through &forks[i].Heat
-	// (cluster_bridge.go) -- cluster identity, novelty, category, sibling
-	// similarity. That is reachable today on the streaming path and becomes
-	// trivially reachable once `c` can trigger a rescore after clusters have
-	// landed, at which point `g` starts reporting "no clusters available" on
-	// a repo that has them.
+	// Keep cluster evidence across tier changes, without carrying the old base score.
 	carryClusterFields(&result, m.forks[i].Heat)
 	m.forks[i].Heat = result
 }
@@ -1070,7 +1070,7 @@ func (m *Model) recomputeT2Score(i int) {
 // because dst is always fresh from ScoreRaw/Finalize: the bonuses were never
 // applied to it, only to the old result whose raw numbers are being replaced.
 func carryClusterFields(dst *heat.HeatResult, old heat.HeatResult) {
-	if old.ClusterID == "" && old.NoveltyScore == 0 && old.SiblingSim == 0 {
+	if old.ClusterID == "" && old.NoveltyScore == 0 && old.SiblingSim == 0 && old.ChangeImpact == 0 && old.Category == "" {
 		return // clustering never ran; nothing to carry and no bonus to re-apply
 	}
 	dst.ClusterID = old.ClusterID
@@ -1678,11 +1678,6 @@ func (m *Model) doRefresh() tea.Cmd {
 	// from under the user's table view before the new forks arrive.
 	m.enrichDone = 0
 
-	// Results buffered from the run cancelEnrichment just cancelled describe
-	// forks in the slice being thrown away. Keeping them would apply a dead
-	// run's compares to the new list.
-	m.pendingUpdates = m.pendingUpdates[:0]
-
 	// The ranking was computed against the discarded list. Scores die with the
 	// fork slice either way, but rankApplied and a "relevance" sort column
 	// would survive and keep the footer naming a query that no longer orders
@@ -1719,6 +1714,8 @@ func (m *Model) scoreForks(forks []forge.T1Data) {
 	stats := makeTUIStats(live, now)
 	m.scorer = heat.NewScorerWeighted(stats, m.heatWeights).WithTopicIDF(m.topicIDF)
 
+	m.listSeq++
+	m.clusterStatus, m.clusterSkipReason = "", ""
 	m.forks = make([]ScoredFork, 0, len(live))
 	for i, f := range live {
 		input := buildTUIScoreInput(f, *m.parent, now)
@@ -1902,6 +1899,7 @@ func (m *Model) startEnrichment() tea.Cmd {
 }
 
 func (m *Model) cancelEnrichment() {
+	m.pendingUpdates = nil // Buffered comparisons belong to the cancelled list.
 	if m.enrichCancel != nil {
 		m.enrichCancel()
 		m.enrichCancel = nil

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/store"
@@ -51,6 +53,7 @@ type forksFetchedMsg struct {
 }
 
 type tier2ResultMsg struct {
+	ctx    context.Context // Originating enrichment pass, like batchDivergenceMsg.
 	forkID string
 	t2     forge.T2Data
 	err    error
@@ -113,8 +116,8 @@ type cachedLoadMsg struct {
 // fails). The model handles it by setting cluster fields on each fork's
 // HeatResult and triggering a re-render.
 type clusterResultMsg struct {
-	Assignments []cluster.Assignment
-	Clusters    []cluster.Cluster
-	Skip        *cluster.SkipReason // non-nil when clustering was skipped
-	Err         error               // non-nil on hard failure
+	listSeq int
+	forks   []cluster.EnrichedFork
+	Skip    *cluster.SkipReason // non-nil when clustering was skipped
+	Err     error               // non-nil on hard failure
 }

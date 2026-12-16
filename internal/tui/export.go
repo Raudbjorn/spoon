@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func exportListing(report *forge.AcquisitionReport, surviving, unreachable int) 
 		listed = surviving + unreachable
 	}
 	return &ExportListing{
-		Related:          report.Related,
+		Related:          slices.Clone(report.Related),
 		RelatedDiscovery: report.RelatedDiscovery,
 		Listed:           listed,
 		Expected:         report.ExpectedRows,

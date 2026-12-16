@@ -81,6 +81,9 @@ func (m *Model) assignDuplicateGroups() {
 		m.forks[i].SiblingCount = 0
 		m.forks[i].SiblingPrimary = false
 		m.forks[i].SiblingCandidate = ""
+		if m.forks[i].RelationshipInvalidated {
+			continue
+		}
 		if key, ok := forkIdentityKey(m.forks[i]); ok {
 			confirmed[key] = append(confirmed[key], i)
 		}

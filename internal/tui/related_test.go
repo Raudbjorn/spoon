@@ -285,3 +285,106 @@ func TestRelatedLatePatchOnlyInvalidatesRequestedWitness(t *testing.T) {
 		}
 	}
 }
+
+func TestRelatedLateCompareCannotInvalidateRefresh(t *testing.T) {
+	m := queueTestModel(&orderFakeForge{tierFakeForge: tierFakeForge{headroom: 1}})
+	m.enrichCtx, m.enrichCancel = context.WithCancel(t.Context())
+	fork := forge.T1Data{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "old"}}
+	msg := m.dispatchQueued([]enrichEntry{{fork: fork}})[0]().(tier2ResultMsg)
+	msg.t2 = forge.T2Data{RelationshipInvalidated: true, UnavailableReason: "witness_changed"}
+	m.cancelEnrichment()
+	fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "new"}
+	m.forks = []ScoredFork{{Fork: fork, Enriching: true}}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: fork.ID, Status: "verified"}}}
+	m.enrichCtx, m.enrichCancel = context.WithCancel(t.Context())
+	t.Cleanup(m.cancelEnrichment)
+	updated, _ := m.Update(msg)
+	got := updated.(Model)
+	got.processPendingUpdates()
+	if got.enrichDone != 0 || !got.forks[0].Enriching || got.forks[0].RelationshipInvalidated || got.acquisition.Related[0].Status != "verified" {
+		t.Fatal("an earlier pass consumed the refreshed compare or invalidated its witness")
+	}
+}
+
+func TestRelatedExportCapturesOutcomes(t *testing.T) {
+	m := movementModel(1)
+	m.parent = &forge.ParentData{FullName: "up/repo"}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "other/copy", Status: "verified"}}}
+	path := filepath.Join(t.TempDir(), "export.json")
+	write := m.doExport(m.forks, path)
+	m.acquisition.MarkRelatedChanged("other/copy", "witness_changed", time.Now())
+	if msg := write().(exportDoneMsg); msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data ExportData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Listing == nil || len(data.Listing.Related) != 1 || data.Listing.Related[0].Status != "verified" {
+		t.Fatal("late witness check rewrote a captured export")
+	}
+}
+
+func TestRelatedPatchDropsClusterEvidence(t *testing.T) {
+	m := movementModel(1)
+	m.parent = &forge.ParentData{FullName: "up/repo"}
+	proof := &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	m.scoreForks([]forge.T1Data{{ID: "other/copy", Relationship: proof}})
+	f := &m.forks[0]
+	f.T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+	f.Heat.ClusterID, f.Heat.ClusterLabel, f.Heat.ClusterMemberCount = "c", "prior", 2
+	f.Heat.Category, f.Heat.CategoryScore = "old", 0.7
+	f.Heat.NoveltyScore, f.Heat.SiblingSim, f.Heat.ChangeImpact = 0.9, 0.8, 3
+	out, _ := m.Update(patchResultMsg{seq: 1, forkID: f.Fork.ID, witness: proof, t2: forge.T2Data{RelationshipInvalidated: true}})
+	got := out.(Model).forks[0]
+	h := got.Heat
+	if !got.RelationshipInvalidated || h.ClusterID != "" || h.ClusterLabel != "" || h.ClusterMemberCount != 0 || h.NoveltyScore != 0 || h.SiblingSim != 0 || h.ChangeImpact != 0 || h.Category != "" || h.CategoryScore != 0 {
+		t.Fatalf("invalidated membership kept prior cluster evidence: %+v", h)
+	}
+}
+
+func TestRelatedClusterResultHonorsCurrentComparisons(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := movementModel(10)
+	m.clusterOpts = ClusterOptions{Enabled: true, DisableCache: true}
+	for i := range m.forks {
+		m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 2, Diffs: []forge.FileDiff{{Path: "work/feature.go", Additions: 5}}}
+	}
+	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	start := m.maybeStartClusterPipeline()
+	// Invalidate one witness, replace another comparison and reorder while the command is outstanding.
+	m.invalidateRelated(0, forge.T2Data{RelationshipInvalidated: true})
+	m.forks[1].T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+	m.forks[0], m.forks[2] = m.forks[2], m.forks[0]
+	start()
+	var result clusterResultMsg
+	select {
+	case msg := <-m.clusterMsgs:
+		result = msg.(clusterResultMsg)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing cluster result")
+	}
+	if result.Skip != nil || result.Err != nil {
+		t.Fatalf("cluster: %+v %v", result.Skip, result.Err)
+	}
+	for _, f := range m.forks {
+		if f.Heat.ClusterID != "" {
+			t.Fatalf("worker mutated live row %s", f.Fork.ID)
+		}
+	}
+	m.handleClusterResult(result)
+	for _, f := range m.forks {
+		want := f.Fork.ID != "a/repo" && f.Fork.ID != "b/repo"
+		if (f.Heat.ClusterID != "") != want {
+			t.Errorf("%s cluster %q, wanted assignment %t", f.Fork.ID, f.Heat.ClusterID, want)
+		}
+	}
+	m.scoreForks([]forge.T1Data{{ID: "a/repo", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}})
+	if _, pump := m.handleClusterResult(result); pump == nil || m.clusterStatus == "done" || m.forks[0].Heat.ClusterID != "" {
+		t.Fatal("stale result affected a refreshed list or stopped the pump")
+	}
+}

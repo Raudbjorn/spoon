@@ -217,19 +217,19 @@ func (m *Model) queuedCompareCmd(q *enrichQueue) tea.Cmd {
 		}
 		e, ok := q.pop()
 		if !ok {
-			return tier2ResultMsg{err: errEnrichQueueEmpty}
+			return tier2ResultMsg{ctx: ctx, err: errEnrichQueueEmpty}
 		}
 		f := e.fork
 		// Checked after the select, not only in it: select picks at random
 		// when both cases are ready, so a cancelled pass could otherwise
 		// still win a free slot and spend a compare.
 		if err := ctx.Err(); err != nil {
-			return tier2ResultMsg{forkID: f.ID, err: err}
+			return tier2ResultMsg{ctx: ctx, forkID: f.ID, err: err}
 		}
 
 		if !refresh && !e.skipCache {
 			if t2 := cached.ValidT2(f); t2 != nil {
-				return tier2ResultMsg{forkID: f.ID, t2: *t2, fromCache: true}
+				return tier2ResultMsg{ctx: ctx, forkID: f.ID, t2: *t2, fromCache: true}
 			}
 		}
 
@@ -238,7 +238,7 @@ func (m *Model) queuedCompareCmd(q *enrichQueue) tea.Cmd {
 		// the ceiling mid-run can only take effect if the value is read at
 		// execution time.
 		if !tierAllows() {
-			return tier2ResultMsg{forkID: f.ID, tierSkipped: true}
+			return tier2ResultMsg{ctx: ctx, forkID: f.ID, tierSkipped: true}
 		}
 
 		// Auto-budget reserve: stop spending the rate window once headroom
@@ -246,11 +246,11 @@ func (m *Model) queuedCompareCmd(q *enrichQueue) tea.Cmd {
 		// already compared are the most promising; this one is marked
 		// degraded (not failed, not zeroed) so the export can say so.
 		if !f.IsRelated() && provider.Headroom() < forksops.ReserveHeadroom {
-			return tier2ResultMsg{forkID: f.ID, budgetSkipped: true}
+			return tier2ResultMsg{ctx: ctx, forkID: f.ID, budgetSkipped: true}
 		}
 
 		t2, err := forksops.CompareFork(ctx, provider, f, e.sel, io.Discard)
-		return tier2ResultMsg{forkID: f.ID, t2: t2, err: err}
+		return tier2ResultMsg{ctx: ctx, forkID: f.ID, t2: t2, err: err}
 	}
 }
 

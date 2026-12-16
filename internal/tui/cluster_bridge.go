@@ -114,9 +114,6 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 	m.clusterRan = true
 	m.clusterStatus = "running"
 
-	// Snapshot inputs the goroutine will need. The forks slice is captured
-	// by reference so cluster-result write-back lands on the live data;
-	// callers must not reslice m.forks during this window.
 	provider := m.provider
 	parent := *m.parent
 	owner, repoName := splitParentName(m.parent.FullName)
@@ -129,10 +126,20 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 	// A topic override can change which forks qualify for clustering.
 	opts.DisableCache = opts.DisableCache || m.topicIDF != nil
 	out := m.clusterMsgs
-	forksRef := m.forks
+	// Only Update owns live heat. The pipeline mutates private copies while
+	// the table can be sorted, rescored or invalidated by a witness check.
+	result := clusterResultMsg{listSeq: m.listSeq, forks: make([]cluster.EnrichedFork, 0, len(m.forks))}
+	for i := range m.forks {
+		f := &m.forks[i]
+		if f.RelationshipInvalidated {
+			continue
+		}
+		h := f.Heat
+		result.forks = append(result.forks, cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: &h})
+	}
 
 	return func() tea.Msg {
-		go runTUIClusterPipeline(provider, parent, owner, repoName, opts, forksRef, out)
+		go runTUIClusterPipeline(provider, parent, owner, repoName, opts, result, out)
 		return nil
 	}
 }
@@ -146,29 +153,15 @@ func runTUIClusterPipeline(
 	parent forge.ParentData,
 	owner, repoName string,
 	opts ClusterOptions,
-	forks []ScoredFork,
+	result clusterResultMsg,
 	out chan<- tea.Msg,
 ) {
-	// Build EnrichedFork pointers over the model's live slice so the
-	// pipeline's in-place mutations land back on m.forks[i].Heat.
-	enriched := make([]cluster.EnrichedFork, 0, len(forks))
-	for i := range forks {
-		if forks[i].RelationshipInvalidated {
-			continue
-		}
-		enriched = append(enriched, cluster.EnrichedFork{
-			T1:   forks[i].Fork,
-			T2:   forks[i].T2,
-			Heat: &forks[i].Heat,
-		})
-	}
-
 	inputs := cluster.PipelineInputs{
 		Provider:      "github",
 		UpstreamOwner: owner,
 		UpstreamRepo:  repoName,
 		Upstream:      parent,
-		Forks:         enriched,
+		Forks:         result.forks,
 	}
 	if ghp, ok := provider.(*gh.GHProvider); ok {
 		auth, _ := ghp.Auth(context.Background())
@@ -210,13 +203,8 @@ func runTUIClusterPipeline(
 		CentralityHeadSHA: pin,
 		StrictMDG:         opts.StrictMDG,
 	}
-	skip, err := cluster.RunPipeline(context.Background(), pipelineOpts, inputs, &silentWriter{})
-	send(out, clusterResultMsg{
-		Skip:        skip,
-		Err:         err,
-		Assignments: nil, // pipeline writes back via the Heat pointers; we don't ferry them
-		Clusters:    nil,
-	})
+	result.Skip, result.Err = cluster.RunPipeline(context.Background(), pipelineOpts, inputs, &silentWriter{})
+	send(out, result)
 }
 
 // send pushes msg onto out without blocking the producer. The channel is
@@ -241,10 +229,11 @@ func (silentWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 // --- Model handlers for cluster messages ---
 
-// handleClusterResult applies the cluster pipeline's outcome to the model.
-// Heat results have already been mutated in-place by the pipeline; this
-// handler only needs to update status text and re-sort for display.
+// Publish only results for the same list and still-current comparison.
 func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
+	if msg.listSeq != m.listSeq {
+		return m, waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)
+	}
 	switch {
 	case msg.Err != nil:
 		m.clusterStatus = "error"
@@ -260,9 +249,17 @@ func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 		}
 	default:
 		m.clusterStatus = "done"
+		byID := make(map[string]*ScoredFork, len(m.forks))
+		for i := range m.forks {
+			byID[m.forks[i].Fork.ID] = &m.forks[i]
+		}
+		for _, r := range msg.forks {
+			f := byID[r.T1.ID]
+			if f != nil && !f.RelationshipInvalidated && f.T2 == r.T2 {
+				carryClusterFields(&f.Heat, *r.Heat)
+			}
+		}
 	}
-	// Re-sort so any score-influencing fields (none currently, but
-	// reserved) settle into a stable order.
 	m.reapplySort()
 	// Re-arm the message pump so we continue to receive any later
 	// cluster-related messages.
