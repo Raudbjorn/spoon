@@ -13,6 +13,7 @@ import (
 
 	"github.com/svnbjrn/spoon/internal/agentio"
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/forksops"
 	"github.com/svnbjrn/spoon/internal/tui"
 )
 
@@ -162,7 +163,9 @@ func TestForksExport(t *testing.T) {
 			seen[fork.FullName] = true
 			switch fork.FullName {
 			case "alice/project":
-				if !fork.Enriched || fork.Divergence == nil || fork.Divergence.Ahead != 1 || fork.Divergence.Additions != 1 {
+				// A measured zero must survive the round trip alongside nonzero counts.
+				if !fork.Enriched || fork.Divergence == nil || fork.Divergence.Ahead != 1 || fork.Divergence.Additions == nil || *fork.Divergence.Additions != 1 ||
+					fork.Divergence.Deletions == nil || *fork.Divergence.Deletions != 0 {
 					t.Errorf("%s dropped performed work: %+v", format, fork)
 				}
 			case "bob/project":
@@ -196,6 +199,68 @@ func TestForksExportRejectsBadInput(t *testing.T) {
 		var out, diagnostic bytes.Buffer
 		if code := runForksWith(strings.Fields(args), &out, &diagnostic); code == 0 || out.Len() != 0 || !strings.Contains(diagnostic.String(), "bad_input") {
 			t.Errorf("%s: %d %s %s", args, code, out.String(), diagnostic.String())
+		}
+	}
+}
+
+func TestForksExportPartialEvidence(t *testing.T) {
+	opts := forksops.Options{Report: &forge.AcquisitionReport{Scope: "all", CapReason: "max_nodes", Unresolved: 3}, Touching: []string{"*.go"}}
+	auth := forge.AuthInfo{Provider: forge.ProviderGitHub}
+	for _, format := range []string{"json", "ndjson"} {
+		e := forkExport{format: format, parent: forge.ParentData{FullName: "team/project", DefaultBranch: "main"}}
+		var out bytes.Buffer
+		for _, owner := range []string{"alice", "bob"} {
+			r := forksops.Result{
+				Fork:             forge.T1Data{ID: owner + "/project", Owner: owner, DefaultBranch: "main"},
+				Touching:         &forksops.TouchMatch{Status: forksops.TouchUnmatched, Reason: "last_touch"},
+				T2FilesUnfetched: true,
+				T2: &forge.T2Data{
+					Performed: true, AheadCount: 2, BehindCount: 1, HeadSHA: owner, CompareSource: "graphql_batch",
+					IsBranchWork: true, ActiveBranch: "work/side", ComparedBranch: "work/side",
+				},
+			}
+			if !shouldEmitFork(opts, r) {
+				t.Fatal("skipped comparison should be visible")
+			}
+			if err := e.add(&out, auth, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := e.finish(t.Context(), &out, auth, opts, 2); err != nil {
+			t.Fatal(err)
+		}
+		var rows []tui.ExportFork
+		if format == "json" {
+			var doc tui.ExportData
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if l := doc.Listing; !doc.Degraded || l == nil || l.Scope != "all" || l.CapReason != "max_nodes" || l.Unresolved != 3 {
+				t.Errorf("partial listing lost: %+v", l)
+			}
+			rows = doc.Forks
+		} else {
+			for line := range strings.Lines(out.String()) {
+				var row tui.ExportFork
+				if err := json.Unmarshal([]byte(line), &row); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, row)
+			}
+		}
+		if len(rows) != 2 {
+			t.Fatalf("%s: got %d rows", format, len(rows))
+		}
+		for _, row := range rows {
+			d := row.Divergence
+			if d == nil || d.Ahead != 2 || d.Behind != 1 || d.HeadSHA != row.Owner || d.Source != "graphql_batch" ||
+				d.ActiveBranch != "work/side" || d.ComparedBranch != "work/side" || !strings.HasSuffix(row.CompareURL, ":work%2Fside") {
+				t.Errorf("%s lost branch evidence for %s: %+v", format, row.Owner, d)
+			}
+			// Different heads with unknown file sets cannot establish matching diff shapes.
+			if row.Enriched || row.SiblingCandidate != "" || d == nil || !d.FilesUnfetched || d.FilesChanged != nil || d.Additions != nil || d.Deletions != nil {
+				t.Errorf("%s fabricated file evidence for %s: %+v", format, row.Owner, d)
+			}
 		}
 	}
 }

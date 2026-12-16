@@ -56,6 +56,7 @@ type ScoredFork struct {
 	Fork                    forge.T1Data
 	Heat                    heat.HeatResult
 	T2                      *forge.T2Data
+	T2FilesUnfetched        bool // Last-touch proof supplied branch evidence without a file comparison.
 	Marked                  bool
 	Enriching               bool
 
