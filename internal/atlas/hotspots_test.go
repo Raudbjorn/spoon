@@ -36,6 +36,17 @@ func TestSameSOCKS5IsNotAHotspot(t *testing.T) {
 	}
 }
 
+func TestOneForkTwoHeadsIsNotK(t *testing.T) {
+	got := Hotspots([]Touch{
+		{ForkID: "only", HeadSHA: "a", Symbol: "NewStore", Exports: []string{"disk"}},
+		{ForkID: "only", HeadSHA: "b", Symbol: "NewStore", Exports: []string{"s3"}},
+		{ForkID: "only", HeadSHA: "c", Symbol: "NewStore", Exports: []string{"redis"}},
+	}, HotspotK)
+	if len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestBelowKEmitsNothing(t *testing.T) {
 	touches := []Touch{
 		{ForkID: "a", Symbol: "NewStore", Exports: []string{"disk"}},

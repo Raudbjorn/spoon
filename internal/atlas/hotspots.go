@@ -27,6 +27,7 @@ func Hotspots(touches []Touch, k int) []Hotspot {
 	}
 	type acc struct {
 		forks   []string
+		seen    map[string]bool
 		heads   map[string]bool
 		exports map[string]bool
 	}
@@ -38,7 +39,7 @@ func Hotspots(touches []Touch, k int) []Hotspot {
 		}
 		a := by[t.Symbol]
 		if a == nil {
-			a = &acc{heads: map[string]bool{}, exports: map[string]bool{}}
+			a = &acc{seen: map[string]bool{}, heads: map[string]bool{}, exports: map[string]bool{}}
 			by[t.Symbol] = a
 			order = append(order, t.Symbol)
 		}
@@ -46,10 +47,11 @@ func Hotspots(touches []Touch, k int) []Hotspot {
 		if head == "" {
 			head = t.ForkID
 		}
-		if a.heads[head] {
+		if a.heads[head] || a.seen[t.ForkID] {
 			continue
 		}
 		a.heads[head] = true
+		a.seen[t.ForkID] = true
 		a.forks = append(a.forks, t.ForkID)
 		for _, e := range t.Exports {
 			a.exports[e] = true
