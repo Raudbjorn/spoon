@@ -2062,16 +2062,7 @@ func (m *Model) openCompare() tea.Cmd {
 		m.errMsgTime = time.Now()
 		return nil
 	}
-	compareBase, compareBranch := m.parent.FullName, m.parent.DefaultBranch
-	if m.parent.SourceFullPath != "" {
-		compareBase = m.parent.SourceFullPath
-		if m.parent.SourceDefaultBranch != "" {
-			compareBranch = m.parent.SourceDefaultBranch
-		}
-	}
-	url := forge.CompareURL(m.auth.Provider, m.auth.Host,
-		compareBase, compareBranch,
-		fork.Owner, fork.DefaultBranch)
+	url := m.forks[m.cursor].compareURL(m.parent, m.auth)
 	return func() tea.Msg {
 		b := browser.New("", os.Stdout, os.Stderr)
 		_ = b.Browse(url)

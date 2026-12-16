@@ -381,8 +381,10 @@ func buildExport(parent *forge.ParentData, auth forge.AuthInfo, rows []ScoredFor
 	return data
 }
 
-// BuildExportFork converts one scored row for JSON documents and NDJSON streams.
-func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFork) ExportFork {
+func (sf ScoredFork) compareURL(parent *forge.ParentData, auth forge.AuthInfo) string {
+	if sf.Fork.IsRelated() {
+		return ""
+	}
 	compareBase, compareBranch := parent.FullName, parent.DefaultBranch
 	if parent.SourceFullPath != "" {
 		compareBase = parent.SourceFullPath
@@ -391,6 +393,19 @@ func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFor
 		}
 	}
 
+	branch := sf.Fork.DefaultBranch
+	if t2 := sf.T2; t2 != nil {
+		if t2.ComparedBranch != "" {
+			branch = t2.ComparedBranch
+		} else if t2.IsBranchWork && t2.ActiveBranch != "" {
+			branch = t2.ActiveBranch
+		}
+	}
+	return forge.CompareURL(auth.Provider, auth.Host, compareBase, compareBranch, sf.Fork.Owner, branch)
+}
+
+// BuildExportFork converts one scored row for JSON documents and NDJSON streams.
+func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFork) ExportFork {
 	efHeat := ExportHeat{
 		Score:      sf.Heat.Score,
 		Tier:       sf.Heat.Tier,
@@ -419,13 +434,8 @@ func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFor
 		Enriched:                sf.Enriched,
 		Heat:                    efHeat,
 		Rank:                    exportRank(sf.Rank),
-		CompareURL: forge.CompareURL(auth.Provider, auth.Host,
-			compareBase, compareBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
+		CompareURL:              sf.compareURL(parent, auth),
 	}
-	if sf.Fork.IsRelated() {
-		ef.CompareURL = ""
-	}
-
 	ef.Divergence = forgeT2ToExportDiv(sf.T2)
 
 	// Components (v2 point budget breakdown).

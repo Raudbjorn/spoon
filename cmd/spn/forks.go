@@ -578,7 +578,7 @@ func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, e
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
 	if verb == "export" {
-		if csvMode || details.files || details.commits || details.changeUnits || strings.HasPrefix(repo, "topic:") || topicRepos != 0 {
+		if csvMode || opts.Patterns || details.files || details.commits || details.changeUnits || strings.HasPrefix(repo, "topic:") || topicRepos != 0 {
 			return agentio.NewError(agentio.CodeBadInput, "forks export requires a single repository without CSV or list-only detail flags", agentio.RemediationBadInput("forks", verb)).Emit(stderr)
 		}
 		opts.Parent = &export.parent
@@ -1046,6 +1046,9 @@ func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, e
 		}
 	}
 	if verb == "export" {
+		if acquisitionReport.Error != "" {
+			return agentio.NewError(agentio.CodeUpstream, "fork listing failed before completion", agentio.RemediationUpstream()).Emit(stderr)
+		}
 		if err := export.finish(ctx, stdout, auth, opts, total); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}

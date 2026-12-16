@@ -18,13 +18,24 @@ import (
 
 type exportForge struct {
 	*fakeForge
-	calls int
-	err   error
+	calls      int
+	listingErr bool
+	err        error
 }
 
 func (f *exportForge) Parent(context.Context, string, string) (forge.ParentData, error) {
 	f.calls++
 	return f.parent, f.err
+}
+
+func (f *exportForge) ListForks(ctx context.Context, owner, repo string) (<-chan forge.ForkMsg, error) {
+	if !f.listingErr {
+		return f.fakeForge.ListForks(ctx, owner, repo)
+	}
+	ch := make(chan forge.ForkMsg, 1)
+	ch <- forge.ForkMsg{Err: errors.New("incomplete listing")}
+	close(ch)
+	return ch, nil
 }
 
 func TestForksExport(t *testing.T) {
@@ -90,6 +101,20 @@ func TestForksExport(t *testing.T) {
 		t.Fatalf("left staging file: %v %v", files, err)
 	}
 	f.err = nil
+	f.listingErr = true
+	for _, format := range []string{"json", "ndjson"} {
+		if run("--format", format, "-o", path) == 0 || !strings.Contains(stderr.String(), "upstream_error") {
+			t.Errorf("%s accepted a failed listing: %s", format, stderr.String())
+		}
+		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(before, data) {
+			t.Fatalf("%s lost earlier file: %v", format, err)
+		}
+	}
+	f.listingErr = false
+	f.t2 = map[string]forge.T2Data{"alice/project": {Performed: true, IsBranchWork: true, ActiveBranch: "work/side", AheadCount: 1}}
+	if run("--tier", "2", "--refresh", "--format", "ndjson") != 0 || !strings.Contains(stdout.String(), ":work%2Fside") {
+		t.Fatalf("branch link: %s %s", stdout.String(), stderr.String())
+	}
 	f.forks[0].Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CommonAncestorSHA: "abc"}
 	if run("--format", "ndjson") != 0 {
 		t.Fatal(stderr.String())
