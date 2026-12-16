@@ -69,7 +69,7 @@ func TestAddAddConflictsDespiteNoSharedBasePath(t *testing.T) {
 	ours := stringsTrim(t, dir, "rev-parse", "ours")
 	theirs := stringsTrim(t, dir, "rev-parse", "theirs")
 	got := ProbeMerge(t.Context(), dir, ours, theirs)
-	if got.Status != ReplayConflicted {
+	if got.Status != ReplayConflicted || len(got.Paths) != 1 || got.Paths[0] != "new.go" {
 		t.Fatalf("status %s paths %v", got.Status, got.Paths)
 	}
 }

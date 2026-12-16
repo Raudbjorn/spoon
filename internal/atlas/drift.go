@@ -66,9 +66,13 @@ func ProbeMerge(ctx context.Context, dir, ours, theirs string) MergeProbe {
 		return MergeProbe{Status: ReplayClean}
 	}
 	var paths []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "CONFLICT") && strings.Contains(line, "Merge conflict in ") {
-			paths = append(paths, strings.TrimSpace(strings.TrimPrefix(line, "CONFLICT (content): Merge conflict in ")))
+	for _, field := range strings.Split(string(out), "\x00") {
+		const marker = "Merge conflict in "
+		if i := strings.Index(field, marker); i >= 0 {
+			path := strings.TrimSpace(field[i+len(marker):])
+			if path != "" {
+				paths = append(paths, path)
+			}
 		}
 	}
 	return MergeProbe{Status: ReplayConflicted, Paths: paths}
