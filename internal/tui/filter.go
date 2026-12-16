@@ -157,11 +157,26 @@ func (m *Model) handleFilterKey(key, typed string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// filterUnit describes the entire searchable list, even if the current
+// query hides every related repository. A zero count takes the plural.
+func (m Model) filterUnit(count int) string {
+	if m.nativeForkCount() < len(m.forks) {
+		if count == 1 {
+			return "repository"
+		}
+		return "repositories"
+	}
+	if count == 1 {
+		return "fork"
+	}
+	return "forks"
+}
+
 // viewFilterPrompt renders the filter prompt.
 func (m Model) viewFilterPrompt() string {
 	var b strings.Builder
 	b.WriteString("\n")
-	b.WriteString(fmt.Sprintf("  Filter %d forks by owner/name, or path:<glob> for touched files\n\n", len(m.forks)))
+	b.WriteString(fmt.Sprintf("  Filter %d %s by owner/name, or path:<glob> for touched files\n\n", len(m.forks), m.filterUnit(len(m.forks))))
 	b.WriteString("  Match: " + ui.Input(m.themeContext(), ui.InputState{
 		Value: m.filterInput, Cursor: m.filterCursor, Focused: true, Enabled: true,
 	}, ui.ContentWidth(m.width)-11) + "\n\n")

@@ -13,16 +13,12 @@ import (
 )
 
 // forgeT2ToExportDiv converts forge T2Data to an ExportDiv, or nil if no T2 data.
-func forgeT2ToExportDiv(t2 *forge.T2Data) *ExportDiv {
+func forgeT2ToExportDiv(t2 *forge.T2Data, filesUnfetched bool) *ExportDiv {
 	if t2 == nil {
 		return nil
 	}
-	totalAdds, totalDels := 0, 0
-	for _, d := range t2.Diffs {
-		totalAdds += d.Additions
-		totalDels += d.Deletions
-	}
-	return &ExportDiv{
+	div := &ExportDiv{
+		FilesUnfetched:       filesUnfetched,
 		FilesTruncated:       t2.IsFilesTruncated(),
 		FilesTruncatedReason: t2.FilesTruncatedReason,
 		BaselineRepo:         t2.BaselineRepo,
@@ -31,9 +27,7 @@ func forgeT2ToExportDiv(t2 *forge.T2Data) *ExportDiv {
 		Source:               t2.CompareSource,
 		Ahead:                t2.AheadCount,
 		Behind:               t2.BehindCount,
-		FilesChanged:         len(t2.Diffs),
-		Additions:            totalAdds,
-		Deletions:            totalDels,
+		ComparedBranch:       t2.ComparedBranch,
 		Upstreamed:           t2.Upstreamed,
 		UpstreamedPR:         t2.UpstreamedPR,
 		MNA:                  t2.MNA,
@@ -43,6 +37,15 @@ func forgeT2ToExportDiv(t2 *forge.T2Data) *ExportDiv {
 		BaseSHA:              t2.BaseSHA,
 		HeadSHA:              t2.HeadSHA,
 	}
+	if !filesUnfetched {
+		files, additions, deletions := len(t2.Diffs), 0, 0
+		for _, d := range t2.Diffs {
+			additions += d.Additions
+			deletions += d.Deletions
+		}
+		div.FilesChanged, div.Additions, div.Deletions = &files, &additions, &deletions
+	}
+	return div
 }
 
 // formatOptionalTime renders a timestamp, or "" when it is the zero value, so

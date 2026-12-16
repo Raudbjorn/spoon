@@ -207,9 +207,10 @@ func TestForgeT2ToExportDiv_carriesTriageSignal(t *testing.T) {
 		},
 	}
 
-	got := forgeT2ToExportDiv(t2)
-	if got == nil {
-		t.Fatal("forgeT2ToExportDiv returned nil")
+	// A fetched comparison must supply all three counts even when a count is zero.
+	got := forgeT2ToExportDiv(t2, false)
+	if got == nil || got.FilesChanged == nil || got.Additions == nil || got.Deletions == nil {
+		t.Fatal("missing measured file totals")
 	}
 
 	checks := []struct {
@@ -218,9 +219,9 @@ func TestForgeT2ToExportDiv_carriesTriageSignal(t *testing.T) {
 	}{
 		{"Ahead", got.Ahead, 4},
 		{"Behind", got.Behind, 2},
-		{"FilesChanged", got.FilesChanged, 2},
-		{"Additions", got.Additions, 15},
-		{"Deletions", got.Deletions, 4},
+		{"FilesChanged", *got.FilesChanged, 2},
+		{"Additions", *got.Additions, 15},
+		{"Deletions", *got.Deletions, 4},
 		{"Upstreamed", got.Upstreamed, true},
 		{"UpstreamedPR", got.UpstreamedPR, 115},
 		{"MNA", got.MNA, 120},

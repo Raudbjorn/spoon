@@ -44,9 +44,10 @@ func (e *forkExport) add(out io.Writer, auth forge.AuthInfo, r forksops.Result) 
 	if r.Touching != nil {
 		sf.Touching = touchingToJSON(*r.Touching)
 	}
-	if r.T2 != nil && r.T2.Performed && !r.T2FilesUnfetched {
+	if r.T2 != nil && r.T2.Performed {
 		sf.T2 = r.T2
-		sf.Enriched = true
+		sf.T2FilesUnfetched = r.T2FilesUnfetched
+		sf.Enriched = !r.T2FilesUnfetched
 	}
 	if e.format == "ndjson" {
 		return writeDataNDJSON(out, tui.BuildExportFork(&e.parent, auth, sf))

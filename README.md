@@ -305,6 +305,10 @@ Run `spn --help` for the complete flag surface and mutation policy.
 pipeline and saves a document in the TUI export format. Use it with
 `spn forks eval owner/repo --judgments labels.json --from-export forks.json`.
 JSON collects selected rows to calculate duplicate groups and coverage.
+Check `listing.scope`, `listing.cap_reason` and `listing.unresolved` for traversal
+limits. In either format a last-touch skip preserves branch and commit counts
+with `enriched: false` and `divergence.files_unfetched: true`. File totals are
+absent in that case, while a measured zero stays visible.
 `--format ndjson` streams one fork per line without grouping or an envelope.
 Both default to stdout. A file replaces the destination only after successful
 output. Per-fork errors and scan warnings stay on stderr. Selection, tier,
