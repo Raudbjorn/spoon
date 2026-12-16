@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +18,10 @@ import (
 )
 
 type fakeForge struct {
-	parent forge.ParentData
-	forks  []forge.T1Data
-	t2     map[string]forge.T2Data
+	parent     forge.ParentData
+	forks      []forge.T1Data
+	t2         map[string]forge.T2Data
+	compareErr map[string]error
 }
 
 func (f *fakeForge) Auth(_ context.Context) (forge.AuthInfo, error) {
@@ -40,6 +42,9 @@ func (f *fakeForge) Branches(_ context.Context, fk forge.T1Data, _ int) ([]forge
 	return []forge.BranchRef{{Name: fk.DefaultBranch}}, nil
 }
 func (f *fakeForge) Compare(_ context.Context, fk forge.T1Data, _ string) (forge.T2Data, error) {
+	if err := f.compareErr[fk.ID]; err != nil {
+		return forge.T2Data{}, err
+	}
 	if t2, ok := f.t2[fk.ID]; ok {
 		return t2, nil
 	}
@@ -50,9 +55,24 @@ func (f *fakeForge) Contributors(_ context.Context, _ forge.T1Data) (forge.T3Dat
 }
 func (f *fakeForge) Headroom() float64 { return 1.0 }
 
+// isolateSpoonRun points every path a command writes at a temp tree and clears
+// the Voyage environment. Tests that run a command end to end must call it.
+//
+// SPOON_NO_CONFIG is not isolation on its own, which is what these tests relied
+// on: it suppresses reading config.json, but the durable store's location comes
+// from XDG_CONFIG_HOME (store.DefaultPath), so runForksWith opened
+// store.OpenDefault against the developer's real ~/.config/spoon/spoon.db and
+// persisted its fixture forks into it. The Voyage variables are cleared for the
+// same reason — with a key exported, an unisolated run is free to send fixture
+// documents to a paid API.
+func isolateSpoonRun(t *testing.T) {
+	t.Helper()
+	t.Setenv("SPOON_NO_CONFIG", "1")
+	isolateSpoonHome(t)
+}
+
 func TestSpnForksList_emitsNDJSON(t *testing.T) {
-	t.Setenv("SPOON_NO_CONFIG", "1") // isolate from the host's spoon config
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateSpoonRun(t)
 	prev := providerFactory
 	defer func() { providerFactory = prev }()
 	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
@@ -78,6 +98,43 @@ func TestSpnForksList_emitsNDJSON(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &obj); err != nil {
 			t.Errorf("invalid JSON line %q: %v", line, err)
 		}
+	}
+}
+
+// TestSpnForksList_NetworkScopeAllDefaultsMaxDepth locks the contract that
+// `spn forks list --network-scope=all` succeeds without an explicit
+// --network-max-depth, because cmd/spn/forks.go defaults NetworkMaxDepth to
+// 3 before validating the depth-must-be-positive constraint. Removing the
+// default would break every existing flag combination that relies on it.
+func TestSpnForksList_NetworkScopeAllDefaultsMaxDepth(t *testing.T) {
+	isolateSpoonRun(t)
+	prev := providerFactory
+	defer func() { providerFactory = prev }()
+	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
+		return &fakeForge{
+			parent: forge.ParentData{DefaultBranch: "main", PushedAt: time.Now()},
+			forks: []forge.T1Data{
+				{ID: "o/a", Owner: "o", Name: "a", PushedAt: time.Now()},
+			},
+		}, "o/r", nil
+	}
+	var stdout, stderr bytes.Buffer
+	// No --network-max-depth. fakeForge does not implement ListForksBounded,
+	// so Stream falls back to ListForks — that's fine; the test only asserts
+	// the CLI accepts the flag combination.
+	exit := runForksWith([]string{
+		"list", "o/r", "--tier", "1", "--no-cluster",
+		"--network-scope", "all",
+	}, &stdout, &stderr)
+	if exit != 0 {
+		t.Fatalf("exit=%d stderr=%s", exit, stderr.String())
+	}
+	// No bad-input envelope should appear; the run must accept the
+	// --network-scope=all flag without an explicit --network-max-depth
+	// because cmd/spn/forks.go defaults NetworkMaxDepth to 3 before
+	// validating the depth-must-be-positive constraint.
+	if strings.Contains(stderr.String(), "\"error\":") {
+		t.Fatalf("unexpected error envelope in stderr:\n%s", stderr.String())
 	}
 }
 
@@ -155,8 +212,7 @@ func makeClusterForks(now time.Time, parentPushed time.Time) *fakeForge {
 }
 
 func TestSpnForksList_clusterFieldsPopulated(t *testing.T) {
-	t.Setenv("SPOON_NO_CONFIG", "1") // isolate from the host's spoon config
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateSpoonRun(t)
 	prev := providerFactory
 	defer func() { providerFactory = prev }()
 
@@ -207,9 +263,56 @@ func TestSpnForksList_clusterFieldsPopulated(t *testing.T) {
 	}
 }
 
+func TestSpnForksList_ExplicitZeroEpsilon(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%v", explicit), func(t *testing.T) {
+			isolateSpoonRun(t)
+			prev := providerFactory
+			t.Cleanup(func() { providerFactory = prev })
+			providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
+				now := time.Now()
+				provider := makeClusterForks(now, now.Add(-7*24*time.Hour))
+				for i, fork := range provider.forks {
+					t2 := provider.t2[fork.ID]
+					t2.Diffs[0].Path = fmt.Sprintf("%c/file.go", 'A'+i)
+					t2.Commits = []forge.AheadCommit{{Message: "implement feature"}}
+					provider.t2[fork.ID] = t2
+				}
+				return provider, "up/stream", nil
+			}
+			embedderHookForTest = &stubEmbedder{dim: 8}
+			t.Cleanup(func() { embedderHookForTest = nil })
+			args := []string{"list", "up/stream", "--tier", "2"}
+			wantCluster := "c0"
+			if explicit {
+				args = append(args, "--cluster-epsilon", "0")
+				wantCluster = "noise"
+			}
+			var stdout, stderr bytes.Buffer
+			if exit := runForksWith(args, &stdout, &stderr); exit != 0 {
+				t.Fatalf("exit=%d stderr=%s", exit, stderr.String())
+			}
+			lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+			if len(lines) != 10 {
+				t.Fatalf("got %d rows, want 10: %s", len(lines), stdout.String())
+			}
+			for _, line := range lines {
+				var row struct {
+					ClusterID string `json:"clusterId"`
+				}
+				if err := json.Unmarshal([]byte(line), &row); err != nil {
+					t.Fatal(err)
+				}
+				if row.ClusterID != wantCluster {
+					t.Errorf("cluster=%q, want %q; stderr=%s", row.ClusterID, wantCluster, stderr.String())
+				}
+			}
+		})
+	}
+}
+
 func TestSpnForksList_noCluster_omitsClusterFields(t *testing.T) {
-	t.Setenv("SPOON_NO_CONFIG", "1") // isolate from the host's spoon config
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateSpoonRun(t)
 	prev := providerFactory
 	defer func() { providerFactory = prev }()
 
@@ -492,9 +595,7 @@ func TestForkToJSON_EmitsMomentum(t *testing.T) {
 }
 
 func TestSpnForksList_csv_emitsHeaderAndRows(t *testing.T) {
-	t.Setenv("SPOON_NO_CONFIG", "1")         // isolate from the host's spoon config
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // don't read the real embedder config
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateSpoonRun(t)
 	prev := providerFactory
 	defer func() { providerFactory = prev }()
 	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
@@ -515,16 +616,19 @@ func TestSpnForksList_csv_emitsHeaderAndRows(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 1 header + 2 data rows, got %d:\n%s", len(lines), stdout.String())
 	}
-	wantHeader := "id,owner,name,url,stars,pushed_at,is_archived,sub_forks,releases,heat,tier,t2_ahead,t2_behind,t2_mna,t3_contributors,t3_commit_span_days,cluster_name,cluster_score"
+	// The six trailing rank columns were appended (not inserted) so existing
+	// column positions stay stable; they are empty without --shortlist.
+	wantHeader := "id,owner,name,url,stars,pushed_at,is_archived,sub_forks,releases,heat,tier,t2_ahead,t2_behind,t2_mna,t3_contributors,t3_commit_span_days,cluster_name,cluster_score,expected_rank,p_score,p_top_k,p_first,rank_lo,rank_hi"
+	if !strings.HasSuffix(lines[1], ",,,,,,") {
+		t.Errorf("rank columns should be empty without --shortlist: %s", lines[1])
+	}
 	if lines[0] != wantHeader {
 		t.Errorf("header mismatch:\n got: %s\nwant: %s", lines[0], wantHeader)
 	}
 }
 
 func TestSpnForksList_csv_noNDJSONLeak(t *testing.T) {
-	t.Setenv("SPOON_NO_CONFIG", "1") // isolate from the host's spoon config
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateSpoonRun(t)
 	prev := providerFactory
 	defer func() { providerFactory = prev }()
 	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
@@ -697,8 +801,7 @@ func TestSpnForksList_priorsFlag_rejectsMissingFile(t *testing.T) {
 }
 
 func TestSpnForksList_defaultOutputHasNoPriorFields(t *testing.T) {
-	t.Setenv("SPOON_NO_CONFIG", "1")
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	isolateSpoonRun(t)
 	prev := providerFactory
 	defer func() { providerFactory = prev }()
 	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
@@ -734,5 +837,310 @@ func TestSpnForksList_defaultOutputHasNoPriorFields(t *testing.T) {
 		if _, ok := obj["profile"]; !ok {
 			t.Errorf("every record should carry a profile: %s", line)
 		}
+	}
+}
+
+// splitRepoArg splits the owner/repo key used by search, eval, repo and threads
+// commands. The parsing is pure and deterministic, and every malformed shape
+// collapses to ("", ""), which callers reject as bad input — a partially-parsed
+// key would route queries to store rows that do not exist (#87).
+//
+// The cases that matter are the nested ones: the repo is the LAST segment, so a
+// GitLab subgroup path splits the same way forge.ParseRepoURL splits it. It did
+// not always — see TestSplitRepoArgAgreesWithForgeParse for the guard.
+func TestSplitRepoArg(t *testing.T) {
+	cases := []struct {
+		name  string
+		in    string
+		owner string
+		repo  string
+	}{
+		{"standard owner and repo", "owner/repo", "owner", "repo"},
+		// The repo is the last segment; the owner keeps the rest. A GitLab
+		// subgroup repo is stored exactly this way, so splitting on the first
+		// slash instead made --repo match nothing.
+		{"gitlab nested group", "group/subgroup/repo", "group/subgroup", "repo"},
+		{"deeply nested group", "a/b/c/d", "a/b/c", "d"},
+		{"no slash", "noslash", "", ""},
+		{"empty string", "", "", ""},
+		// Every malformed shape yields the same sentinel, so callers need only
+		// one check rather than one per slash position.
+		{"leading slash", "/repo", "", ""},
+		{"trailing slash", "owner/", "", ""},
+		{"doubled interior slash", "owner//repo", "", ""},
+		{"only a slash", "/", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, repo := splitRepoArg(tc.in)
+			if owner != tc.owner || repo != tc.repo {
+				t.Fatalf("splitRepoArg(%q) = (%q, %q), want (%q, %q)", tc.in, owner, repo, tc.owner, tc.repo)
+			}
+		})
+	}
+}
+
+func TestSplitRepoArgDoesNotAllocate(t *testing.T) {
+	allocs := testing.AllocsPerRun(100, func() {
+		owner, repo := splitRepoArg("group/subgroup/repo")
+		if owner != "group/subgroup" || repo != "repo" {
+			t.Fatalf("splitRepoArg returned (%q, %q)", owner, repo)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("splitRepoArg allocated %v times per call", allocs)
+	}
+}
+
+// TestSplitRepoArgAgreesWithForgeParse pins the invariant the bug violated:
+// splitRepoArg and forge.ParseRepoURL must derive the same owner and repo, because
+// one of them resolves the CLI argument while the other wrote the owner/name that
+// is stored and queried. When they disagreed, a nested GitLab path produced a
+// filter that matched zero rows and reported an empty result rather than an error.
+func TestSplitRepoArgAgreesWithForgeParse(t *testing.T) {
+	for _, in := range []string{
+		"owner/repo",
+		"group/subgroup/repo",
+		"a/b/c/d",
+		"ggml-org/llama.cpp", // a dot in the repo name must stay shorthand, not a host
+	} {
+		t.Run(in, func(t *testing.T) {
+			gotOwner, gotRepo := splitRepoArg(in)
+			_, _, wantOwner, wantRepo, err := forge.ParseRepoURL(in, "gitlab.com", forge.ProviderGitLab)
+			if err != nil {
+				t.Fatalf("forge.ParseRepoURL(%q): %v", in, err)
+			}
+			if gotOwner != wantOwner || gotRepo != wantRepo {
+				t.Fatalf("splitRepoArg(%q) = (%q, %q), but forge.ParseRepoURL yields (%q, %q)",
+					in, gotOwner, gotRepo, wantOwner, wantRepo)
+			}
+		})
+	}
+}
+
+func TestShouldEmitForkUnderTouching(t *testing.T) {
+	opts := forksops.Options{Touching: []string{"a.go"}}
+	if shouldEmitFork(opts, forksops.Result{Touching: &forksops.TouchMatch{Status: forksops.TouchUnmatched}}) {
+		t.Fatal("unmatched must be suppressed")
+	}
+	if !shouldEmitFork(opts, forksops.Result{Touching: &forksops.TouchMatch{Status: forksops.TouchUnmatched, Partial: true}}) {
+		t.Fatal("partial unmatched must be emitted")
+	}
+	// I1: an unmatched verdict from a last-touch skip (Reason ==
+	// "last_touch") must also reach stdout -- it never scanned Diffs, so
+	// the "unmatched" answer rests on the tree-commit-info proof, same as
+	// a partial verdict resting on the 300-file compare cap.
+	if !shouldEmitFork(opts, forksops.Result{Touching: &forksops.TouchMatch{Status: forksops.TouchUnmatched, Reason: "last_touch"}}) {
+		t.Fatal("last-touch-skipped unmatched must be emitted")
+	}
+	if !shouldEmitFork(forksops.Options{}, forksops.Result{}) {
+		t.Fatal("no touching option: everything emits")
+	}
+}
+
+// touchingWantsTreeCommitInfo gates the tree-commit-info client: on only for
+// literal --touching patterns, off for no patterns, a wildcard, or an
+// explicit --no-tree-commit-info (task 8).
+func TestTouchingWantsTreeCommitInfo(t *testing.T) {
+	cases := []struct {
+		name     string
+		touching []string
+		noFlag   bool
+		want     bool
+	}{
+		{"no touching", nil, false, false},
+		{"single literal", []string{"a/b.go"}, false, true},
+		{"multiple literal", []string{"a/b.go", "c.go"}, false, true},
+		{"one wildcard among literals", []string{"a/b.go", "**/*.go"}, false, false},
+		{"wildcard only", []string{"**/*.go"}, false, false},
+		{"literal but disabled by flag", []string{"a/b.go"}, true, false},
+		{"no touching and disabled by flag", nil, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := touchingWantsTreeCommitInfo(tc.touching, tc.noFlag); got != tc.want {
+				t.Errorf("touchingWantsTreeCommitInfo(%v, %v) = %v, want %v", tc.touching, tc.noFlag, got, tc.want)
+			}
+		})
+	}
+}
+
+// t2.source rides only when T2Data.CompareSource is non-empty,
+// t2.files_unfetched only when Result.T2FilesUnfetched is true, and
+// t2.files_truncated_reason only when T2Data.FilesTruncatedReason is
+// non-empty (final-review M7) — all omit-when-not-computed, matching the
+// rest of the t2 block (task 8).
+func TestForkToJSON_T2SourceAndFilesUnfetched(t *testing.T) {
+	r := forksops.Result{
+		Fork: forge.T1Data{ID: "o/a"},
+		T2: &forge.T2Data{
+			Performed: true, CompareSource: "graphql_batch",
+			FilesTruncatedReason: "diff fallback unavailable (compare not renderable as a diff, or exceeded the size cap)",
+		},
+		T2FilesUnfetched: true,
+	}
+	out := forkToJSON(r)
+	t2, ok := out["t2"].(map[string]any)
+	if !ok {
+		t.Fatalf("t2 missing or wrong type: %#v", out["t2"])
+	}
+	if t2["source"] != "graphql_batch" {
+		t.Errorf("t2.source = %v, want graphql_batch", t2["source"])
+	}
+	if t2["files_unfetched"] != true {
+		t.Errorf("t2.files_unfetched = %v, want true", t2["files_unfetched"])
+	}
+	if t2["files_truncated_reason"] != r.T2.FilesTruncatedReason {
+		t.Errorf("t2.files_truncated_reason = %v, want %q", t2["files_truncated_reason"], r.T2.FilesTruncatedReason)
+	}
+}
+
+func TestForkToJSON_T2SourceAndFilesUnfetchedOmittedWhenNotComputed(t *testing.T) {
+	r := forksops.Result{
+		Fork: forge.T1Data{ID: "o/a"},
+		T2:   &forge.T2Data{Performed: true},
+	}
+	out := forkToJSON(r)
+	t2, ok := out["t2"].(map[string]any)
+	if !ok {
+		t.Fatalf("t2 missing or wrong type: %#v", out["t2"])
+	}
+	if _, present := t2["source"]; present {
+		t.Errorf("t2.source should be omitted when CompareSource is empty, got %v", t2["source"])
+	}
+	if _, present := t2["files_unfetched"]; present {
+		t.Errorf("t2.files_unfetched should be omitted when false, got %v", t2["files_unfetched"])
+	}
+	if _, present := t2["files_truncated_reason"]; present {
+		t.Errorf("t2.files_truncated_reason should be omitted when empty, got %v", t2["files_truncated_reason"])
+	}
+}
+
+// touchingToJSON already emits reason unconditionally on any non-empty
+// Reason (not just TouchUnknown); this pins the last-touch skip's verdict
+// specifically so a regression is caught (task 8).
+func TestTouchingToJSON_EmitsReasonForLastTouch(t *testing.T) {
+	out := touchingToJSON(forksops.TouchMatch{Status: forksops.TouchUnmatched, Reason: "last_touch"})
+	if out["reason"] != "last_touch" {
+		t.Errorf("reason = %v, want last_touch", out["reason"])
+	}
+	if out["status"] != string(forksops.TouchUnmatched) {
+		t.Errorf("status = %v, want %v", out["status"], forksops.TouchUnmatched)
+	}
+}
+
+func TestEmitTouchReport_IncludesLastTouchCounters(t *testing.T) {
+	var stderr bytes.Buffer
+	emitTouchReport(&stderr, &forksops.TouchSummary{
+		Matched: 1, LastTouchGated: 2, LastTouchLookedUp: 3, LastTouchSkipped: 4,
+		LastTouchMismatch: 5, LastTouchUnavailable: 6,
+	})
+	var line map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &line); err != nil {
+		t.Fatalf("invalid NDJSON: %v (%s)", err, stderr.String())
+	}
+	touching, ok := line["touching"].(map[string]any)
+	if !ok {
+		t.Fatalf("touching envelope missing or wrong type: %#v", line)
+	}
+	lastTouch, ok := touching["last_touch"].(map[string]any)
+	if !ok {
+		t.Fatalf("touching.last_touch missing or wrong type: %#v", touching)
+	}
+	want := map[string]float64{"gated": 2, "looked_up": 3, "skipped": 4, "mismatch": 5, "unavailable": 6}
+	for k, v := range want {
+		if lastTouch[k] != v {
+			t.Errorf("touching.last_touch.%s = %v, want %v", k, lastTouch[k], v)
+		}
+	}
+}
+
+// emitCompareSummary mirrors emitTouchReport: nil emits nothing, a non-nil
+// report emits the compare_summary envelope, and batch_error rides only
+// when set (task 8).
+func TestEmitCompareSummary(t *testing.T) {
+	t.Run("nil emits nothing", func(t *testing.T) {
+		var stderr bytes.Buffer
+		emitCompareSummary(&stderr, nil)
+		if stderr.Len() != 0 {
+			t.Fatalf("expected no output for a nil report, got %q", stderr.String())
+		}
+	})
+	t.Run("populated report", func(t *testing.T) {
+		var stderr bytes.Buffer
+		emitCompareSummary(&stderr, &forksops.CompareSummary{
+			Cached: 1, Batch: 2, REST: 3, DiffFallback: 4, LastTouchSkipped: 5,
+			BatchQueries: 6, BatchCost: 7,
+		})
+		var line map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &line); err != nil {
+			t.Fatalf("invalid NDJSON: %v (%s)", err, stderr.String())
+		}
+		cs, ok := line["compare_summary"].(map[string]any)
+		if !ok {
+			t.Fatalf("compare_summary missing or wrong type: %#v", line)
+		}
+		want := map[string]float64{
+			"cached": 1, "graphql_batch": 2, "rest": 3, "diff_fallback": 4,
+			"last_touch_skipped": 5, "batch_queries": 6, "batch_cost": 7,
+		}
+		for k, v := range want {
+			if cs[k] != v {
+				t.Errorf("compare_summary.%s = %v, want %v", k, cs[k], v)
+			}
+		}
+		if _, present := cs["batch_error"]; present {
+			t.Errorf("batch_error should be omitted when empty, got %v", cs["batch_error"])
+		}
+	})
+	t.Run("batch_error rides when non-empty", func(t *testing.T) {
+		var stderr bytes.Buffer
+		emitCompareSummary(&stderr, &forksops.CompareSummary{BatchError: "boom"})
+		var line map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(stderr.Bytes()), &line); err != nil {
+			t.Fatalf("invalid NDJSON: %v (%s)", err, stderr.String())
+		}
+		cs := line["compare_summary"].(map[string]any)
+		if cs["batch_error"] != "boom" {
+			t.Errorf("batch_error = %v, want boom", cs["batch_error"])
+		}
+	})
+}
+
+// enableTreeCommitInfoIfRequested is the single source of truth
+// cmd/spn/forks.go negates into opts.NoLastTouch: it must report false
+// (never touching the provider) both when the caller didn't ask for it and
+// when the provider isn't GitHub, even if the caller did ask (task 8 fix
+// round 1).
+func TestEnableTreeCommitInfoIfRequested(t *testing.T) {
+	if got := enableTreeCommitInfoIfRequested(&fakeForge{}, false); got {
+		t.Error("enabled=false must return false")
+	}
+	if got := enableTreeCommitInfoIfRequested(&fakeForge{}, true); got {
+		t.Error("a non-GitHub provider must return false even when enabled=true")
+	}
+}
+
+// --no-tree-commit-info must reach forksops.Options as NoLastTouch == true
+// once dispatch creates the provider. Without this wiring, the last-touch
+// gate still engaged and spent an upstream lookup even though the CLI never
+// enabled a last-touch source on the provider, misreporting every fork as
+// "unavailable" (task 8 fix round 1).
+func TestForksListNoTreeCommitInfoSetsNoLastTouch(t *testing.T) {
+	blockEmbedderCache(t)
+	stubTwoForkProvider(t)
+
+	var got []bool
+	noLastTouchHookForTest = func(v bool) { got = append(got, v) }
+	defer func() { noLastTouchHookForTest = nil }()
+
+	var stdout, stderr bytes.Buffer
+	runForksWith([]string{"list", "o/r", "--no-cluster", "--touching", "a.go", "--no-tree-commit-info"}, &stdout, &stderr)
+
+	if len(got) != 1 {
+		t.Fatalf("noLastTouchHookForTest fired %d times, want 1 (stderr:\n%s)", len(got), stderr.String())
+	}
+	if !got[0] {
+		t.Errorf("opts.NoLastTouch = %v, want true with --no-tree-commit-info", got[0])
 	}
 }

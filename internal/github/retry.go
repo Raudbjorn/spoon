@@ -26,18 +26,3 @@ func (c *Client) doWithRetry(ctx context.Context, fn func() error) error {
 	}
 	return fn() // single retry
 }
-
-// doWithBackendRetry is doWithRetry with the identity chosen per attempt. The
-// dispatch has to live inside the retried closure: an attempt that hits a rate
-// limit disables the identity it used, so re-running against a backend
-// captured outside would retry the one backend already known to be exhausted
-// and never reach the healthy ones.
-func (c *Client) doWithBackendRetry(ctx context.Context, fn func(*backend) error) error {
-	return c.doWithRetry(ctx, func() error {
-		b, err := c.pool.nextBackend(time.Now())
-		if err != nil {
-			return err
-		}
-		return fn(b)
-	})
-}

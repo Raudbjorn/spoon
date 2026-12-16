@@ -25,19 +25,17 @@ type ClusterOptions struct {
 	Enabled        bool
 	TopN           int
 	Epsilon        float64
+	EpsilonSet     bool
 	MinClusterSize int
 	Refresh        bool
 
 	// Embedder, when non-nil, replaces the built-in lexical embedder
-	// (openvino backend or tests). EmbedderID keys the cluster cache.
+	// (fastembed or tests; nil → built-in lexical embedder). EmbedderID keys the cluster cache.
 	Embedder   embed.Embedder
 	EmbedderID string
 
 	// Categorize enables zero-shot category assignment.
 	Categorize bool
-
-	// LabelPolisher, when non-nil, rewrites cluster labels (in-process LLM).
-	LabelPolisher cluster.LabelPolisher
 
 	// CentralityBackend is forwarded to cluster.PipelineOptions. "" or
 	// "directory" → directory-centrality proxy. "mdg" → Module Dependency
@@ -171,6 +169,7 @@ func runTUIClusterPipeline(
 			inputs.TreeSource = &gh.TreeSourceForRepo{Client: client, Ref: parent.DefaultBranch}
 			inputs.CommitSource = &gh.CommitSourceForRepo{Client: client}
 			inputs.ReadmeFetcher = client
+			inputs.ArchiveLink = client.ArchiveLink
 		}
 	} else {
 		inputs.Provider = "other"
@@ -192,12 +191,12 @@ func runTUIClusterPipeline(
 		Enabled:           opts.Enabled,
 		TopN:              opts.TopN,
 		Epsilon:           opts.Epsilon,
+		EpsilonSet:        opts.EpsilonSet,
 		MinClusterSize:    opts.MinClusterSize,
 		Refresh:           opts.Refresh,
 		Embedder:          opts.Embedder,
 		EmbedderID:        opts.EmbedderID,
 		Categorize:        opts.Categorize,
-		LabelPolisher:     opts.LabelPolisher,
 		CentralityBackend: opts.CentralityBackend,
 		CentralityHeadSHA: pin,
 		StrictMDG:         opts.StrictMDG,
@@ -255,7 +254,7 @@ func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 	}
 	// Re-sort so any score-influencing fields (none currently, but
 	// reserved) settle into a stable order.
-	m.sortForks()
+	m.reapplySort()
 	// Re-arm the message pump so we continue to receive any later
 	// cluster-related messages.
 	return m, waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)

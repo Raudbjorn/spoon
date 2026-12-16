@@ -7,8 +7,8 @@
 
 pkgname=spoon-git
 _pkgname=spoon
-pkgver=r225.907fcfd
-pkgrel=1
+pkgver=r354.15d2c3b
+pkgrel=2
 pkgdesc="Find useful forks of a Git repo (spoon) + agent-shaped CLI (spn)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Raudbjorn/spoon"
@@ -16,8 +16,8 @@ license=('custom:unknown')
 depends=('glibc')
 makedepends=('go>=1.26' 'git')
 optdepends=(
-    'github-cli: GitHub authentication for spoon/spn'
     'glab: GitLab authentication for spoon'
+    'onnxruntime: local semantic search via FastEmbed'
 )
 provides=("spoon=${pkgver}" "spn=${pkgver}")
 conflicts=('spoon' 'spn')
@@ -38,14 +38,6 @@ pkgver() {
     fi
 }
 
-prepare() {
-    cd "${srcdir}/${_pkgname}"
-    # Pre-fetch modules so the build phase doesn't need network.
-    export GOPATH="${srcdir}/gopath"
-    export GOFLAGS="-mod=readonly -modcacherw"
-    go mod download
-}
-
 build() {
     cd "${srcdir}/${_pkgname}"
 
@@ -58,7 +50,8 @@ build() {
     export CGO_CXXFLAGS="${CXXFLAGS}"
     export CGO_LDFLAGS="${LDFLAGS}"
     export GOPATH="${srcdir}/gopath"
-    export GOFLAGS="-mod=readonly -modcacherw -trimpath -buildmode=pie"
+    # vendor/ contains the tokenizer crash fix; -mod=readonly bypasses it.
+    export GOFLAGS="-mod=vendor -trimpath -buildmode=pie"
 
     # Both `version` symbols are package-level `var`s (spoon 0.3.0-dev,
     # spn 0.1.0-dev), so embed the package version into each binary.
@@ -75,9 +68,24 @@ check() {
     # go test ./... compiles the cgo tree-sitter package too; force cgo on
     # for the same reason build() does — makepkg runs each phase in its own
     # subshell, so build()'s CGO_ENABLED export does not reach here.
+    #
+    # The CGO_* flags must match build() as well: Go keys its build cache on
+    # them, so a mismatch silently recompiles the whole cgo tree instead of
+    # reusing build()'s objects, and would test binaries built without the
+    # distro hardening flags we actually ship.
     export CGO_ENABLED=1
+    export CGO_CPPFLAGS="${CPPFLAGS}"
+    export CGO_CFLAGS="${CFLAGS}"
+    export CGO_CXXFLAGS="${CXXFLAGS}"
+    export CGO_LDFLAGS="${LDFLAGS}"
     export GOPATH="${srcdir}/gopath"
-    export GOFLAGS="-mod=readonly -modcacherw"
+    # GOFLAGS deliberately stops short of build()'s -trimpath. -trimpath
+    # rewrites source paths to module-relative ones, so every test that locates
+    # its testdata through runtime.Caller (the tui goldens, the cmd/spn output
+    # boundary inventory) looks for "github.com/svnbjrn/spoon/internal/tui" and
+    # fails. -buildmode=pie is a link-only flag: adding it buys no compile-cache
+    # reuse, so the recompile this line costs is cheaper than a broken suite.
+    export GOFLAGS="-mod=vendor"
     go test ./...
 }
 

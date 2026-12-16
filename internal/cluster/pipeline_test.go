@@ -3,7 +3,10 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -653,20 +656,47 @@ func TestRunPipeline_CacheBypassedByThreshold(t *testing.T) {
 		assignments[i] = Assignment{ForkID: id, Cluster: "cached", Novelty: 0.5}
 		members[i] = id
 	}
+	// Write the cache under the exact fingerprint RunPipeline would compute
+	// for these options, so the entry is a genuine cache hit. Without this
+	// the fingerprint mismatch alone would reject the cache and the test
+	// would pass even if the candidate gate ran after the cache lookup.
+	// TopN is pinned to len(candidates) because the cap (10) exceeds the 8
+	// eligible forks, and MinimumCandidates is the default 10.
+	fingerprint, err := Config{
+		EmbedderID:        embed.BuiltinModelName,
+		PreprocessID:      "v1",
+		Weights:           [4]float32{0.3, 0.3, 0.2, 0.2},
+		WeakSignalsID:     "v1",
+		Epsilon:           0.6,
+		MinClusterSize:    3,
+		TopN:              len(forks),
+		MinimumCandidates: 10,
+	}.Fingerprint()
+	if err != nil {
+		t.Fatalf("Fingerprint: %v", err)
+	}
 	if err := SaveCache(ClusterCache{
-		SchemaVersion:  SchemaVersion,
-		ComputedAt:     time.Now().UTC(),
-		EmbedderModel:  embed.BuiltinModelName,
-		Provider:       "github",
-		Owner:          "up",
-		Repo:           "stream",
-		Epsilon:        0.6,
-		MinClusterSize: 3,
-		TopM:           10,
-		Clusters:       []Cluster{{ID: "cached", Members: members}},
-		Assignments:    assignments,
+		SchemaVersion:     SchemaVersion,
+		ComputedAt:        time.Now().UTC(),
+		EmbedderModel:     embed.BuiltinModelName,
+		ConfigFingerprint: fingerprint,
+		Provider:          "github",
+		Owner:             "up",
+		Repo:              "stream",
+		Epsilon:           0.6,
+		MinClusterSize:    3,
+		TopM:              10,
+		Clusters:          []Cluster{{ID: "cached", Members: members}},
+		Assignments:       assignments,
 	}); err != nil {
 		t.Fatalf("SaveCache: %v", err)
+	}
+
+	// Guard the guard: if this entry is not a loadable cache hit, the
+	// assertions below pass for the wrong reason and no longer detect a
+	// cache lookup that runs ahead of the candidate gate.
+	if _, ok := LoadCache("github", "up", "stream", "", embed.BuiltinModelName, fingerprint); !ok {
+		t.Fatal("seeded cache is not a valid hit; test would be vacuous")
 	}
 
 	var log bytes.Buffer
@@ -725,5 +755,138 @@ func TestRunPipeline_ZeroValueOptionDefaults(t *testing.T) {
 		if fork.Heat.ClusterID == "" {
 			t.Errorf("fork %s: no cluster assignment", fork.T1.ID)
 		}
+	}
+}
+
+func TestRunPipeline_ExplicitZeroEpsilon(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// Reuse one cache location: explicit zero must not reuse the default's clusters.
+	for _, explicit := range []bool{false, true, false} {
+		forks := []EnrichedFork{
+			makePipelineFork("o/a", 3, []string{"Alpha/x.go"}, 90),
+			makePipelineFork("o/b", 3, []string{"Beta/x.go"}, 85),
+			makePipelineFork("o/c", 3, []string{"Gamma/x.go"}, 80),
+		}
+		skip, err := RunPipeline(context.Background(), PipelineOptions{
+			Enabled: true, MinimumCandidates: 1, EpsilonSet: explicit,
+			Embedder: pipelineStubEmbedder{},
+		}, PipelineInputs{
+			Provider: "github", UpstreamOwner: "up", UpstreamRepo: "stream",
+			Upstream: parentDataFixture(), Forks: forks,
+		}, nil)
+		if err != nil || skip != nil {
+			t.Fatalf("explicit zero=%v: err=%v skip=%+v", explicit, err, skip)
+		}
+		want := "c0"
+		if explicit {
+			want = "noise"
+		}
+		for _, fork := range forks {
+			if fork.Heat.ClusterID != want {
+				t.Errorf("explicit zero=%v: %s cluster=%q, want %q", explicit, fork.T1.ID, fork.Heat.ClusterID, want)
+			}
+		}
+	}
+}
+
+// failingEmbedder succeeds at construction and fails at embed time — the shape
+// of a corrupt model_optimized.onnx or an ONNX allocation failure.
+type failingEmbedder struct{ calls int }
+
+func (f *failingEmbedder) Embed(_ context.Context, _ []string) ([]embed.Vector, error) {
+	f.calls++
+	return nil, errors.New("onnx allocation failed")
+}
+func (f *failingEmbedder) Dim() int { return 8 }
+
+// README.md and docs/embedders.md both promise that an unavailable embedder
+// degrades to lexical with a warning and leaves clustering working. That held
+// only when init failed; a failure *after* init dropped clustering entirely.
+func TestPipeline_PostInitEmbedFailureFallsBackToLexical(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	forks := []EnrichedFork{
+		makePipelineFork("o/a1", 3, []string{"Alpha/x.go", "Alpha/y.go"}, 90),
+		makePipelineFork("o/a2", 4, []string{"Alpha/z.go", "Alpha/w.go"}, 85),
+		makePipelineFork("o/a3", 5, []string{"Alpha/m.go", "Alpha/n.go"}, 80),
+	}
+	broken := &failingEmbedder{}
+	opts := PipelineOptions{
+		Enabled:           true,
+		MinimumCandidates: 1,
+		TopN:              10,
+		Epsilon:           0.6,
+		MinClusterSize:    3,
+		Embedder:          broken,
+	}
+	inputs := PipelineInputs{
+		Provider:      "github",
+		UpstreamOwner: "up",
+		UpstreamRepo:  "stream",
+		Upstream:      parentDataFixture(),
+		Forks:         forks,
+	}
+
+	var buf bytes.Buffer
+	skip, err := RunPipeline(context.Background(), opts, inputs, &buf)
+	if err != nil {
+		t.Fatalf("RunPipeline: %v\nlog: %s", err, buf.String())
+	}
+	if broken.calls == 0 {
+		t.Fatal("the failing embedder was never called; test proves nothing")
+	}
+	if skip != nil && skip.Code == "embedder_failed" {
+		t.Errorf("clustering was skipped instead of falling back to lexical: %+v\nlog: %s", skip, buf.String())
+	}
+	if !strings.Contains(buf.String(), "falling back to lexical") {
+		t.Errorf("no lexical-fallback warning emitted\nlog: %s", buf.String())
+	}
+}
+
+// A cancelled context is the caller leaving, not embedder degradation — it must
+// not trigger a full lexical re-embed of the same work.
+func TestPipeline_CancelledContextDoesNotFallBack(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	forks := []EnrichedFork{
+		makePipelineFork("o/a1", 3, []string{"Alpha/x.go"}, 90),
+		makePipelineFork("o/a2", 4, []string{"Alpha/z.go"}, 85),
+		makePipelineFork("o/a3", 5, []string{"Alpha/m.go"}, 80),
+	}
+	broken := &failingEmbedder{}
+	opts := PipelineOptions{
+		Enabled: true, MinimumCandidates: 1, TopN: 10,
+		Epsilon: 0.6, MinClusterSize: 3, Embedder: broken,
+	}
+	inputs := PipelineInputs{
+		Provider: "github", UpstreamOwner: "up", UpstreamRepo: "stream",
+		Upstream: parentDataFixture(), Forks: forks,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var buf bytes.Buffer
+	if _, err := RunPipeline(ctx, opts, inputs, &buf); err == nil && strings.Contains(buf.String(), "falling back to lexical") {
+		t.Errorf("cancelled run re-embedded lexically instead of bailing\nlog: %s", buf.String())
+	}
+}
+
+// The archive must match the SHA used to key the resulting MDG cache.
+func TestLoadOrComputeMDGRequestsPinnedArchive(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	want := errors.New("stop after resolving snapshot")
+	called := false
+	_, ok, err := loadOrComputeMDG(context.Background(), PipelineOptions{CentralityHeadSHA: "deadbeef"}, PipelineInputs{
+		Provider: "github", UpstreamOwner: "owner", UpstreamRepo: "repo",
+		ArchiveLink: func(ctx context.Context, owner, repo, ref string) (*url.URL, error) {
+			called = true
+			if owner != "owner" || repo != "repo" || ref != "deadbeef" {
+				t.Fatalf("unexpected snapshot: %s/%s@%s", owner, repo, ref)
+			}
+			return nil, want
+		},
+	}, io.Discard)
+	if !called || ok || !errors.Is(err, want) {
+		t.Fatalf("called=%v ok=%v err=%v", called, ok, err)
 	}
 }
