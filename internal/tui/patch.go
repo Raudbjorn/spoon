@@ -31,12 +31,16 @@ func (m *Model) fetchPatchCmd() tea.Cmd {
 	}
 	fork := m.forks[m.cursor].Fork
 	provider := m.provider
+	ctx := m.lifecycleCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.patchLoading = true
 	m.patchSeq++
 	seq := m.patchSeq
 	return func() tea.Msg {
 		// Live call on purpose: cached compares carry no patch text.
-		t2, err := provider.Compare(context.Background(), fork, fork.DefaultBranch)
+		t2, err := provider.Compare(ctx, fork, fork.DefaultBranch)
 		return patchResultMsg{seq: seq, forkID: fork.ID, t2: t2, err: err}
 	}
 }

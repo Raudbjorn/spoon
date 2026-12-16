@@ -276,3 +276,24 @@ func TestRelatedWatermarkMigrationFromPublishedV8(t *testing.T) {
 		t.Fatalf("watermark migration failed: %d %v", n, err)
 	}
 }
+
+func TestDelayedRelatedSnapshotPreservesNewerNativeComparison(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	at := time.Now().UTC()
+	repo := RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "repo"}
+	f := forge.T1Data{ID: "o/f", Owner: "o", Name: "f"}
+	native := SnapshotFromForge(repo, f, &forge.T2Data{Performed: true, AheadCount: 5}, 5, 2, at.Add(time.Minute))
+	f.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", ObservedAt: at, VerifiedAt: at.Add(2 * time.Minute)}
+	stale := SnapshotFromForge(repo, f, nil, 0, 1, at.Add(2*time.Minute))
+	if err := db.UpsertSnapshots(t.Context(), []Snapshot{native, stale}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.LoadRepoSnapshot(t.Context(), "github", "github.com", "up", "repo")
+	if err != nil || got == nil || len(got.Forks) != 1 || got.Forks[0].T1.IsRelated() || got.Forks[0].T2 == nil || got.Forks[0].T2.AheadCount != 5 {
+		t.Fatalf("delayed related snapshot replaced newer native evidence: %+v %v", got, err)
+	}
+}

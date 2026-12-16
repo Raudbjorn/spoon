@@ -11,11 +11,11 @@ import (
 	"github.com/svnbjrn/spoon/internal/forge"
 )
 
-type searchReserveKey struct{}
+type requestReserveKey struct{}
 
 // Explicit zero preserves existing callers that choose to consume the quota.
-func withSearchReserve(ctx context.Context, reserve float64) context.Context {
-	return context.WithValue(ctx, searchReserveKey{}, reserve)
+func withRequestReserve(ctx context.Context, reserve float64) context.Context {
+	return context.WithValue(ctx, requestReserveKey{}, reserve)
 }
 
 func restResource(path string) apiResource {
@@ -30,14 +30,14 @@ func restResource(path string) apiResource {
 	return resourceREST
 }
 
-func (c *Client) nextSearchBackend(reserve float64) (*backend, error) {
+func (c *Client) nextBudgetBackend(resource apiResource, reserve float64) (*backend, error) {
 	var last error
 	for range c.backends {
 		b, err := c.pool.nextBackend(time.Now())
 		if err != nil {
 			return nil, err
 		}
-		if _, err := c.searchRequestState(b, reserve, false); err == nil {
+		if _, err := c.requestBudget(b, resource, reserve, false); err == nil {
 			return b, nil
 		} else {
 			last = err
@@ -49,13 +49,16 @@ func (c *Client) nextSearchBackend(reserve float64) (*backend, error) {
 	return nil, last
 }
 
-// searchRequestState checks each selected identity before limiter waits and
+// requestBudget checks each selected identity before limiter waits and
 // each wire attempt, including retries. Claiming observed quota under the lock
 // prevents concurrent requests from all consuming the same remaining point.
-func (c *Client) searchRequestState(b *backend, reserve float64, claim bool) (*limiter, error) {
+func (c *Client) requestBudget(b *backend, resource apiResource, reserve float64, claim bool) (*limiter, error) {
 	c.pool.mu.Lock()
 	defer c.pool.mu.Unlock()
-	budget := &b.SearchBudget
+	budget := &b.REST
+	if resource == resourceSearch {
+		budget = &b.SearchBudget
+	}
 	if budget.Limiter == nil {
 		rpm := 10.0
 		if c.authenticated {
@@ -64,13 +67,17 @@ func (c *Client) searchRequestState(b *backend, reserve float64, claim bool) (*l
 		budget.Limiter = newLimiterRPM(rpm, 1)
 	}
 	now := time.Now()
-	if now.Before(b.SearchUntil) {
+	if resource == resourceSearch && now.Before(b.SearchUntil) {
 		return nil, &RateLimitError{ResetAt: b.SearchUntil, Remaining: budget.RateLimit.Remaining}
 	}
 	rl := &budget.RateLimit
 	if rl.Limit > 0 {
 		if !rl.Reset.IsZero() && !now.Before(rl.Reset) {
-			rl.Remaining, rl.Used, rl.Reset = rl.Limit, 0, now.Add(time.Minute)
+			window := time.Hour
+			if resource == resourceSearch {
+				window = time.Minute
+			}
+			rl.Remaining, rl.Used, rl.Reset = rl.Limit, 0, now.Add(window)
 		}
 		if reserve > 0 && rl.Remaining-1 < int(math.Ceil(float64(rl.Limit)*reserve)) {
 			return nil, forge.ErrRateReserve

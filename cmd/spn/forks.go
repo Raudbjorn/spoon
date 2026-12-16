@@ -907,6 +907,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		return agentio.NewError(agentio.CodeBadInput, "invalid repo: "+repo, agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
 	if ghp, ok := provider.(*gh.GHProvider); ok {
+		if ghp.RelatedReposEnabled() {
+			defer ghp.CloseRelatedGit()
+		}
 		if client := ghp.Client(); client != nil {
 			opts.Cluster.SiblingSearcher = gh.NewGHSiblingSearcher(client)
 		}
@@ -928,7 +931,6 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		*opts.Report = forge.AcquisitionReport{}
 	}
 	ch, streamErr := forksops.Stream(ctx, provider, owner, name, opts)
-	defer invalidateRelatedOutcomes(ctx, db, auth, owner, name, opts.Report, stderr)
 	if streamErr != nil {
 		var rejected *gh.AllBackendsRejectedError
 		if errors.As(streamErr, &rejected) {
@@ -951,8 +953,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		return agentio.NewError(agentio.CodeUpstream, streamErr.Error(), agentio.RemediationUpstream()).Emit(stderr)
 	}
 	if csvMode {
-		code := emitForksCSV(ctx, db, auth, owner, name, semanticModelID, stdout, stderr, ch)
+		code := emitForksCSV(ctx, db, auth, owner, name, semanticModelID, stdout, stderr, ch, opts)
 		if code == 0 {
+			invalidateRelatedOutcomes(ctx, db, auth, owner, name, opts.Report, stderr)
 			emitAcquisitionReport(stderr, opts.Report)
 			emitRankReport(stderr, opts.RankReport)
 			// compare_summary is independent of --touching (rejected under
@@ -986,7 +989,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		if r.CommitFilesSkip != nil {
 			emitStageSkipWarning(stderr, r.CommitFilesSkip)
 		}
-		persistSnapshotBestEffort(ctx, db, auth, owner, name, semanticModelID, r, &storeWarned, &truncWarned, stderr)
+		persistSnapshotBestEffort(ctx, db, auth, owner, name, semanticModelID, r, opts.Report, &storeWarned, &truncWarned, stderr)
 		if r.Err != nil {
 			_ = emitPerForkError(stderr, r.Err)
 			continue
@@ -1009,6 +1012,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			"remediation": "Re-run after the rate window resets to backfill (cached compares resume), or set SPOON_NO_RESERVE=1 to drain the full budget.",
 		}})
 	}
+	invalidateRelatedOutcomes(ctx, db, auth, owner, name, opts.Report, stderr)
 	emitAcquisitionReport(stderr, opts.Report)
 	emitRankReport(stderr, opts.RankReport)
 	emitTouchReport(stderr, opts.TouchReport)
@@ -1331,7 +1335,10 @@ func resolveVoyageEmbedder(ctx context.Context, disable bool, cache embed.Respon
 // forks. It no-ops when the store is unavailable (db == nil) and emits at most
 // one structured warning per run (via warned) so a persistent write failure
 // can't flood stderr.
-func persistSnapshotBestEffort(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name, modelID string, r forksops.Result, warned, truncWarned *bool, stderr io.Writer) {
+func persistSnapshotBestEffort(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name, modelID string, r forksops.Result, report *forge.AcquisitionReport, warned, truncWarned *bool, stderr io.Writer) {
+	if r.RelationshipInvalidated {
+		report.MarkRelatedChanged(r.Fork.ID, r.ComparisonUnavailable, r.RelationshipCheckedAt)
+	}
 	if db == nil || (r.Err != nil && r.T2Invalidated == nil) {
 		return
 	}
@@ -1756,7 +1763,7 @@ func momentumToJSON(momentum forksops.MomentumInfo) map[string]any {
 	}
 }
 
-func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name, modelID string, stdout, stderr io.Writer, ch <-chan forksops.Result) int {
+func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name, modelID string, stdout, stderr io.Writer, ch <-chan forksops.Result, opts forksops.Options) int {
 	w := newDataCSV(stdout)
 	header := []string{
 		"id", "owner", "name", "url", "stars", "pushed_at", "is_archived",
@@ -1786,7 +1793,7 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 		if r.SiblingSimSkip != nil {
 			emitStageSkipWarning(stderr, r.SiblingSimSkip)
 		}
-		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, &storeWarned, &truncWarned, stderr)
+		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, opts.Report, &storeWarned, &truncWarned, stderr)
 		if r.Err != nil {
 			_ = agentio.WriteNDJSON(stderr, map[string]any{
 				"error": map[string]any{
@@ -1795,6 +1802,9 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 					"details": r.Err.Details,
 				},
 			})
+			continue
+		}
+		if !shouldEmitFork(opts, r) {
 			continue
 		}
 		if err := w.writeRecord(forkToCSVRow(r)); err != nil {
@@ -2146,7 +2156,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		if r.CommitFilesSkip != nil {
 			emitStageSkipWarning(stderr, r.CommitFilesSkip)
 		}
-		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, &storeWarned, &truncWarned, stderr)
+		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, opts.Report, &storeWarned, &truncWarned, stderr)
 		if r.Err != nil {
 			_ = emitTopicPerForkError(stderr, r.Err)
 			continue
@@ -2183,6 +2193,9 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 // thrown away: the next --touching run with another pattern reads it from
 // the store.
 func shouldEmitFork(opts forksops.Options, r forksops.Result) bool {
+	if opts.ShortlistN > 0 && r.RelationshipInvalidated {
+		return false
+	}
 	if len(opts.Touching) == 0 {
 		return true
 	}

@@ -5,6 +5,7 @@ package forge
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -197,6 +198,19 @@ type RelatedRepoOutcome struct {
 	Repository string    `json:"repository"`
 	Status     string    `json:"status"`
 	Reason     string    `json:"reason,omitempty"`
+}
+
+// MarkRelatedChanged keeps the terminal report consistent with a failed witness recheck.
+func (a *AcquisitionReport) MarkRelatedChanged(id, reason string, checked time.Time) {
+	if a == nil {
+		return
+	}
+	for i := range a.Related {
+		outcome := &a.Related[i]
+		if outcome.Status == "verified" && strings.EqualFold(outcome.Repository, id) {
+			outcome.Status, outcome.Reason, outcome.ObservedAt = "changed", reason, checked
+		}
+	}
 }
 
 // IsRelated distinguishes verified shared ancestry from native fork metadata.

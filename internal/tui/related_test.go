@@ -244,3 +244,26 @@ func TestRelatedChangedOutcomePreservesCanonicalCasing(t *testing.T) {
 		t.Fatalf("historical proof still reported verified: %+v", m.acquisition.Related)
 	}
 }
+
+func TestRelatedInvalidationDropsExistingRank(t *testing.T) {
+	m := shortlistModel(t)
+	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	m.pendingUpdates = []tier2ResultMsg{{forkID: m.forks[0].Fork.ID, t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now().UTC(), UnavailableReason: "witness_changed"}}}
+	m.processPendingUpdates()
+	if m.shortlistPoolSize() != 3 || m.forks[0].Rank != nil {
+		t.Fatal("invalidated relationship still counted in the shortlist")
+	}
+}
+
+func TestRelatedPatchRecheckUnavailable(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		m := movementModel(1)
+		m.view = viewPatch
+		m.forks[0] = ScoredFork{Fork: forge.T1Data{ID: "other/copy", Owner: "other", Name: "copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}, T2: &forge.T2Data{Performed: true, AheadCount: 1}}
+		out, _ := m.Update(patchResultMsg{seq: m.patchSeq, forkID: "other/copy", t2: forge.T2Data{RelationshipInvalidated: changed, RelationshipCheckedAt: time.Now().UTC(), UnavailableReason: "recheck_failed"}})
+		got := out.(Model)
+		if got.forks[0].RelationshipInvalidated != changed || (got.forks[0].T2 == nil) != changed || !strings.Contains(got.patchBody, "recheck_failed") {
+			t.Fatalf("changed=%v, patch=%q, row=%+v", changed, got.patchBody, got.forks[0])
+		}
+	}
+}

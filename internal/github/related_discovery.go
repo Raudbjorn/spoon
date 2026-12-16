@@ -76,7 +76,7 @@ func (p *GHProvider) discoverRelated(ctx context.Context, upstream string, root 
 	}
 	ctx, cancel := context.WithTimeout(ctx, relatedDiscoverySearchBudget)
 	defer cancel()
-	ctx = withSearchReserve(ctx, relatedAPIReserve)
+	ctx = withRequestReserve(ctx, relatedAPIReserve)
 	p.mu.RLock()
 	seedFn := p.relatedSeeds
 	p.mu.RUnlock()
@@ -87,14 +87,15 @@ func (p *GHProvider) discoverRelated(ctx context.Context, upstream string, root 
 		markDiscoveryPartial(report, "search_time_limit_or_canceled", true)
 		return
 	}
-	select {
-	case p.relatedGate <- struct{}{}:
-	case <-ctx.Done():
+	gitCtx, release, err := p.beginRelatedGit(ctx)
+	if err != nil {
 		markDiscoveryPartial(report, "search_time_limit_or_canceled", true)
 		return
 	}
-	seeds := seedFn(ctx, relatedGitRequest{Upstream: upstream, UpstreamDefault: root.DefaultBranch, Budget: relatedSeedBudget})
-	<-p.relatedGate
+	seeds := func() relatedSeedResult {
+		defer release()
+		return seedFn(gitCtx, relatedGitRequest{Upstream: upstream, UpstreamDefault: root.DefaultBranch, Budget: relatedSeedBudget})
+	}()
 	if seeds.Incomplete {
 		report.Incomplete = true
 		markDiscoveryPartial(report, "seed_history_incomplete", false)

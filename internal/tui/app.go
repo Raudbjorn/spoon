@@ -544,6 +544,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.patchBody = "Patch fetch failed: " + msg.err.Error()
+		} else if m.forks[m.cursor].Fork.IsRelated() && !msg.t2.Performed {
+			m.patchBody = "Patch unavailable: " + msg.t2.UnavailableReason
+			if msg.t2.RelationshipInvalidated {
+				m.invalidateRelated(m.cursor, msg.t2)
+				m.recomputeShortlist()
+			}
 		} else {
 			m.patchBody = renderPatch(m.themeContext(), msg.t2, m.pathFilter, maxPatchChars)
 		}
@@ -813,6 +819,16 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
+	f := &m.forks[i]
+	f.RelationshipInvalidated, f.RelationshipCheckedAt = true, t2.RelationshipCheckedAt
+	f.ComparisonUnavailable = t2.UnavailableReason
+	f.T2, f.Enriched, f.Enriching = nil, false, false
+	m.recomputeT2Score(i)
+	m.acquisition.MarkRelatedChanged(f.Fork.ID, t2.UnavailableReason, t2.RelationshipCheckedAt)
+	m.persistCompare(i, nil)
+}
+
 func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 	if len(m.pendingUpdates) == 0 {
 		if m.enriching {
@@ -821,6 +837,7 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	coverageDirty := false
+	shortlistDirty := false
 	// Captured before any row is dropped below, so the cursor stays on the
 	// same fork rather than the same index.
 	var selectedID string
@@ -881,22 +898,17 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 				// score or persist. Leaving T2 nil renders AHEAD/BEHIND as
 				// "-" and keeps the T1 heat, rather than reporting the fork
 				// as verified-stagnant and hard-zeroing it via no_ahead.
+				if m.forks[i].RelationshipInvalidated {
+					break // A pending result cannot restore a witness invalidated by a patch refresh.
+				}
 				if !t2.Performed {
 					m.forks[i].Enriching = false
 					m.forks[i].ComparisonUnavailable = t2.UnavailableReason
-					m.forks[i].RelationshipInvalidated = t2.RelationshipInvalidated
-					m.forks[i].RelationshipCheckedAt = t2.RelationshipCheckedAt
-					if m.forks[i].Fork.IsRelated() {
+					if t2.RelationshipInvalidated {
+						m.invalidateRelated(i, t2)
+						shortlistDirty = true
+					} else if m.forks[i].Fork.IsRelated() {
 						m.persistCompare(i, nil)
-					}
-					if t2.RelationshipInvalidated && m.acquisition != nil {
-						for j := range m.acquisition.Related {
-							outcome := &m.acquisition.Related[j]
-							if strings.EqualFold(outcome.Repository, m.forks[i].Fork.Owner+"/"+m.forks[i].Fork.Name) {
-								outcome.Status, outcome.Reason = "changed", t2.UnavailableReason
-								outcome.ObservedAt = t2.RelationshipCheckedAt
-							}
-						}
 					}
 					break
 				}
@@ -936,6 +948,10 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		// and friends); zero it so they can be collected.
 		clear(m.forks[len(kept):])
 		m.forks = kept
+	}
+
+	if shortlistDirty {
+		m.recomputeShortlist()
 	}
 
 	// Re-group after each settled batch: T2 landing can sharpen a fork's key

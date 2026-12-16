@@ -65,3 +65,27 @@ func TestStreamRelatedInvalidationRemainsUnknownAndHidden(t *testing.T) {
 		t.Fatalf("wanted diagnostic row, got %d", count)
 	}
 }
+
+func TestRelatedInvalidationSurvivesShortlistingWithoutTakingARank(t *testing.T) {
+	now := time.Now()
+	for _, stars := range []int{0, 10000} {
+		stale := forge.T1Data{ID: "o/r", Owner: "o", Name: "r", PushedAt: now, Stars: stars, Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}
+		native := forge.T1Data{ID: "n/r", Owner: "n", Name: "r", PushedAt: now}
+		ff := &fakeForge{parent: forge.ParentData{FullName: "up/root", PushedAt: now.Add(-time.Hour)}, forks: []forge.T1Data{stale, native},
+			t2: map[string]forge.T2Data{stale.ID: {RelationshipInvalidated: true, RelationshipCheckedAt: now, UnavailableReason: "witness changed"}, native.ID: {Performed: true, AheadCount: 1}}}
+		var report RankReport
+		ch, err := Stream(t.Context(), ff, "up", "root", Options{Tier: 2, ShortlistN: 1, RankReport: &report})
+		if err != nil {
+			t.Fatal(err)
+		}
+		results := map[string]Result{}
+		for r := range ch {
+			results[r.Fork.ID] = r
+		}
+		good, bad := results[native.ID], results[stale.ID]
+		if report.PoolSize != 1 || good.Rank == nil || good.NetworkRank == nil || good.NetworkRank.Total != 1 ||
+			!bad.RelationshipInvalidated || bad.Rank != nil || bad.NetworkRank != nil {
+			t.Fatalf("invalidated proof must reach persistence outside the rank pool: pool=%d results=%v", report.PoolSize, results)
+		}
+	}
+}

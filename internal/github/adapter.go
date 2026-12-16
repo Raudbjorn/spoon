@@ -30,6 +30,8 @@ type GHProvider struct {
 	relatedUpstreamDefault    string
 	relatedUpstreamRequested  string
 	relatedGate               chan struct{}
+	relatedClosed             bool
+	relatedCancel             context.CancelFunc
 	relatedInspect            func(context.Context, relatedGitRequest) relatedGitResult
 
 	// Cached after Parent() call; used by Compare().

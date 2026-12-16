@@ -372,3 +372,38 @@ func TestRelatedGitPartialCloneComparison(t *testing.T) {
 		t.Fatalf("partial fetch lost exact comparison: %+v", got)
 	}
 }
+
+func TestRelatedShutdownWaitsForScratchRemoval(t *testing.T) {
+	if !relatedGitSupported {
+		t.Skip("local Git process groups unavailable")
+	}
+	bin, scratch := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n: > running\nexec /bin/sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	p := NewGHProvider(nil, AuthStatus{})
+	if err := p.ConfigureRelatedRepos([]string{"other/copy"}); err != nil {
+		t.Fatal(err)
+	}
+	p.relatedInspect = func(ctx context.Context, req relatedGitRequest) relatedGitResult {
+		return inspectRelatedWith(ctx, req, relatedGitOptions{tempRoot: scratch})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go p.inspectRelatedRepo(ctx, relatedGitRequest{Upstream: "up/root", Baseline: "up/root", Candidate: "other/copy"})
+	for {
+		if files, err := filepath.Glob(filepath.Join(scratch, "*", "running")); err == nil && len(files) == 1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("Git helper did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	p.CloseRelatedGit()
+	if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 || ctx.Err() != nil {
+		t.Fatalf("shutdown failed to cancel Git and remove its scratch directory, files=%v err=%v context=%v", files, err, ctx.Err())
+	}
+}

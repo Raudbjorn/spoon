@@ -535,15 +535,16 @@ func restGet(ctx context.Context, rc *gogithub.Client, path, accept string) (*ht
 func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Response, error) {
 	c.ensurePool()
 	resource := restResource(path)
-	reserve, _ := ctx.Value(searchReserveKey{}).(float64)
+	reserve, _ := ctx.Value(requestReserveKey{}).(float64)
+	budgeted := resource == resourceSearch || reserve > 0
 	var (
 		resp *http.Response
 		b    *backend
 	)
 	err := c.doWithRetry(ctx, func() error {
 		var berr error
-		if resource == resourceSearch {
-			b, berr = c.nextSearchBackend(reserve)
+		if budgeted {
+			b, berr = c.nextBudgetBackend(resource, reserve)
 		} else {
 			b, berr = c.pool.nextBackend(time.Now())
 		}
@@ -557,9 +558,9 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 		var requestErr error
 		for attempt := range 3 {
 			lim := b.REST.Limiter
-			if resource == resourceSearch {
+			if budgeted {
 				var err error
-				lim, err = c.searchRequestState(b, reserve, false)
+				lim, err = c.requestBudget(b, resource, reserve, false)
 				if err != nil {
 					return err
 				}
@@ -567,8 +568,8 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 			if err := c.waitRequest(ctx, lim); err != nil {
 				return err
 			}
-			if resource == resourceSearch {
-				if _, err := c.searchRequestState(b, reserve, true); err != nil {
+			if budgeted {
+				if _, err := c.requestBudget(b, resource, reserve, true); err != nil {
 					return err
 				}
 			}

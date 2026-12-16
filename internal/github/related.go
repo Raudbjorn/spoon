@@ -107,13 +107,48 @@ func (p *GHProvider) RelatedDiscoveryEnabled() bool {
 	return p.relatedDiscovery
 }
 
-func (p *GHProvider) inspectRelatedRepo(ctx context.Context, req relatedGitRequest) relatedGitResult {
+// CloseRelatedGit stops active Git helpers and waits for scratch cleanup.
+// Bubble Tea and early CLI output failures can leave command goroutines running.
+func (p *GHProvider) CloseRelatedGit() {
+	p.mu.Lock()
+	p.relatedClosed = true
+	if p.relatedCancel != nil {
+		p.relatedCancel()
+	}
+	p.mu.Unlock()
+	p.relatedGate <- struct{}{}
+	<-p.relatedGate
+}
+
+func (p *GHProvider) beginRelatedGit(ctx context.Context) (context.Context, func(), error) {
 	select {
 	case p.relatedGate <- struct{}{}:
 	case <-ctx.Done():
-		return relatedGitResult{Status: "unverified", Reason: ctx.Err().Error()}
+		return nil, nil, ctx.Err()
 	}
-	defer func() { <-p.relatedGate }()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.relatedClosed || ctx.Err() != nil {
+		<-p.relatedGate
+		return nil, nil, context.Canceled
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	p.relatedCancel = cancel
+	return ctx, func() {
+		cancel()
+		p.mu.Lock()
+		p.relatedCancel = nil
+		p.mu.Unlock()
+		<-p.relatedGate
+	}, nil
+}
+
+func (p *GHProvider) inspectRelatedRepo(ctx context.Context, req relatedGitRequest) relatedGitResult {
+	ctx, release, err := p.beginRelatedGit(ctx)
+	if err != nil {
+		return relatedGitResult{Status: "unverified", Reason: err.Error()}
+	}
+	defer release()
 	p.mu.RLock()
 	remaining, ok := p.relatedRemaining[req.Candidate]
 	automatic := p.relatedAutomatic[req.Candidate]
@@ -179,6 +214,7 @@ func (p *GHProvider) emitRelated(ctx context.Context, owner, repo string, native
 			nativeIDs[f.ID] = true
 		}
 	}
+	ctx = withRequestReserve(ctx, relatedAPIReserve)
 	var root relatedMetadata
 	var rootErr error
 	if p.Headroom() < relatedAPIReserve {

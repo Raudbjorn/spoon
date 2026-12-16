@@ -49,7 +49,14 @@ func (f *relatedFakeForge) ListForks(ctx context.Context, owner, name string) (<
 	for _, fork := range f.forks {
 		ch <- forge.ForkMsg{Fork: fork}
 	}
+	var outcomes []forge.RelatedRepoOutcome
+	for _, fork := range f.forks {
+		if fork.IsRelated() {
+			outcomes = append(outcomes, forge.RelatedRepoOutcome{Repository: fork.ID, Status: "verified"})
+		}
+	}
 	ch <- forge.ForkMsg{Report: &forge.AcquisitionReport{
+		Related: outcomes,
 		RelatedDiscovery: &forge.RelatedDiscoveryReport{
 			Enabled: true, Scope: "github_default_branch_index", Status: "searched", Candidates: len(f.forks), Queries: 1, Pages: 1,
 		},
@@ -324,5 +331,31 @@ func TestRelatedChangeUnitsUseComparisonBaseline(t *testing.T) {
 	units := row["changeUnits"].(map[string]any)
 	if row["relationship"] == nil || units["complete"] != true || units["upstream"] != "root/project" || units["seed"] != "seed/repo" {
 		t.Fatalf("related change units lost comparison identity: %+v", row)
+	}
+}
+
+func TestRelatedShortlistExcludesInvalidatedRows(t *testing.T) {
+	isolateSpoonRun(t)
+	now := time.Now().UTC()
+	stale := forge.T1Data{ID: "other/copy", Owner: "other", Name: "copy", PushedAt: now, Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", VerifiedAt: now}}
+	fake := &relatedFakeForge{fakeForge: fakeForge{
+		parent: forge.ParentData{FullName: "up/repo", DefaultBranch: "main", PushedAt: now.Add(-time.Hour)},
+		forks:  []forge.T1Data{stale},
+		t2:     map[string]forge.T2Data{stale.ID: {RelationshipInvalidated: true, RelationshipCheckedAt: now.Add(time.Second), UnavailableReason: "witness_changed"}},
+	}}
+	old := providerFactory
+	t.Cleanup(func() { providerFactory = old })
+	providerFactory = func(context.Context, string, string, string) (forge.Forge, string, *agentio.Error) {
+		return fake, "up/repo", nil
+	}
+	for _, csv := range []bool{false, true} {
+		args := []string{"list", "up/repo", "--related-discovery", "--shortlist", "1", "--no-cluster", "--no-embed", "--no-voyage"}
+		if csv {
+			args = append(args, "--csv")
+		}
+		var stdout, stderr bytes.Buffer
+		if code := runForksWith(args, &stdout, &stderr); code != 0 || strings.Contains(stdout.String(), stale.ID) || !strings.Contains(stderr.String(), `"status":"changed"`) {
+			t.Fatalf("csv=%v code=%d stdout=%s stderr=%s", csv, code, stdout.String(), stderr.String())
+		}
 	}
 }

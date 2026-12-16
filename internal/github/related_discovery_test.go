@@ -361,3 +361,23 @@ func TestRelatedDiscoveryReportsRootMetadataReserve(t *testing.T) {
 		t.Fatalf("discovery=%+v outcomes=%v", discovery, report.Related)
 	}
 }
+
+func TestRelatedSeedPanicReleasesGitGate(t *testing.T) {
+	p := NewGHProvider(nil, AuthStatus{})
+	p.relatedSeeds = func(context.Context, relatedGitRequest) relatedSeedResult {
+		panic("seed failed")
+	}
+	root := relatedMetadata{Private: new(bool)}
+	root.DefaultBranch = "main"
+	func() {
+		defer func() {
+			if recover() != "seed failed" {
+				t.Fatal("did not reach the seed helper")
+			}
+		}()
+		p.discoverRelated(t.Context(), "up/root", root, nil, nil, nil, nil)
+	}()
+	if len(p.relatedGate) != 0 || p.relatedCancel != nil {
+		t.Fatal("seed failure left the Git gate held")
+	}
+}

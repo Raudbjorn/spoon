@@ -104,22 +104,25 @@ func sameRelationship(a, b *forge.RelationshipEvidence) bool {
 	return x == y
 }
 
-func clearRelatedEvidenceTx(ctx context.Context, tx *wtx, repoKey, forkKey string) error {
+func relatedLineages(ctx context.Context, tx *wtx, repoKey string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT lineage_id FROM global_lineage WHERE origin_repo=? UNION SELECT lineage_id FROM lineage_occurrences WHERE repo_key=? UNION SELECT lineage_id FROM clusters WHERE repo_key=? AND lineage_id IS NOT NULL`, repoKey, repoKey, repoKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	defer rows.Close()
 	var lineages []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
+			return nil, err
 		}
 		lineages = append(lineages, id)
 	}
-	err = rows.Err()
-	rows.Close()
+	return lineages, rows.Err()
+}
+
+func clearRelatedEvidenceTx(ctx context.Context, tx *wtx, repoKey, forkKey string) error {
+	lineages, err := relatedLineages(ctx, tx, repoKey)
 	if err != nil {
 		return err
 	}
@@ -173,8 +176,8 @@ func staleRelatedSnapshotTx(ctx context.Context, tx *wtx, forkKey string, snap S
 			return true, nil
 		}
 	}
-	var raw string
-	err := tx.QueryRowContext(ctx, `SELECT t1_json FROM forks WHERE fork_key=? AND json_extract(NULLIF(t1_json,''), '$.relationship.kind')='shared_ancestry'`, forkKey).Scan(&raw)
+	var raw, updated string
+	err := tx.QueryRowContext(ctx, `SELECT t1_json,updated_at FROM forks WHERE fork_key=? AND (? OR json_extract(NULLIF(t1_json,''), '$.relationship.kind')='shared_ancestry')`, forkKey, snap.T1.IsRelated()).Scan(&raw, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -182,10 +185,19 @@ func staleRelatedSnapshotTx(ctx context.Context, tx *wtx, forkKey string, snap S
 		return false, err
 	}
 	var old forge.T1Data
-	if err := json.Unmarshal([]byte(raw), &old); err != nil {
-		return false, err
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &old); err != nil {
+			return false, err
+		}
 	}
 	observed := relationshipObservedAt(snap.T1.Relationship)
+	if !old.IsRelated() {
+		nativeAt, err := time.Parse(time.RFC3339Nano, updated)
+		if err != nil {
+			return false, fmt.Errorf("read native observation: %w", err)
+		}
+		return nativeAt.After(observed), nil
+	}
 	if !snap.T1.IsRelated() {
 		observed = snap.Fork.UpdatedAt
 	}

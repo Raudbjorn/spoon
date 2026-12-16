@@ -265,3 +265,34 @@ func TestRelatedComparePreservesInvalidationObservationTime(t *testing.T) {
 		})
 	}
 }
+
+func TestRelatedShutdownCancelsAndJoinsGit(t *testing.T) {
+	p := NewGHProvider(nil, AuthStatus{})
+	if err := p.ConfigureRelatedRepos([]string{"other/copy"}); err != nil {
+		t.Fatal(err)
+	}
+	started, cleaned := make(chan struct{}), make(chan struct{})
+	p.relatedInspect = func(ctx context.Context, req relatedGitRequest) relatedGitResult {
+		close(started)
+		<-ctx.Done()
+		close(cleaned)
+		return relatedGitResult{}
+	}
+	go p.inspectRelatedRepo(t.Context(), relatedGitRequest{Candidate: "other/copy"})
+	<-started
+	done := make(chan struct{})
+	go func() { p.CloseRelatedGit(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Git work wasn't cancelled")
+	}
+	select {
+	case <-cleaned:
+	default:
+		t.Fatal("shutdown returned before cleanup")
+	}
+	if result := p.inspectRelatedRepo(t.Context(), relatedGitRequest{}); result.Status != "unverified" {
+		t.Fatal("new work accepted after shutdown")
+	}
+}

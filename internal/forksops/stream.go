@@ -1139,6 +1139,17 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 			scorePriors(opts, collected)
 		}
 
+		// Deliver invalidations for persistence even when a shortlist would drop them.
+		var invalidated []Result
+		live := collected[:0]
+		for i := range collected {
+			if collected[i].RelationshipInvalidated {
+				invalidated = append(invalidated, collected[i])
+			} else {
+				live = append(live, collected[i])
+			}
+		}
+		collected = live
 		assignNetworkRanks(collected)
 
 		if opts.ShortlistN > 0 {
@@ -1187,7 +1198,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 			sortTouchingLanes(collected)
 		}
 
-		for _, r := range collected {
+		for _, r := range append(collected, invalidated...) {
 			select {
 			case out <- r:
 			case <-ctx.Done():

@@ -68,7 +68,7 @@ func TestSearchReserveBeforeDispatchAndRetry(t *testing.T) {
 			})
 			p.client.backends[0].SearchBudget.RateLimit = RateLimit{Limit: 10, Remaining: tc.remaining, Reset: time.Now().Add(time.Minute)}
 			var body any
-			err := p.client.Get(withSearchReserve(context.Background(), tc.reserve), "search/commits", &body)
+			err := p.client.Get(withRequestReserve(context.Background(), tc.reserve), "search/commits", &body)
 			if calls != tc.wantCalls || errors.Is(err, forge.ErrRateReserve) != tc.wantError || !tc.wantError && err != nil {
 				t.Fatalf("calls=%d err=%v", calls, err)
 			}
@@ -108,7 +108,7 @@ func TestSearchDispatchSkipsReservedIdentityAndRefreshesReset(t *testing.T) {
 	second := &backend{Rest: first.Rest, REST: newBudget(), SearchBudget: budgetState{RateLimit: RateLimit{Limit: 30, Remaining: 3, Reset: time.Now().Add(-time.Minute)}, Limiter: newLimiterRPM(1e9, 10)}}
 	c.installBackends([]*backend{first, second})
 	var body any
-	if err := c.Get(withSearchReserve(context.Background(), 0.1), "search/commits", &body); err != nil {
+	if err := c.Get(withRequestReserve(context.Background(), 0.1), "search/commits", &body); err != nil {
 		t.Fatal(err)
 	}
 	if requests != 1 || first.SearchBudget.RateLimit.Remaining != 3 || second.SearchBudget.RateLimit.Remaining != 29 {
@@ -137,7 +137,7 @@ func TestSearchReserveClaimsAreAtomic(t *testing.T) {
 		go func() {
 			<-start
 			var body any
-			done <- p.client.Get(withSearchReserve(context.Background(), 0.1), "search/commits", &body)
+			done <- p.client.Get(withRequestReserve(context.Background(), 0.1), "search/commits", &body)
 		}()
 	}
 	close(start)
@@ -174,7 +174,22 @@ func TestSearchReserveRecheckedAfterPacingWait(t *testing.T) {
 	}
 	b.SearchBudget.Limiter = lim
 	var body any
-	if err := c.Get(withSearchReserve(context.Background(), 0.1), "search/commits", &body); !errors.Is(err, forge.ErrRateReserve) {
+	if err := c.Get(withRequestReserve(context.Background(), 0.1), "search/commits", &body); !errors.Is(err, forge.ErrRateReserve) {
 		t.Fatalf("expected reserve failure after waiting, got %v", err)
+	}
+}
+
+func TestRelatedCoreReserveIncludesRetries(t *testing.T) {
+	for _, remaining := range []int{6, 7} {
+		var calls atomic.Int32
+		p := discoveryTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		p.client.backends[0].REST.RateLimit = RateLimit{Limit: 60, Remaining: remaining, Reset: time.Now().Add(time.Minute)}
+		report := p.emitRelated(t.Context(), "up", "root", nil, nil, make(chan forge.ForkMsg, 1))
+		if int(calls.Load()) != remaining-6 || report.RelatedDiscovery.Reasons[0] != "rate_reserve" {
+			t.Fatalf("remaining=%d calls=%d report=%+v", remaining, calls.Load(), report.RelatedDiscovery)
+		}
 	}
 }
