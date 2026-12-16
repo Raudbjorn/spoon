@@ -288,7 +288,7 @@ spn threads list-prs <owner/repo> [--limit N] [--state open]
 spn pr status <pr-ref>
 spn forks list <repo> [--tier N] [--top N] [--budget N] [--shortlist N]
     [--query "T"] [--priors PATH] [--touching PATH] [--files] [--commits]
-    [--commit-files] [--change-units] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
+    [--commit-files] [--patterns] [--change-units] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
     [--related-discovery] [--related-repo OWNER/REPO]
     [--no-batch-compare] [--no-tree-commit-info] [...]
 spn forks list topic:zig [--topic-repos 5] [...]
@@ -338,6 +338,12 @@ lower bound only when that fallback itself could not confirm completeness.
 what the store retains. `--commit-files` implies both and attributes files
 to at most 100 commits per run by default; override with
 `--commit-file-budget N`.
+
+Run `spn forks list owner/repo --tier 2 --patterns --no-embed` to get a
+[pattern profile](docs/pattern-profile.md) for each fork. The profile
+summarizes change themes, affected directories and repeated fixes from
+available comparisons, with no extra forge calls or changes to heat.
+Use `--commit-files` for path-level evidence within its normal budget.
 
 For experimental change discovery run
 `spn forks list owner/repo --tier 2 --change-units --no-embed --no-voyage`.

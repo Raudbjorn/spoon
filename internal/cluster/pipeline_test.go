@@ -890,3 +890,25 @@ func TestLoadOrComputeMDGRequestsPinnedArchive(t *testing.T) {
 		t.Fatalf("called=%v ok=%v err=%v", called, ok, err)
 	}
 }
+
+type countingCentralityTree int
+
+func (c *countingCentralityTree) Tree(context.Context, string, string) ([]string, error) {
+	*c++
+	return []string{"src/main.go"}, nil
+}
+
+func TestDirectoryCentralitySourceHost(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	var calls countingCentralityTree
+	inputs := PipelineInputs{Provider: "github", UpstreamOwner: "o", UpstreamRepo: "r", TreeSource: &calls}
+	for _, host := range []string{"git.example.com", "github.com", "github.com"} {
+		inputs.Host = host
+		if _, ok := loadOrComputeDirCentrality(t.Context(), inputs, io.Discard); !ok {
+			t.Fatal("centrality unavailable")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("expected a fresh computation per host and a same-host hit, got %d computations", calls)
+	}
+}

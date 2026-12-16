@@ -81,6 +81,7 @@ func (p *Provider) Compare(ctx context.Context, fork forge.T1Data, branch string
 		FeatureCommitRatio: featureCommitRatio(aheadCommits),
 		Commits:            aheadCommits,
 		FilesTruncated:     capped,
+		CommitsTruncated:   capped,
 	}
 	if capped {
 		t2.AheadCount = len(commits) // lower bound: at least this many

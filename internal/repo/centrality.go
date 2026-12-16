@@ -41,6 +41,7 @@ type DirectoryCentrality struct {
 	CoreDirs   []string           `json:"coreDirs"`
 	ComputedAt time.Time          `json:"computedAt"`
 	Provider   string             `json:"provider"`
+	Host       string             `json:"host"`
 	Owner      string             `json:"owner"`
 	Repo       string             `json:"repo"`
 }
