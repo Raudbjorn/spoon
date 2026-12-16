@@ -179,7 +179,7 @@ Nouns and verbs:
         Write a TUI-compatible JSON document for offline evaluation, or one
         fork per NDJSON line. Use -o FILE to save the output instead of stdout.
   forks list <repo|topic:NAME> [--tier 1|2|3] [--top N] [--budget N] [--shortlist N] [--shortlist-rule expected|membership] [--rank-diagnostics] [--eb [--prior-scale F]] [--bot-allowlist L] [--refresh|--no-cache] [--csv] [--forge github|gitlab] [--forge-host H]
-                    [--rpm N] [--change-units] [--files] [--commits] [--commit-files]
+                    [--rpm N] [--patterns] [--change-units] [--files] [--commits] [--commit-files]
                     [--commit-file-budget N] [--web-diff] [--local-branch-scan]
                     [--related-repo OWNER/REPO] (repeatable; max 20 public GitHub repos)
                     [--related-discovery] (search public GitHub history via commit search and local Git)
@@ -218,7 +218,10 @@ Nouns and verbs:
         than failing. Pass --no-embed (or SPOON_NO_EMBED=1) to skip embedding.
         Clustering runs in-process and needs nothing installed.
         FastEmbed requires ONNX_PATH and is the only local backend for durable
-        semantic indexing and 'spn search'. --change-units emits experimental
+        semantic indexing and 'spn search'. --patterns adds change patterns,
+        scale and correction history from available comparisons to NDJSON
+        or CSV. It works with --no-embed and --no-cluster.
+        --change-units emits experimental
         v0 hunk groups in NDJSON only, using available comparisons. --commit-files implies --files and
         --commits and defaults to a 100-commit run budget. --web-diff is an
         unstable SPOON_GH_COOKIE-gated HTML fallback, not a supported API.

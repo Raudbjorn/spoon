@@ -394,6 +394,8 @@ type T2Data struct {
 	BaseSHA            string  // merge-base commit used for the comparison
 	HeadSHA            string  // resolved tip of the compared fork branch
 	Diffs              []FileDiff
+	// CommitsTruncated marks a capped history walk whose AheadCount is only a lower bound.
+	CommitsTruncated bool `json:",omitempty"`
 	// FilesTruncated is true when the provider capped the file list (GitHub:
 	// 300 entries per compare, unpaginated here). Diffs, TotalAdditions,
 	// TotalDeletions and MNA are then lower bounds. Rows stored before this

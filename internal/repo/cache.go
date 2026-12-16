@@ -39,7 +39,9 @@ func CachePath(provider, owner, repo string) string {
 // LoadCache reads a previously-computed DirectoryCentrality from disk.
 // Returns the centrality + true if cache hit and not stale (TTL = 24h from
 // ComputedAt). Returns zero value + false on miss, stale entry, or read error.
-func LoadCache(provider, owner, repo string) (DirectoryCentrality, bool) {
+// The path predates host metadata. Legacy and mismatched entries must
+// miss even when the requested owner and repository match.
+func LoadCache(provider, host, owner, repo string) (DirectoryCentrality, bool) {
 	path := CachePath(provider, owner, repo)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -49,7 +51,7 @@ func LoadCache(provider, owner, repo string) (DirectoryCentrality, bool) {
 	if err := json.Unmarshal(data, &dc); err != nil {
 		return DirectoryCentrality{}, false
 	}
-	if dc.ComputedAt.IsZero() {
+	if host == "" || dc.Host != host || dc.Provider != provider || dc.Owner != owner || dc.Repo != repo || dc.ComputedAt.IsZero() {
 		return DirectoryCentrality{}, false
 	}
 	if time.Since(dc.ComputedAt) > centralityTTL {

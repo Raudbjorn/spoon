@@ -106,7 +106,7 @@ func TestForksExport(t *testing.T) {
 
 func TestForksExportRejectsBadInput(t *testing.T) {
 	isolateSpoonRun(t)
-	for _, args := range []string{"export a/b --format csv", "export a/b --out", "export topic:go", "export a/b --files", "export a/b --csv", "list a/b -o x"} {
+	for _, args := range []string{"export a/b --format csv", "export a/b --out", "export topic:go", "export a/b --files", "export a/b --patterns", "export a/b --csv", "list a/b -o x"} {
 		var out, diagnostic bytes.Buffer
 		if code := runForksWith(strings.Fields(args), &out, &diagnostic); code == 0 || out.Len() != 0 || !strings.Contains(diagnostic.String(), "bad_input") {
 			t.Errorf("%s: %d %s %s", args, code, out.String(), diagnostic.String())
