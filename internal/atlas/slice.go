@@ -144,6 +144,23 @@ func Slice(files []forge.FileDiff) Result {
 			result.Unknown = append(result.Unknown, Gap{Path: f.Path, Reason: err.Error()})
 			continue
 		}
+		if f.Additions != 0 || f.Deletions != 0 {
+			added, removed := 0, 0
+			for _, h := range hunks {
+				for _, line := range h.Lines {
+					switch line.Kind {
+					case '+':
+						added++
+					case '-':
+						removed++
+					}
+				}
+			}
+			if added != f.Additions || removed != f.Deletions {
+				result.Unknown = append(result.Unknown, Gap{Path: f.Path, Reason: "patch counts disagree with file statistics"})
+				continue
+			}
+		}
 		if count+len(hunks) > maxHunks {
 			result.Unknown = append(result.Unknown, Gap{Path: f.Path, Reason: "hunk limit reached", SkippedFiles: len(files) - i})
 			break
