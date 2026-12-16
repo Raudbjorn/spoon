@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/github/treecommitinfo"
+	"github.com/svnbjrn/spoon/internal/github/webdiff"
 	"github.com/svnbjrn/spoon/internal/heat"
 )
 
@@ -19,6 +22,7 @@ type GHProvider struct {
 	status AuthStatus
 
 	// Cached after Parent() call; used by Compare().
+	mu                  sync.RWMutex
 	sourceOwner         string
 	sourceRepo          string
 	sourceDefaultBranch string
@@ -42,18 +46,25 @@ func (p *GHProvider) Auth(_ context.Context) (forge.AuthInfo, error) {
 	conc := 2
 	rl := 60
 	if p.status.Authenticated {
-		tier = forge.AuthCLI
+		tier = forge.AuthToken
+		if p.status.TokenSource == "gh" {
+			tier = forge.AuthCLI
+		}
 		conc = 10
 		rl = 5000
 	}
 	return forge.AuthInfo{
 		Provider:    forge.ProviderGitHub,
 		Tier:        tier,
+		TokenSource: p.status.TokenSource,
 		Host:        p.status.Host,
 		Username:    "",
 		Concurrency: conc,
 		RateLimit:   rl,
 		RateUnit:    "hour",
+		APIVersion:  p.status.APIVersion,
+		AuthMode:    p.status.AuthMode,
+		AuthScopeID: p.status.AuthScopeID,
 	}, nil
 }
 
@@ -78,7 +89,12 @@ func (p *GHProvider) DivergentBranchCounts(ctx context.Context, forks []forge.T1
 	for _, f := range forks {
 		targets = append(targets, ForkTarget{ID: f.ID, Owner: f.Owner, Name: f.Name})
 	}
-	counts, err := p.client.FetchDivergentBranchCounts(ctx, p.sourceOwner, p.sourceRepo, p.sourceDefaultBranch, targets)
+	p.mu.RLock()
+	sourceOwner := p.sourceOwner
+	sourceRepo := p.sourceRepo
+	sourceDefaultBranch := p.sourceDefaultBranch
+	p.mu.RUnlock()
+	counts, err := p.client.FetchDivergentBranchCounts(ctx, sourceOwner, sourceRepo, sourceDefaultBranch, targets)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -87,14 +103,143 @@ func (p *GHProvider) DivergentBranchCounts(ctx context.Context, forks []forge.T1
 
 var _ forge.BranchDivergenceProvider = (*GHProvider)(nil)
 
+// BatchCompare implements forge.BatchCompareProvider: it resolves ahead/
+// behind (and, for ahead branches, tip + upstreamed-PR status) for every
+// fork's default and side branches against the network root in two GraphQL
+// passes, replacing a per-fork REST branch scan.
+//
+// Returns forge.ErrBatchCompareUnavailable when the client has no working
+// GraphQL backend, so callers fall back to the REST path silently rather
+// than treating it as a hard failure.
+func (p *GHProvider) BatchCompare(ctx context.Context, forks []forge.T1Data, cached map[string]*forge.T2Data, minHeadroom float64) (map[string]forge.ForkDivergence, forge.BatchStats, error) {
+	if !p.client.HasGraphQL() {
+		return nil, forge.BatchStats{}, forge.ErrBatchCompareUnavailable
+	}
+	p.mu.RLock()
+	sourceOwner := p.sourceOwner
+	sourceRepo := p.sourceRepo
+	sourceDefaultBranch := p.sourceDefaultBranch
+	p.mu.RUnlock()
+
+	targets := make([]BatchTarget, 0, len(forks))
+	for _, f := range forks {
+		if t2 := cached[f.ID]; t2 != nil {
+			branch := t2.ComparedBranch
+			if branch == "" && t2.IsBranchWork {
+				branch = t2.ActiveBranch
+			}
+			// Old caches without branch provenance cannot safely use today's default.
+			if branch != "" {
+				targets = append(targets, BatchTarget{
+					ID: f.ID, Owner: f.Owner, Name: f.Name,
+					DefaultBranch: branch, CountsOnly: true,
+				})
+			}
+			continue
+		}
+		// Inherited upstream branches are not fork work; pairing them would
+		// report upstream's own unmerged commits as this fork's divergence.
+		branches := forge.PostForkBranches(f)
+		sides := make([]BatchBranch, 0, len(branches))
+		for _, b := range branches {
+			sides = append(sides, BatchBranch{
+				Name:        b.Name,
+				TipSHA:      b.TipSHA,
+				CommittedAt: b.CommittedDate,
+			})
+		}
+		targets = append(targets, BatchTarget{
+			ID:                 f.ID,
+			Owner:              f.Owner,
+			Name:               f.Name,
+			DefaultBranch:      f.DefaultBranch,
+			DefaultTipSHA:      f.DefaultTipSHA,
+			DefaultCommittedAt: f.PushedAt,
+			Sides:              sides,
+		})
+	}
+	return p.client.FetchBatchDivergence(ctx, sourceOwner, sourceRepo, sourceDefaultBranch, targets, minHeadroom)
+}
+
+var _ forge.BatchCompareProvider = (*GHProvider)(nil)
+
+// MergeCommitHistory implements forge.LinearHistoryProvider. The whole batch
+// costs one GraphQL compare query per linearHistoryBatchSize forks; the
+// returned vector is the raw parents.totalCount per commit, capped at
+// linearHistoryCommitLimit per fork. Forks with deeper histories land in
+// Truncated and the consumer renders the lower-bound signal.
+func (p *GHProvider) MergeCommitHistory(ctx context.Context, forks []forge.T1Data) (map[string][]int, []string, error) {
+	targets := make([]forge.T1Data, 0, len(forks))
+	for _, f := range forks {
+		if f.Owner == "" || f.Name == "" {
+			continue
+		}
+		targets = append(targets, f)
+	}
+	hist, err := p.client.FetchMergeCommitHistory(ctx, p.sourceOwner, p.sourceRepo, p.sourceDefaultBranch, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	return hist.Histories, hist.Truncated, nil
+}
+
+var _ forge.LinearHistoryProvider = (*GHProvider)(nil)
+
+// PathLastTouch implements forge.LastTouchProvider. It resolves the upstream
+// side of the last-touch comparison: for each path, the most recent commit
+// on the network root's default branch that touched it, and how many
+// commits landed there since. See DivergentBranchCounts for why the baseline
+// is read under p.mu rather than taken from a field directly.
+func (p *GHProvider) PathLastTouch(ctx context.Context, paths []string) (map[string]forge.PathLastTouch, error) {
+	p.mu.RLock()
+	sourceOwner := p.sourceOwner
+	sourceRepo := p.sourceRepo
+	sourceDefaultBranch := p.sourceDefaultBranch
+	p.mu.RUnlock()
+	return p.client.FetchPathLastTouch(ctx, sourceOwner, sourceRepo, sourceDefaultBranch, paths)
+}
+
+// ForkLastTouch implements forge.LastTouchProvider. It is the fork side of
+// the last-touch comparison: a thin wrapper over the opt-in, best-effort
+// tree-commit-info client. Reports LastTouchDisabled (and a nil map) when
+// EnableTreeCommitInfo was never called, the same "capability not turned on"
+// signal a disabled client would produce live.
+func (p *GHProvider) ForkLastTouch(ctx context.Context, fork forge.T1Data, ref, dir string) (map[string]string, forge.LastTouchOutcome) {
+	tci := p.client.TreeCommitInfo()
+	if tci == nil {
+		return nil, forge.LastTouchDisabled
+	}
+	entries, outcome := tci.LastTouch(ctx, fork.Owner, fork.Name, ref, dir)
+	return entries, forgeLastTouchOutcome(outcome)
+}
+
+// forgeLastTouchOutcome translates treecommitinfo's package-local Outcome to
+// forge.LastTouchOutcome, the shared vocabulary Task 7 consumes.
+func forgeLastTouchOutcome(o treecommitinfo.Outcome) forge.LastTouchOutcome {
+	switch o {
+	case treecommitinfo.OK:
+		return forge.LastTouchOK
+	case treecommitinfo.NotFound:
+		return forge.LastTouchNotFound
+	case treecommitinfo.Disabled:
+		return forge.LastTouchDisabled
+	default:
+		return forge.LastTouchError
+	}
+}
+
+var _ forge.LastTouchProvider = (*GHProvider)(nil)
+
 // SetCompareBaseline implements forge.CompareBaselineSetter. Parent() calls it
 // on the live path; a caller that serves the fork list from a local cache must
 // call it explicitly, or every Compare that follows has no upstream to compare
 // against.
 func (p *GHProvider) SetCompareBaseline(owner, repo, defaultBranch string) {
+	p.mu.Lock()
 	p.sourceOwner = owner
 	p.sourceRepo = repo
 	p.sourceDefaultBranch = defaultBranch
+	p.mu.Unlock()
 }
 
 // Parent implements forge.Forge.
@@ -104,31 +249,32 @@ func (p *GHProvider) Parent(ctx context.Context, owner, repo string) (forge.Pare
 		return forge.ParentData{}, err
 	}
 
-	// Cache for Compare() calls.
-	p.SetCompareBaseline(owner, repo, info.DefaultBranch)
+	baseOwner, baseRepo, baseBranch := repoCompareBaseline(info, owner, repo)
+	p.SetCompareBaseline(baseOwner, baseRepo, baseBranch)
 
 	pushed, _ := time.Parse(time.RFC3339, info.PushedAt)
 
-	// Resolve the default-branch tip SHA so the MDG cache (cluster
-	// pipeline's CentralityHeadSHA) can pin entries. Soft-fail: a missing
-	// SHA disables cache persistence (and the 24h fast path) but does not
-	// fail the parent fetch — change-impact still computes via the
-	// directory proxy.
-	headSHA, _ := p.client.defaultBranchTipSHA(ctx, owner, repo)
+	headSHA, _ := p.client.defaultBranchTipSHA(ctx, baseOwner, baseRepo)
 
-	return forge.ParentData{
-		FullName:      info.FullName,
-		Description:   info.Description,
-		DefaultBranch: info.DefaultBranch,
-		HeadSHA:       headSHA,
-		Stars:         info.Stars,
-		Forks:         info.Forks,
-		Size:          info.Size,
-		PushedAt:      pushed,
-		URL:           info.HTMLURL,
-		Language:      info.Language,
-		Topics:        info.Topics,
-	}, nil
+	parent := forge.ParentData{
+		FullName:             info.FullName,
+		Description:          info.Description,
+		DefaultBranch:        info.DefaultBranch,
+		HeadSHA:              headSHA,
+		Stars:                info.Stars,
+		Forks:                info.Forks,
+		Size:                 info.Size,
+		PushedAt:             pushed,
+		URL:                  info.HTMLURL,
+		Language:             info.Language,
+		Topics:               info.Topics,
+		DirectParentFullPath: directParentFullPath(info),
+	}
+	if baseOwner != owner || baseRepo != repo {
+		parent.SourceFullPath = baseOwner + "/" + baseRepo
+		parent.SourceDefaultBranch = baseBranch
+	}
+	return parent, nil
 }
 
 // ListForks implements forge.Forge.
@@ -138,8 +284,18 @@ func (p *GHProvider) ListForks(ctx context.Context, owner, repo string) (<-chan 
 	go func() {
 		defer close(out)
 
-		forks, extrasMap, err := p.client.FetchForksAuto(ctx, owner, repo, nil)
+		forks, extrasMap, report, err := p.client.FetchForksAuto(ctx, owner, repo, nil)
 		if err != nil {
+			// On fatal acquisition failure, send the terminal report (when
+			// the provider managed to build one) before any error ForkMsg so
+			// observers can see what we attempted before the failure.
+			if report != nil {
+				select {
+				case out <- forge.ForkMsg{Report: report}:
+				case <-ctx.Done():
+					return
+				}
+			}
 			select {
 			case out <- forge.ForkMsg{Err: err}:
 			case <-ctx.Done():
@@ -154,15 +310,89 @@ func (p *GHProvider) ListForks(ctx context.Context, owner, repo string) (<-chan 
 					extra = &e
 				}
 			}
-			t1 := forkInfoToT1(f, extra, owner+"/"+repo)
+			sourcePath := owner + "/" + repo
+			p.mu.RLock()
+			if p.sourceOwner != "" && p.sourceRepo != "" {
+				sourcePath = p.sourceOwner + "/" + p.sourceRepo
+			}
+			p.mu.RUnlock()
+			t1 := forkInfoToT1(f, extra, owner+"/"+repo, sourcePath)
 			select {
 			case out <- forge.ForkMsg{Fork: t1}:
 			case <-ctx.Done():
 				return
 			}
 		}
+
+		// Terminal acquisition report: always last on the channel.
+		if report != nil {
+			select {
+			case out <- forge.ForkMsg{Report: report}:
+			case <-ctx.Done():
+			}
+		}
 	}()
 
+	return out, nil
+}
+
+// ListForksBounded implements forge.ListForksBoundedProvider.
+func (p *GHProvider) ListForksBounded(ctx context.Context, owner, repo string, opts forge.BoundedOptions) (<-chan forge.ForkMsg, error) {
+	out := make(chan forge.ForkMsg, 64)
+	go func() {
+		defer close(out)
+		boundedOpts := BoundedOptions{
+			MaxNodes:   opts.MaxNodes,
+			MaxDepth:   opts.MaxDepth,
+			MaxPages:   opts.MaxPages,
+			MaxElapsed: opts.MaxElapsed,
+		}
+		forks, extrasMap, report, err := p.client.FetchForksBounded(ctx, owner, repo, nil, boundedOpts)
+		// Emit partial forks first even on error. FetchForksBounded returns
+		// whatever it had already accepted when an in-flight GraphQL call
+		// fails; discarding that inventory here would mean forksops.Stream
+		// sees an empty result set and exits with success while the upstream
+		// failure goes unreported. Stream filters ForkMsg.Err after consuming
+		// Fork and Report, so the right order is forks -> report -> err.
+		for _, f := range forks {
+			var extra *T1Extra
+			if extrasMap != nil {
+				if e, ok := extrasMap[f.ID]; ok {
+					extra = &e
+				}
+			}
+			sourcePath := owner + "/" + repo
+			p.mu.RLock()
+			if p.sourceOwner != "" && p.sourceRepo != "" {
+				sourcePath = p.sourceOwner + "/" + p.sourceRepo
+			}
+			p.mu.RUnlock()
+			// parentFullPath is left unknown here: the bounded walk can surface
+			// forks nested at any depth, so the requested owner/repo is not
+			// necessarily this node's direct parent (only extra's GraphQL
+			// lineage, when present, can say that accurately).
+			t1 := forkInfoToT1(f, extra, "", sourcePath)
+			select {
+			case out <- forge.ForkMsg{Fork: t1}:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if report != nil {
+			select {
+			case out <- forge.ForkMsg{Report: report}:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err != nil {
+			select {
+			case out <- forge.ForkMsg{Err: err}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	return out, nil
 }
 
@@ -184,11 +414,16 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 	// which 404s for every fork and — because a 404 is not a run-ending error —
 	// used to surface as a fork list where everything is 0 ahead / 0 behind.
 	// Fail loudly instead; the gitea provider already guards this the same way.
-	if p.sourceOwner == "" || p.sourceRepo == "" {
+	p.mu.RLock()
+	sourceOwner := p.sourceOwner
+	sourceRepo := p.sourceRepo
+	sourceDefaultBranch := p.sourceDefaultBranch
+	p.mu.RUnlock()
+	if sourceOwner == "" || sourceRepo == "" {
 		return forge.T2Data{}, fmt.Errorf("compare %s@%s: upstream not resolved (Parent not called)", fork.ID, branch)
 	}
 
-	parentBranch := p.sourceDefaultBranch
+	parentBranch := sourceDefaultBranch
 	if parentBranch == "" {
 		parentBranch = "HEAD"
 	}
@@ -210,14 +445,70 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 	}
 
 	scan, err := p.client.FetchCompareWithBranchScan(
-		ctx, p.sourceOwner, p.sourceRepo, parentBranch,
+		ctx, sourceOwner, sourceRepo, parentBranch,
 		ghFork, ghBranches,
 	)
 	if err != nil {
 		return forge.T2Data{}, fmt.Errorf("compare %s@%s: %w", fork.ID, branch, err)
 	}
 
+	return p.finishT2(ctx, sourceOwner, sourceRepo, scan, fork), nil
+}
+
+// CompareResolved implements forge.ResolvedCompareProvider. The branch to
+// attribute the fork's work to, and its upstreamed verdict, were already
+// decided by forge.SelectDivergentBranch from a batch-resolved
+// forge.ForkDivergence -- so unlike Compare, this issues exactly one REST
+// compare against sel.Branch and never scans side branches or probes
+// commits/{sha}/pulls.
+func (p *GHProvider) CompareResolved(ctx context.Context, fork forge.T1Data, sel forge.BranchSelection) (forge.T2Data, error) {
+	// Same baseline guard as Compare: without it the compare path degrades to
+	// "repos///compare/HEAD...", which 404s and would otherwise launder into
+	// a false "0 ahead, 0 behind" result.
+	p.mu.RLock()
+	sourceOwner := p.sourceOwner
+	sourceRepo := p.sourceRepo
+	sourceDefaultBranch := p.sourceDefaultBranch
+	p.mu.RUnlock()
+	if sourceOwner == "" || sourceRepo == "" {
+		return forge.T2Data{}, fmt.Errorf("compare resolved %s@%s: upstream not resolved (Parent not called)", fork.ID, sel.Branch)
+	}
+
+	parentBranch := sourceDefaultBranch
+	if parentBranch == "" {
+		parentBranch = "HEAD"
+	}
+
+	result, err := p.client.FetchCompare(ctx, sourceOwner, sourceRepo, parentBranch, fork.Owner, sel.Branch)
+	if err != nil {
+		return forge.T2Data{}, fmt.Errorf("compare resolved %s@%s: %w", fork.ID, sel.Branch, err)
+	}
+
+	scan := BranchScan{
+		Compare:      result,
+		Branch:       sel.Branch,
+		Upstreamed:   sel.Upstreamed,
+		UpstreamedPR: sel.UpstreamedPR,
+	}
+
+	return p.finishT2(ctx, sourceOwner, sourceRepo, scan, fork), nil
+}
+
+var _ forge.ResolvedCompareProvider = (*GHProvider)(nil)
+
+// finishT2 completes a compare into forge.T2Data: converts the REST compare
+// result, fills in patches the compare response omitted via the cookie
+// web-diff client when one is configured, and applies the branch-work and
+// upstreamed flags carried by scan. Compare (full branch scan) and
+// CompareResolved (single pre-selected branch) differ only in how scan is
+// produced; from here on they finish identically.
+func (p *GHProvider) finishT2(ctx context.Context, sourceOwner, sourceRepo string, scan BranchScan, fork forge.T1Data) forge.T2Data {
 	t2 := compareToT2(scan.Compare)
+	t2.ComparedBranch = scan.Branch
+
+	if t2.FilesTruncated {
+		p.fillTruncatedFiles(ctx, sourceOwner, sourceRepo, scan, fork, &t2)
+	}
 
 	if p.client.webDiff != nil {
 		missing := false
@@ -228,31 +519,13 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 			}
 		}
 		if missing {
-			base := scan.Compare.MergeBaseCommit.SHA
-			if base == "" {
-				base = scan.Compare.BaseCommit.SHA
-			}
-			head := ""
-			if n := len(scan.Compare.Commits); n > 0 {
-				head = scan.Compare.Commits[n-1].SHA
-			}
+			// compareToT2 withholds HeadSHA when the REST commit list is capped.
+			base, head := t2.BaseSHA, t2.HeadSHA
 			if base == "" || head == "" {
-				t2.PatchSkipReason = "web diff unavailable: compare response omitted base/head SHA"
-			} else if patches, truncated, webErr := p.client.webDiff.Fetch(ctx, p.sourceOwner, p.sourceRepo, base, head); webErr != nil {
-				t2.PatchSkipReason = webErr.Error()
-			} else if truncated {
-				// A later page failed to parse: the collected patches are
-				// incomplete and we cannot tell which files are whole. Persisting
-				// a leading fragment as a complete diff would silently corrupt the
-				// store and the semantic index, so discard and record the skip.
-				t2.PatchSkipReason = "web diff truncated: pagination incomplete"
+				t2.PatchSkipReason = "web diff unavailable: compare response omitted verified base/head SHA"
 			} else {
-				for i := range t2.Diffs {
-					if t2.Diffs[i].Patch == "" && patches[t2.Diffs[i].Path] != "" {
-						t2.Diffs[i].Patch = patches[t2.Diffs[i].Path]
-						t2.Diffs[i].PatchSource = "github_web"
-					}
-				}
+				patches, truncated, webErr := p.client.webDiff.Fetch(ctx, sourceOwner, sourceRepo, base, head)
+				applyWebDiffPatches(&t2, patches, truncated, webErr)
 			}
 		}
 	}
@@ -272,7 +545,125 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 		t2.UpstreamedPR = scan.UpstreamedPR
 	}
 
-	return t2, nil
+	return t2
+}
+
+// applyWebDiffPatches folds a web-diff scrape into t2. It is deliberately the
+// only place that decision is made: an error or a truncated pagination both
+// mean the collected patches cannot be trusted, so they are discarded and the
+// skip is recorded rather than persisted. Writing a leading fragment as a whole
+// diff would corrupt the store and the semantic index (#83).
+func applyWebDiffPatches(t2 *forge.T2Data, patches map[string]string, truncated bool, webErr error) {
+	switch {
+	case webErr != nil:
+		t2.PatchSkipReason = webErr.Error()
+	case truncated:
+		t2.PatchSkipReason = "web diff truncated: pagination incomplete"
+	default:
+		var skipReasons strings.Builder
+		skipReasons.WriteString(t2.PatchSkipReason)
+		for i := range t2.Diffs {
+			diff := &t2.Diffs[i]
+			if diff.Patch != "" {
+				continue
+			}
+			patch := patches[diff.Path]
+			var additions, deletions int
+			for line := range strings.SplitSeq(patch, "\n") {
+				if strings.HasPrefix(line, "+") {
+					additions++
+				} else if strings.HasPrefix(line, "-") {
+					deletions++
+				}
+			}
+			// HTML can lose hunks without losing the whole file or page. REST
+			// statistics remain authoritative even when pagination succeeded.
+			if additions != diff.Additions || deletions != diff.Deletions {
+				if skipReasons.Len() > 0 {
+					skipReasons.WriteString("; ")
+				}
+				fmt.Fprintf(&skipReasons, "web diff incomplete for %q: got +%d/-%d lines, want +%d/-%d", diff.Path, additions, deletions, diff.Additions, diff.Deletions)
+				continue
+			}
+			if patch != "" {
+				if err := webdiff.ValidatePatch(patch); err != nil {
+					if skipReasons.Len() > 0 {
+						skipReasons.WriteString("; ")
+					}
+					fmt.Fprintf(&skipReasons, "web diff incomplete for %q: %v", diff.Path, err)
+					continue
+				}
+				diff.Patch = patch
+				diff.PatchSource = "github_web_v2"
+			}
+		}
+		t2.PatchSkipReason = skipReasons.String()
+	}
+}
+
+// fillTruncatedFiles attempts to recover the files a JSON compare lost past
+// forge.CompareFilesCap by re-fetching the same compare as an unbounded
+// unified diff (FetchCompareDiff). It mutates t2 in place and never returns
+// an error: a Performed=true T2Data must stay Performed=true no matter how
+// this fallback goes, so every non-success path just records why in
+// t2.FilesTruncatedReason and leaves t2.Diffs (and the truncated flag) as
+// compareToT2 left them.
+//
+// Called before the web-diff patch-fill step in finishT2 so that step still
+// runs afterward and can top up any file — from the original 300 or from the
+// newly recovered ones — that still lacks a patch (binary files, oversize
+// patches).
+func (p *GHProvider) fillTruncatedFiles(ctx context.Context, sourceOwner, sourceRepo string, scan BranchScan, fork forge.T1Data, t2 *forge.T2Data) {
+	forkBranch := scan.Branch
+	if forkBranch == "" {
+		forkBranch = fork.DefaultBranch
+	}
+	// The same baseline compareToT2/Compare/CompareResolved already used —
+	// re-read here rather than threaded through BranchScan because both
+	// callers derive it identically from p.sourceDefaultBranch and this is
+	// the only place downstream of them that needs it a second time.
+	p.mu.RLock()
+	parentBranch := p.sourceDefaultBranch
+	p.mu.RUnlock()
+	if parentBranch == "" {
+		parentBranch = "HEAD"
+	}
+
+	files, complete, err := p.client.FetchCompareDiff(ctx, sourceOwner, sourceRepo, parentBranch, fork.Owner, forkBranch)
+	switch {
+	case err == nil && complete && len(files) >= len(t2.Diffs):
+		// REST's patch is authoritative for files it covered (the diff's hunk
+		// text should be identical, but there is no reason to discard a
+		// value already known good); files beyond the original cap have no
+		// REST patch to carry over and keep whatever unidiff.Parse gave them.
+		restPatches := make(map[string]forge.FileDiff, len(t2.Diffs))
+		for _, d := range t2.Diffs {
+			if d.Patch != "" {
+				restPatches[d.Path] = d
+			}
+		}
+		var totalAdd, totalDel int
+		for i := range files {
+			if rd, ok := restPatches[files[i].Path]; ok {
+				files[i].Patch = rd.Patch
+				files[i].PatchSource = rd.PatchSource
+			}
+			totalAdd += files[i].Additions
+			totalDel += files[i].Deletions
+		}
+		t2.Diffs = files
+		t2.TotalAdditions = totalAdd
+		t2.TotalDeletions = totalDel
+		t2.MNA = computeMNAFromDiffs(files)
+		t2.FilesTruncated = false
+		t2.FilesComplete = true
+	case err != nil:
+		t2.FilesTruncatedReason = err.Error()
+	case !complete:
+		t2.FilesTruncatedReason = "diff fallback unavailable (compare not renderable as a diff, or exceeded the size cap)"
+	default:
+		t2.FilesTruncatedReason = fmt.Sprintf("diff fallback returned %d files, fewer than the %d-file compare JSON", len(files), len(t2.Diffs))
+	}
 }
 
 // Contributors implements forge.Forge.
@@ -303,7 +694,29 @@ func (p *GHProvider) Contributors(ctx context.Context, fork forge.T1Data) (forge
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-func forkInfoToT1(f ForkInfo, extra *T1Extra, parentFullPath string) forge.T1Data {
+// sourceFullPath returns the network root for a repository.
+// For a non-fork, this is the repo's own FullName.
+// For a fork, this is its source's FullName (or own FullName if source unavailable).
+func sourceFullPath(info RepoInfo) string {
+	if info.Source != nil && info.Source.FullName != "" {
+		return info.Source.FullName
+	}
+	return info.FullName
+}
+
+// directParentFullPath returns the immediate parent's full name.
+// For a non-fork, this is empty.
+func directParentFullPath(info RepoInfo) string {
+	if info.Parent != nil && info.Parent.FullName != "" {
+		return info.Parent.FullName
+	}
+	return ""
+}
+
+func forkInfoToT1(f ForkInfo, extra *T1Extra, parentFullPath, sourceFullPath string) forge.T1Data {
+	if sourceFullPath == "" {
+		sourceFullPath = parentFullPath
+	}
 	pushed, _ := time.Parse(time.RFC3339, f.PushedAt)
 	created, _ := time.Parse(time.RFC3339, f.CreatedAt)
 
@@ -323,13 +736,27 @@ func forkInfoToT1(f ForkInfo, extra *T1Extra, parentFullPath string) forge.T1Dat
 		OpenIssues:     f.OpenIssues,
 		CreatedAt:      created,
 		Topics:         f.Topics,
-		SourceFullPath: parentFullPath,
-		ParentFullPath: parentFullPath,
+		SourceFullPath: sourceFullPath,
+	}
+	if parentFullPath != "" {
+		t1.ParentFullPath = parentFullPath
+		t1.IsForkOfFork = parentFullPath != sourceFullPath
 	}
 
 	if extra != nil {
 		t1.OpenPRCount = extra.OpenPRCount
 		t1.ReleaseCount = extra.ReleaseCount
+		// Lineage fields are populated only on the GraphQL path (the
+		// REST fallback leaves the extras nil, so all of these stay at
+		// zero/empty/false — see brief: "REST list-forks has no parent
+		// fields: keep direct parent and depth unknown instead of
+		// fabricating the requested root").
+		t1.ParentFullPath = extra.ParentFullPath
+		t1.DepthFromRoot = extra.DepthFromRoot
+		t1.IsForkOfFork = extra.DepthFromRoot > 1
+		t1.DirectTotalCount = extra.DirectTotalCount
+		t1.WholeNetworkForkCount = extra.WholeNetworkForkCount
+		t1.DefaultTipSHA = extra.DefaultTipSHA
 
 		branches := make([]forge.BranchRef, 0, len(extra.TopBranches))
 		for _, br := range extra.TopBranches {
@@ -337,6 +764,7 @@ func forkInfoToT1(f ForkInfo, extra *T1Extra, parentFullPath string) forge.T1Dat
 			branches = append(branches, forge.BranchRef{
 				Name:          br.Name,
 				CommittedDate: cd,
+				TipSHA:        br.TipSHA,
 			})
 		}
 		t1.Branches = branches
@@ -401,6 +829,7 @@ func compareToT2(r CompareResult) forge.T2Data {
 		BaseSHA:            baseSHA,
 		HeadSHA:            headSHA,
 		Diffs:              diffs,
+		FilesTruncated:     len(r.Files) >= forge.CompareFilesCap,
 		Commits:            ahead,
 	}
 }
@@ -460,6 +889,25 @@ func isMergeOrSyncMsg(msg string) bool {
 		}
 	}
 	return false
+}
+
+// repoCompareBaseline returns the owner/repo/branch Compare and
+// DivergentBranchCounts must use. Named seed wins unless GET /repos says
+// this is a fork and source.full_name is a well-formed owner/repo.
+func repoCompareBaseline(info RepoInfo, namedOwner, namedRepo string) (owner, repo, branch string) {
+	owner, repo, branch = namedOwner, namedRepo, info.DefaultBranch
+	if !info.Fork || info.Source == nil {
+		return owner, repo, branch
+	}
+	so, sr, ok := splitFullName(info.Source.FullName)
+	if !ok {
+		return owner, repo, branch
+	}
+	owner, repo = so, sr
+	if info.Source.DefaultBranch != "" {
+		branch = info.Source.DefaultBranch
+	}
+	return owner, repo, branch
 }
 
 // SearchTopicRepos implements the optional topics.TopicSearcher capability:

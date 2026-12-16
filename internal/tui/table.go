@@ -94,25 +94,34 @@ func (m Model) viewTable() string {
 		embHeader = " EMB"
 	}
 
+	// Linear-history cell: ✓ when the boolean is true (or "~" for the
+	// truncated variant), ✗ when false, "-" when unknown. The header
+	// carries the same content on both sides of the conditional to keep
+	// header/row alignment under TestViewTable_HeaderAndRowsAlign — see
+	// the parallel `embHeader` note above.
+	linHeader := " LIN"
 	if hasCompare {
-		header := fmt.Sprintf("%-4s %3s  %-26s  %s%s %6s %7s %7s  %-10s  %s",
-			"HEAT", sortInd("heat"), "REPOSITORY",
+		header := fmt.Sprintf("%-4s %3s %3s  %-26s  %s%s %6s %7s %7s%s %-10s  %s",
+			"HEAT", sortInd("heat"), "P"+sortInd(pscoreSortCol), "REPOSITORY",
 			padLeftCells(ctx.Glyph(theme.Star)+sortInd("stars"), 5),
 			embHeader,
 			"AHEAD"+sortInd("ahead"), "BEHIND",
 			"BRANCH"+sortInd("branches"),
+			linHeader,
 			"PUSHED"+sortInd("pushed"), "STATUS")
 		b.WriteString(ui.TableHeader(ctx, " "+header, 0))
 	} else {
-		header := fmt.Sprintf("%-4s %3s  %-30s %s %s%s %7s  %-12s",
-			"HEAT", sortInd("heat"), "REPOSITORY",
+		header := fmt.Sprintf("%-4s %3s %3s  %-30s %s %s%s %7s%s %-12s",
+			"HEAT", sortInd("heat"), "P"+sortInd(pscoreSortCol), "REPOSITORY",
 			padLeftCells(ctx.Glyph(theme.Star)+sortInd("stars"), 5),
 			padLeftCells(ctx.Glyph(theme.Fork)+sortInd("forks"), 5),
 			embHeader,
 			"BRANCH"+sortInd("branches"),
+			linHeader,
 			"PUSHED"+sortInd("pushed"))
 		b.WriteString(ui.TableHeader(ctx, " "+header, 0))
 	}
+
 	b.WriteString("\n")
 
 	// A filter matching nothing is not the same as having no forks: the
@@ -181,6 +190,10 @@ func (m Model) viewTable() string {
 		score := fmt.Sprintf("%2.0f", sf.Heat.Score)
 		scoreStyled := lipgloss.NewStyle().Foreground(m.heatColor(sf.Heat.Score)).Render(score)
 
+		// P column: 3 cells, the P-score as a whole percentage, "-" when the
+		// row has not been ranked. Header carries "P" under the same width.
+		pscore := pscoreCell(sf)
+
 		name := sf.Fork.ID
 		pushed := relativeTimeSince(sf.Fork.PushedAt)
 		badges := m.renderBadges(sf)
@@ -202,6 +215,24 @@ func (m Model) viewTable() string {
 			emb = " " + m.embedCellFor(sf) + " "
 		}
 
+		// Linear-history cell mirrors the header's " LIN" four-cell run. The
+		// glyph comes from the theme table (theme.Check / theme.Cross) so the
+		// ASCII profile degrades cleanly to "+" / "x" rather than baking a
+		// literal unicode value into the render. "~" tags a truncated history;
+		// "?" is the render when the boolean has not been computed yet.
+		linGlyph := "-"
+		if sf.Fork.LinearHistory != nil {
+			if *sf.Fork.LinearHistory {
+				linGlyph = ctx.Glyph(theme.Check)
+			} else {
+				linGlyph = ctx.Glyph(theme.Cross)
+			}
+		}
+		if sf.Fork.MergeCommitTruncated {
+			linGlyph += "~"
+		}
+		lin := " " + padLeftCells(linGlyph, 2) + " "
+
 		var row string
 		if hasCompare {
 			if len(name) > 26 {
@@ -216,14 +247,14 @@ func (m Model) viewTable() string {
 				ahead = "   ~"
 				behind = "    ~"
 			}
-			row = fmt.Sprintf("%s%s%s%s%s  %-26s  %5d%s %6s %7s %7s  %-10s  %s",
-				gutter, prefix, scorePrefix, heatBar, scoreStyled, name, sf.Fork.Stars, emb, ahead, behind, branches, pushed, badges)
+			row = fmt.Sprintf("%s%s%s%s%s %s  %-26s  %5d%s %6s %7s %7s%s %-10s  %s",
+				gutter, prefix, scorePrefix, heatBar, scoreStyled, pscore, name, sf.Fork.Stars, emb, ahead, behind, branches, lin, pushed, badges)
 		} else {
 			if len(name) > 30 {
 				name = name[:27] + "..."
 			}
-			row = fmt.Sprintf("%s%s%s%s%s  %-30s %5d %5d%s %7s  %-12s",
-				gutter, prefix, scorePrefix, heatBar, scoreStyled, name, sf.Fork.Stars, sf.Fork.SubForkCount, emb, branches, pushed)
+			row = fmt.Sprintf("%s%s%s%s%s %s  %-30s %5d %5d%s %7s%s %-12s",
+				gutter, prefix, scorePrefix, heatBar, scoreStyled, pscore, name, sf.Fork.Stars, sf.Fork.SubForkCount, emb, branches, lin, pushed)
 		}
 
 		row = ui.TableRow(ctx, row, isSelected, 0)
@@ -271,6 +302,11 @@ func (m Model) renderBadges(sf ScoredFork) string {
 	}
 	if sf.SiblingCount > 1 {
 		badges = append(badges, fmt.Sprintf("DUP%d", sf.SiblingCount))
+	}
+	// TIE: statistically indistinguishable from the neighbouring row in the
+	// shortlist order — the order between tied rows is not evidence.
+	if sf.Rank != nil && sf.Rank.TieBand {
+		badges = append(badges, "TIE")
 	}
 	return strings.Join(badges, " ")
 }
@@ -425,6 +461,16 @@ func (m Model) renderStatusBar() string {
 		tail = append(tail, statusSegment{text: text, priority: priority})
 	}
 
+	// Refreshing: the user pressed `r` and the existing fork slice stays
+	// visible during the network round-trip (startFetch gates the wipe on
+	// !m.refresh). Without this segment the user sees the same fork count
+	// and cannot tell whether a refresh is in flight or the network is
+	// hung. Priority 0 puts it ahead of the fork-count segment so the
+	// way around.
+	if m.loading && m.refresh {
+		appendTail(0, "Refreshing...")
+	}
+
 	if m.parent != nil {
 		variable = append(variable, m.parent.FullName)
 		if m.filter != "" {
@@ -432,13 +478,27 @@ func (m Model) renderStatusBar() string {
 			// count into looking like the repo has fewer forks than it does.
 			appendTail(1, fmt.Sprintf("%d/%d forks", m.visibleCount(), len(m.forks)))
 			variable = append(variable, fmt.Sprintf("filter: %q", m.filter))
+		} else if a := m.acquisition; a != nil && a.ExpectedRows > len(m.forks)+m.unreachable {
+			// Say when the list itself is short: forks missing from it can
+			// never be ranked, and nothing else on screen would show it.
+			// Rows dropped as gone were listed, so they do not count as
+			// missing (they get their own "gone" figure below).
+			appendTail(1, fmt.Sprintf("%d of %d forks listed", len(m.forks)+m.unreachable, a.ExpectedRows))
 		} else {
 			appendTail(1, fmt.Sprintf("%d forks", len(m.forks)))
+		}
+		if m.unreachable > 0 {
+			appendTail(1, fmt.Sprintf("%d gone", m.unreachable))
 		}
 	}
 
 	if m.enriching {
 		appendTail(2, fmt.Sprintf("T2: %d/%d", m.enrichDone, m.enrichTotal))
+	}
+	if m.batchResolving {
+		// Chunks resolve with no per-fork progress of their own: show the
+		// chunk count, or a long network reads as a hang.
+		appendTail(2, fmt.Sprintf("divergence batch %d/%d", m.batchChunksDone, m.batchChunksTotal))
 	}
 
 	// Enrichment ceiling. Shown only when it is actually capping something --
@@ -468,6 +528,11 @@ func (m Model) renderStatusBar() string {
 	} else if line := m.embedStatusLine(); line != "" {
 		appendTail(2, line)
 	}
+	// Hierarchy precision is informational: it yields to everything
+	// actionable, like the fork count it sits beside.
+	if seg := m.shortlistStatus(); seg != "" {
+		appendTail(1, seg)
+	}
 	if m.auth.RateLimit > 0 {
 		headroom := m.provider.Headroom()
 		remaining := int(headroom * float64(m.auth.RateLimit))
@@ -477,6 +542,8 @@ func (m Model) renderStatusBar() string {
 		// Keep the authentication warning in the fixed tail: long repository
 		// names and filters are informative, but this warning is actionable.
 		appendTail(6, styles.warn.Render(ctx.Glyph(theme.Warning)+" Unauthenticated"))
+	} else if source := m.auth.CredentialSource(); source != "" {
+		appendTail(6, "Auth: "+source)
 	}
 	marked := 0
 	for _, fork := range m.forks {
@@ -546,7 +613,7 @@ func (m Model) renderStatusBar() string {
 }
 
 func (m *Model) cycleSortColumn() {
-	cols := []string{"heat", "stars", "ahead", "branches", "forks", "pushed"}
+	cols := []string{"heat", pscoreSortCol, "stars", "ahead", "branches", "forks", "pushed", "linear"}
 	for i, c := range cols {
 		if c == m.sortCol {
 			m.sortCol = cols[(i+1)%len(cols)]
@@ -574,14 +641,28 @@ func (m *Model) sortForks() {
 // inferred from sorted output.
 func (m *Model) forkLess() func(i, j int) bool {
 	return func(i, j int) bool {
-		// less and equal are computed separately so ties can be reported as
-		// "neither less nor greater". Deriving the descending case as !less
-		// alone would return true for both (i,j) and (j,i) on a tie, which is
-		// not a strict weak ordering: sort is then free to reorder equal
-		// elements, defeating SliceStable and making the row order that
-		// gatherDuplicateGroups anchors to non-deterministic.
 		var less, equal bool
 		switch m.sortCol {
+		case "linear":
+			// nil sorts below known: the user pressed `s` to see linear forks
+			// first, and a row that hasn't been measured yet shouldn't jump
+			// ahead of one that was.
+			ki, kj := -1, -1
+			if b := m.forks[i].Fork.LinearHistory; b != nil {
+				if *b {
+					ki = 2
+				} else {
+					ki = 1
+				}
+			}
+			if b := m.forks[j].Fork.LinearHistory; b != nil {
+				if *b {
+					kj = 2
+				} else {
+					kj = 1
+				}
+			}
+			less, equal = ki < kj, ki == kj
 		case "heat":
 			a, b := m.forks[i].Heat.Score, m.forks[j].Heat.Score
 			less, equal = a < b, a == b
@@ -616,6 +697,17 @@ func (m *Model) forkLess() func(i, j int) bool {
 			less, equal = a.Before(b), a.Equal(b)
 		case relevanceSortCol:
 			a, b := m.relevanceScore(i), m.relevanceScore(j)
+			less, equal = a < b, a == b
+		case pscoreSortCol:
+			// Unranked rows (nil Rank) take −1 so they sit below every real
+			// P-score in the default descending order.
+			a, b := -1.0, -1.0
+			if r := m.forks[i].Rank; r != nil {
+				a = r.PScore
+			}
+			if r := m.forks[j].Rank; r != nil {
+				b = r.PScore
+			}
 			less, equal = a < b, a == b
 		default:
 			a, b := m.forks[i].Heat.Score, m.forks[j].Heat.Score

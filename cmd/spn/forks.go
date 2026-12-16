@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/agentio"
+	"github.com/svnbjrn/spoon/internal/atlas"
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -22,6 +25,7 @@ import (
 	gh "github.com/svnbjrn/spoon/internal/github"
 	"github.com/svnbjrn/spoon/internal/gitlab"
 	"github.com/svnbjrn/spoon/internal/heat"
+	"github.com/svnbjrn/spoon/internal/pathmatch"
 	"github.com/svnbjrn/spoon/internal/priors"
 	"github.com/svnbjrn/spoon/internal/semantic"
 	"github.com/svnbjrn/spoon/internal/store"
@@ -33,6 +37,13 @@ import (
 // cluster pipeline deterministically. Production code leaves this nil so the
 // built-in embedder runs as usual.
 var embedderHookForTest embed.Embedder
+
+// noLastTouchHookForTest, when non-nil, is called with the value
+// opts.NoLastTouch was set to, right after that decision is made (once per
+// provider-creation site: topic mode and single-repo). Tests use it to
+// observe the --no-tree-commit-info wiring reaching forksops.Options without
+// needing a real *gh.GHProvider fixture. Production code leaves this nil.
+var noLastTouchHookForTest func(bool)
 
 type githubRPMContextKey struct{}
 
@@ -121,6 +132,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 }
 
 type detailOptions struct {
+	changeUnits bool
+	seed        string
 	files       bool
 	commits     bool
 	commitFiles bool
@@ -142,9 +155,15 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	// a new failure mode (missing binary, unreachable merge-base) that the
 	// REST/GraphQL-only branch scan doesn't have. REST stays the default.
 	localBranchScanEnabled := os.Getenv("SPOON_LOCAL_BRANCH_SCAN") == "1"
+	// noTreeCommitInfo is the CLI escape hatch for the tree-commit-info
+	// client (see touchingWantsTreeCommitInfo): it always wins over the
+	// default auto-enable, and is harmless without --touching.
+	noTreeCommitInfo := false
 	csvMode := false
+	var acquisitionReport forge.AcquisitionReport
 	opts := forksops.Options{
-		Now: deps.now,
+		Report: &acquisitionReport,
+		Now:    deps.now,
 		// Default: clustering enabled — the built-in embedder is always
 		// available, so this never blocks on external services.
 		Cluster: forksops.ClusterOptions{
@@ -175,10 +194,11 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	// did not address this knob". Used by OwnerCacheTTL (default 24h)
 	// and topic-mode SiblingSimEnabled (default off).
 	ownerCacheTTLSet := false
-	clusterEpsilonSet := false
 	siblingSimFlagSet := false
 	noSiblingSimFlagSet := false
 	siblingSimModeSet := false
+	shortlistRuleSet := false
+	priorScaleSet := false
 	topicLanesSet := false
 	topicLaneBudgetSet := false
 	for i := 0; i < len(args); i++ {
@@ -193,6 +213,8 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--rpm must be in (0, 900]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			githubRPM = value
+		case "--change-units":
+			details.changeUnits = true
 		case "--files":
 			details.files = true
 		case "--commits":
@@ -216,6 +238,10 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			webDiffEnabled = true
 		case "--local-branch-scan":
 			localBranchScanEnabled = true
+		case "--no-batch-compare":
+			opts.NoBatchCompare = true
+		case "--no-tree-commit-info":
+			noTreeCommitInfo = true
 		case "--tier":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--tier requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -256,6 +282,33 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--shortlist must be a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			opts.ShortlistN = n
+		case "--shortlist-rule":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--shortlist-rule requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			switch args[i] {
+			case forksops.ShortlistRuleExpected, forksops.ShortlistRuleMembership:
+				opts.ShortlistRule = args[i]
+			default:
+				return agentio.NewError(agentio.CodeBadInput, "--shortlist-rule must be expected or membership", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			shortlistRuleSet = true
+		case "--rank-diagnostics":
+			opts.RankDiagnostics = true
+		case "--eb":
+			opts.EB = true
+		case "--prior-scale":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--prior-scale requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			f, err := strconv.ParseFloat(args[i], 64)
+			if err != nil || !(f > 0) || math.IsInf(f, 0) {
+				return agentio.NewError(agentio.CodeBadInput, "--prior-scale must be a positive number", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			opts.PriorScale = f
+			priorScaleSet = true
 		case "--bot-allowlist":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--bot-allowlist requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -299,7 +352,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--cluster-epsilon requires a non-negative number", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			opts.Cluster.Epsilon = f
-			clusterEpsilonSet = true
+			opts.Cluster.EpsilonSet = true
 		case "--cluster-min-size":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--cluster-min-size requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -358,6 +411,12 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--priors: "+perr.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			opts.Priors = spec
+		case "--touching":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--touching requires a path or glob (repeatable)", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			opts.Touching = append(opts.Touching, args[i])
 		case "--query":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--query requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -407,7 +466,61 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			}
 			opts.OwnerCacheTTL = d
 			ownerCacheTTLSet = true
+		case "--network-scope":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--network-scope requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			switch args[i] {
+			case "direct":
+				opts.NetworkScope = "direct"
+			case "all":
+				opts.NetworkScope = "all"
+			default:
+				return agentio.NewError(agentio.CodeBadInput, "--network-scope must be \"direct\" or \"all\"", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+		case "--network-max-nodes":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-nodes requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n <= 0 {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-nodes must be a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			opts.NetworkMaxNodes = n
+		case "--network-max-depth":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-depth requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			d, err := strconv.Atoi(args[i])
+			if err != nil || d < 0 {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-depth must be a non-negative integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			opts.NetworkMaxDepth = d
+		case "--network-max-pages":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-pages requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			p, err := strconv.Atoi(args[i])
+			if err != nil || p <= 0 {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-pages must be a positive integer", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			opts.NetworkMaxPages = p
+		case "--network-max-elapsed":
+			if i+1 >= len(args) {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-elapsed requires a value", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			e, err := time.ParseDuration(args[i])
+			if err != nil || e < 0 {
+				return agentio.NewError(agentio.CodeBadInput, "--network-max-elapsed must be a valid Go duration (e.g. 2m, 5m)", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			opts.NetworkMaxElapsed = e
 		case "--":
+
 			// POSIX flag/positional separator: everything after is positional.
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "missing repository argument after --", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -433,6 +546,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if repo == "" {
 		return agentio.NewError(agentio.CodeBadInput, "missing repository argument", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 	}
+	if details.changeUnits && csvMode {
+		return agentio.NewError(agentio.CodeBadInput, "--change-units requires NDJSON output", "Drop --csv.").Emit(stderr)
+	}
 	if botList != "" {
 		opts.BotAllowlist = map[string]bool{}
 		for _, b := range strings.Split(botList, ",") {
@@ -449,6 +565,35 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	// silent no-op without --commit-files. Reject it rather than accept-and-ignore.
 	if opts.CommitFileBudget > 0 && !opts.CommitFiles {
 		return agentio.NewError(agentio.CodeBadInput, "--commit-file-budget requires --commit-files", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	if shortlistRuleSet && opts.ShortlistN == 0 {
+		return agentio.NewError(agentio.CodeBadInput, "--shortlist-rule requires --shortlist", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	if opts.RankDiagnostics && opts.ShortlistN == 0 {
+		return agentio.NewError(agentio.CodeBadInput, "--rank-diagnostics requires --shortlist", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	if opts.EB && opts.ShortlistN == 0 {
+		return agentio.NewError(agentio.CodeBadInput, "--eb requires --shortlist", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	if priorScaleSet && !opts.EB {
+		return agentio.NewError(agentio.CodeBadInput, "--prior-scale requires --eb", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+	}
+	if len(opts.Touching) > 0 {
+		if _, err := pathmatch.Compile(opts.Touching); err != nil {
+			return agentio.NewError(agentio.CodeBadInput, "--touching: "+err.Error()+" (repo-relative path or glob; ** matches directories)", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		if opts.Tier == 1 {
+			return agentio.NewError(agentio.CodeBadInput, "--touching needs compare data; drop --tier 1", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		if csvMode {
+			return agentio.NewError(agentio.CodeBadInput, "--touching emits NDJSON only; drop --csv", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		}
+		opts.TouchReport = &forksops.TouchSummary{}
+	}
+	treeCommitInfoEnabled := touchingWantsTreeCommitInfo(opts.Touching, noTreeCommitInfo)
+	var rankReport forksops.RankReport
+	if opts.ShortlistN > 0 {
+		opts.RankReport = &rankReport
 	}
 	if siblingSimModeSet {
 		if noSiblingSimFlagSet {
@@ -470,6 +615,21 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	// refresh path stays intact.
 	if !ownerCacheTTLSet && !opts.Refresh {
 		opts.OwnerCacheTTL = 24 * time.Hour
+	}
+
+	// Default the network traversal caps to their planned values when not explicitly set.
+	// The zero-value check covers both "never mentioned" and "set to 0 explicitly".
+	if opts.NetworkMaxNodes == 0 {
+		opts.NetworkMaxNodes = 5000
+	}
+	if opts.NetworkMaxDepth == 0 {
+		opts.NetworkMaxDepth = 3
+	}
+	if opts.NetworkMaxPages == 0 {
+		opts.NetworkMaxPages = 200
+	}
+	if opts.NetworkMaxElapsed == 0 {
+		opts.NetworkMaxElapsed = 2 * time.Minute
 	}
 
 	// fastembed is the only embedder and runs by default: it powers
@@ -507,9 +667,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		}
 	}
 	// Only fill the backend default when the user did not set epsilon: a struct
-	// zero and an explicit --cluster-epsilon 0 (force singleton clusters) are
+	// zero and an explicit --cluster-epsilon 0 (zero distance cutoff) are
 	// otherwise indistinguishable, and the latter was silently overwritten.
-	if !clusterEpsilonSet {
+	if !opts.Cluster.EpsilonSet {
 		if fastembedActive {
 			opts.Cluster.Epsilon = 0.35
 		} else {
@@ -547,10 +707,16 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	// only structured ClusterSkip warnings are emitted on stderr via
 	// emitClusterWarning. The discard is intentional — do not wire stderr
 	// here, prose log lines would interleave with the agent envelopes.
-	// SPOON_DEBUG=1 overrides for troubleshooting.
+	// SPOON_DEBUG=1 overrides for troubleshooting. It also raises the
+	// stdlib log/slog default logger to Debug on stderr, so the
+	// halving/drop/last-touch slog.Debug lines in internal/github and
+	// internal/forksops (previously discarded -- nothing ever called
+	// slog.SetDefault) become observable alongside the [triage]/[touching]
+	// prose lines.
 	opts.Logger = debugDataLogger(io.Discard)
 	if os.Getenv("SPOON_DEBUG") == "1" {
 		opts.Logger = debugDataLogger(stderr)
+		slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	}
 	// Auto-budget reserve is on by default (stop enriching before the rate
 	// window is drained, marking the rest degraded). SPOON_NO_RESERVE=1 opts out
@@ -629,6 +795,13 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		}
 		enableWebDiffIfRequested(provider, webDiffEnabled)
 		enableLocalBranchScanIfRequested(provider, localBranchScanEnabled)
+		// One provider is shared by every repo topic mode evaluates, so this
+		// decision is made once here rather than per repo; opts (passed by
+		// value into each streamAndEmit call below) carries it to all of them.
+		opts.NoLastTouch = !enableTreeCommitInfoIfRequested(provider, treeCommitInfoEnabled)
+		if noLastTouchHookForTest != nil {
+			noLastTouchHookForTest(opts.NoLastTouch)
+		}
 		parsedLanes, perr := topics.ParseLanes(topicLanesRaw)
 		if perr != nil {
 			return agentio.NewError(agentio.CodeBadInput, perr.Error(),
@@ -678,7 +851,12 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	}
 	enableWebDiffIfRequested(provider, webDiffEnabled)
 	enableLocalBranchScanIfRequested(provider, localBranchScanEnabled)
+	opts.NoLastTouch = !enableTreeCommitInfoIfRequested(provider, treeCommitInfoEnabled)
+	if noLastTouchHookForTest != nil {
+		noLastTouchHookForTest(opts.NoLastTouch)
+	}
 	owner, name := splitRepoArg(repoArg)
+	details.seed = repoArg
 	warnDuplicateIdentityFor(provider, stderr)
 	if owner == "" || name == "" {
 		return agentio.NewError(agentio.CodeBadInput, "invalid repo: "+repo, agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -690,8 +868,21 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		}
 	}
 	opts.CachedT2 = storeCachedT2(ctx, db, auth, owner, name, opts.Refresh)
+	// CompareReport is allocated fresh here rather than shared like
+	// TouchReport (set once, above): stream.go sets its BatchError field
+	// only on failure and never clears it, so one struct reused across
+	// topic mode's per-repo streamAndEmit calls would leak a prior repo's
+	// batch error into a later repo whose batch succeeded. Tier 1 never
+	// compares, so leave it nil there -- emitCompareSummary's nil check
+	// then skips the envelope instead of printing an all-zero report.
+	if opts.Tier != 1 {
+		opts.CompareReport = &forksops.CompareSummary{}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if opts.Report != nil {
+		*opts.Report = forge.AcquisitionReport{}
+	}
 	ch, streamErr := forksops.Stream(ctx, provider, owner, name, opts)
 	if streamErr != nil {
 		var rejected *gh.AllBackendsRejectedError
@@ -717,6 +908,11 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if csvMode {
 		code := emitForksCSV(ctx, db, auth, owner, name, semanticModelID, stdout, stderr, ch)
 		if code == 0 {
+			emitAcquisitionReport(stderr, opts.Report)
+			emitRankReport(stderr, opts.RankReport)
+			// compare_summary is independent of --touching (rejected under
+			// --csv above), so it belongs beside the other CSV-path reports.
+			emitCompareSummary(stderr, opts.CompareReport)
 			// CSV scans persist documents too; index them like the NDJSON path.
 			emitSemanticIndexWarning(ctx, db, searchEmbedders, stderr)
 		}
@@ -745,6 +941,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		if r.CommitFilesSkip != nil {
 			emitStageSkipWarning(stderr, r.CommitFilesSkip)
 		}
+		persistSnapshotBestEffort(ctx, db, auth, owner, name, semanticModelID, r, &storeWarned, &truncWarned, stderr)
 		if r.Err != nil {
 			_ = emitPerForkError(stderr, r.Err)
 			continue
@@ -753,7 +950,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		if r.BudgetSkip != nil {
 			degraded++
 		}
-		persistSnapshotBestEffort(ctx, db, auth, owner, name, semanticModelID, r, &storeWarned, &truncWarned, stderr)
+		if !shouldEmitFork(opts, r) {
+			continue
+		}
 		if err := emitForkRecord(stdout, r, details, ""); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
@@ -765,6 +964,10 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			"remediation": "Re-run after the rate window resets to backfill (cached compares resume), or set SPOON_NO_RESERVE=1 to drain the full budget.",
 		}})
 	}
+	emitAcquisitionReport(stderr, opts.Report)
+	emitRankReport(stderr, opts.RankReport)
+	emitTouchReport(stderr, opts.TouchReport)
+	emitCompareSummary(stderr, opts.CompareReport)
 	emitSemanticIndexWarning(ctx, db, searchEmbedders, stderr)
 	return 0
 }
@@ -782,7 +985,8 @@ func storeCachedT2(ctx context.Context, db *store.Store, auth forge.AuthInfo, ow
 	if host == "" {
 		host = forge.DefaultHost(auth.Provider)
 	}
-	snap, err := db.LoadRepoSnapshot(ctx, auth.Provider.String(), host, owner, name)
+	snap, err := db.LoadRepoSnapshotExact(ctx, auth.Provider.String(), host, owner, name,
+		auth.APIVersion, auth.AuthMode, auth.AuthScopeID)
 	if err != nil || snap == nil {
 		return nil
 	}
@@ -803,21 +1007,39 @@ func persistForkSnapshot(ctx context.Context, db *store.Store, auth forge.AuthIn
 	}
 	snapshot := store.Snapshot{
 		Repo: store.RepoRecord{
-			Provider: auth.Provider.String(), Host: host, Owner: owner, Name: name,
-			FirstSeen: firstSeen, LastSeen: now,
+			Provider:          auth.Provider.String(),
+			Host:              host,
+			Owner:             owner,
+			Name:              name,
+			FirstSeen:         firstSeen,
+			LastSeen:          now,
+			APIVersion:        auth.APIVersion,
+			AcquisitionMethod: auth.AuthMode,
+			AuthScopeID:       auth.AuthScopeID,
 		},
 		Fork: store.ForkRecord{
 			ForgeID: r.Fork.ID, Owner: r.Fork.Owner, Name: r.Fork.Name, URL: r.Fork.URL,
 			Description: r.Fork.Description, Language: r.Fork.Language, Topics: r.Fork.Topics,
 			Stars: r.Fork.Stars, PushedAt: r.Fork.PushedAt, Heat: r.Heat.Score,
 			Tier: r.Heat.Tier, UpdatedAt: now,
+			// Linear-history scalars lifted from r.Fork so the CLI upsert
+			// writes the same columns the TUI sweep produces.
+			MergeCommits:         r.Fork.MergeCommits,
+			MergeCommitTruncated: r.Fork.MergeCommitTruncated,
 		},
 		// Full-fidelity halves: T1 makes the fork reusable as a listing entry
 		// (t1_json), T2 preserves the triage scalars alongside the relational
 		// compare rows so later runs can serve the compare from the store.
-		T1: &r.Fork,
+		T1:           &r.Fork,
+		T2Invalidate: r.T2Invalidated,
 	}
-	if r.T2 != nil && !r.T2FromCache {
+	if r.T2FromCache && r.T2BehindRefreshed {
+		snapshot.T2Refresh = r.T2
+	}
+	// r.T2FilesUnfetched marks a T2 synthesised by the last-touch skip stage:
+	// scalars only, no file diffs or commits fetched. Persisting it would
+	// replace any previously stored full compare with an incomplete one.
+	if r.T2 != nil && !r.T2FromCache && !r.T2FilesUnfetched {
 		// T2 was fetched live: its compare/commit data is authoritative and
 		// replaces any stored rows. A degraded scan (r.T2 == nil) leaves
 		// T2Present false so UpsertSnapshot preserves previously stored
@@ -835,13 +1057,13 @@ func persistForkSnapshot(ctx context.Context, db *store.Store, auth forge.AuthIn
 				AuthorEmail: commit.AuthorEmail, CommittedAt: commit.Timestamp, Files: storeFiles(commit.Files),
 			})
 		}
-		if modelID != "" {
+		if modelID != "" || r.T2Invalidated != nil {
 			repoKey := store.RepoKey(snapshot.Repo.Provider, snapshot.Repo.Host, owner, name)
 			forkKey := store.ForkKey(repoKey, r.Fork.ID)
 			snapshot.Document, diffTruncated = semantic.BuildDocument(forkKey, r.Fork, r.T2)
 		}
-	} else if modelID != "" && r.T2 == nil {
-		// No compare at all: the T1-only document still indexes the fork.
+	} else if (r.T2 == nil && modelID != "") || r.T2Invalidated != nil {
+		// Synthetic T2 cannot replace invalidated evidence; only T1 is safe to index.
 		repoKey := store.RepoKey(snapshot.Repo.Provider, snapshot.Repo.Host, owner, name)
 		forkKey := store.ForkKey(repoKey, r.Fork.ID)
 		snapshot.Document, diffTruncated = semantic.BuildDocument(forkKey, r.Fork, nil)
@@ -870,6 +1092,44 @@ func enableLocalBranchScanIfRequested(provider forge.Forge, enabled bool) {
 	if ghp, ok := provider.(*gh.GHProvider); ok && ghp.Client() != nil {
 		ghp.Client().EnableLocalBranchScan()
 	}
+}
+
+// touchingWantsTreeCommitInfo reports whether the anonymous, best-effort
+// tree-commit-info client should be turned on for this run: --touching was
+// used, every pattern is pathmatch.IsLiteral (a wildcard can match many
+// paths, so there is no single upstream commit to prove a fork never
+// touched -- mirrors newLastTouchGate's own precondition), and
+// --no-tree-commit-info was not passed. Extracted as a pure function so it
+// is unit-testable without any CLI or provider plumbing.
+func touchingWantsTreeCommitInfo(touching []string, noTreeCommitInfo bool) bool {
+	if len(touching) == 0 || noTreeCommitInfo {
+		return false
+	}
+	for _, p := range touching {
+		if !pathmatch.IsLiteral(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// enableTreeCommitInfoIfRequested turns on the anonymous, best-effort
+// tree-commit-info lookup (see touchingWantsTreeCommitInfo) for GitHub
+// providers, and reports whether it actually did. Non-GitHub forges have no
+// equivalent and are left alone (reported as not enabled). This return value
+// is the single source of truth for opts.NoLastTouch: a caller sets
+// NoLastTouch to its negation so forksops.Stream never builds the
+// last-touch gate when the client it would depend on was not turned on here.
+func enableTreeCommitInfoIfRequested(provider forge.Forge, enabled bool) bool {
+	if !enabled {
+		return false
+	}
+	ghp, ok := provider.(*gh.GHProvider)
+	if !ok || ghp.Client() == nil {
+		return false
+	}
+	ghp.Client().EnableTreeCommitInfo()
+	return true
 }
 
 // warnDuplicateIdentityFor emits the duplicate-token warning for GitHub
@@ -1024,7 +1284,7 @@ func resolveVoyageEmbedder(ctx context.Context, disable bool, cache embed.Respon
 // one structured warning per run (via warned) so a persistent write failure
 // can't flood stderr.
 func persistSnapshotBestEffort(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name, modelID string, r forksops.Result, warned, truncWarned *bool, stderr io.Writer) {
-	if db == nil {
+	if db == nil || (r.Err != nil && r.T2Invalidated == nil) {
 		return
 	}
 	diffTruncated, err := persistForkSnapshot(ctx, db, auth, owner, name, modelID, r)
@@ -1093,6 +1353,41 @@ func forkToJSON(r forksops.Result) map[string]any {
 	return forkToJSONDetailed(r, detailOptions{})
 }
 
+func changeUnits(r forksops.Result, seed string) map[string]any {
+	result := atlas.Result{Units: []atlas.Unit{}}
+	root := r.Lineage.NetworkRoot
+	if root == "" {
+		root = r.Fork.SourceFullPath
+	}
+	out := map[string]any{"version": "v0", "seed": seed, "upstream": root, "fork": r.Fork.ID}
+	t := r.T2
+	if t == nil || !t.Performed {
+		result.Unknown = append(result.Unknown, atlas.Gap{Reason: "comparison unavailable"})
+	} else {
+		out["branch"], out["base"], out["head"] = t.ComparedBranch, t.BaseSHA, t.HeadSHA
+		if r.T2FilesUnfetched || len(t.Diffs) == 0 && (t.TotalAdditions > 0 || t.TotalDeletions > 0) {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file evidence unavailable"})
+		} else {
+			result = atlas.Slice(t.Diffs)
+		}
+		if t.IsFilesTruncated() {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file list truncated"})
+		}
+		if t.PatchSkipReason != "" {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: t.PatchSkipReason})
+		}
+		if t.HeadSHA == "" || t.BaseSHA == "" || t.ComparedBranch == "" || root == "" || r.Fork.ID == "" {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "incomplete comparison identity"})
+		}
+	}
+	out["units"] = result.Units
+	out["complete"] = len(result.Unknown) == 0
+	if len(result.Unknown) > 0 {
+		out["unknown"] = result.Unknown
+	}
+	return out
+}
+
 func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any {
 	out := map[string]any{
 		"id":          r.Fork.ID,
@@ -1109,9 +1404,54 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 		"visibility":  visibilityToJSON(r),
 		"momentum":    momentumToJSON(r.Momentum),
 	}
+	if details.changeUnits {
+		out["changeUnits"] = changeUnits(r, details.seed)
+	}
 	if r.QueryMethod != "" {
 		out["queryScore"] = r.QueryScore
 		out["queryMethod"] = r.QueryMethod
+	}
+	// Lineage describes the fork's position in the fork network tree.
+	// Emit when any lineage field is known: depth>0 (a known hop from the
+	// root) or any of the path strings set. Omit-when-unknown avoids
+	// fabricating fields the provider did not return (REST has no parent
+	// data and must not emit guessed values).
+	if r.Lineage.DepthFromRoot > 0 || r.Lineage.NetworkRoot != "" || r.Lineage.DirectParent != "" {
+		out["lineage"] = map[string]any{
+			"networkRoot":   r.Lineage.NetworkRoot,
+			"directParent":  r.Lineage.DirectParent,
+			"depthFromRoot": r.Lineage.DepthFromRoot,
+		}
+	}
+	// Linear-history fields. linearHistory itself stays nil when the
+	// provider never computed it (the three-state semantics matter for
+	// downstream tools). The scalar count and the raw vector ride only
+	// when known; the truncate flag is meaningful only when we have a
+	// boolean result, so it rides the same conditional.
+	if r.Fork.LinearHistory != nil {
+		out["linearHistory"] = *r.Fork.LinearHistory
+		out["mergeCommits"] = r.Fork.MergeCommits
+		if r.Fork.MergeCommitHistory != nil {
+			out["mergeCommitHistory"] = r.Fork.MergeCommitHistory
+		}
+		out["mergeCommitTruncated"] = r.Fork.MergeCommitTruncated
+	}
+
+	// Coverage reports how completely the fork list covers the network.
+	// Emit when either count is known (non-zero from GraphQL); a known
+	// zero unresolved gap (e.g. direct=whole=5) is still emitted. The
+	// REST path leaves both at zero and produces no entry.
+	if r.Coverage.DirectTotalCount > 0 || r.Coverage.WholeNetworkForkCount > 0 {
+		out["coverage"] = map[string]any{
+			"directTotalCount":      r.Coverage.DirectTotalCount,
+			"wholeNetworkForkCount": r.Coverage.WholeNetworkForkCount,
+			"unresolved":            r.Coverage.Unresolved,
+		}
+	}
+	// ownerEvidence is the owner sample behind the fork_farmer penalty.
+	// A nil profile means the fetch was skipped or failed, so no block.
+	if r.Fork.OwnerProfile != nil {
+		out["ownerEvidence"] = ownerEvidenceToJSON(r.Fork.OwnerProfile)
 	}
 	// priorScore/priorReasons are emitted only when --priors ran (a match
 	// scored > 0, or a deny-only match left reasons). NDJSON-only, like
@@ -1120,15 +1460,28 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 		out["priorScore"] = r.PriorScore
 		out["priorReasons"] = r.PriorReasons
 	}
+	if r.Touching != nil {
+		out["touching"] = touchingToJSON(*r.Touching)
+	}
 	if r.Heat.Category != "" {
 		out["category"] = r.Heat.Category
 		out["categoryScore"] = r.Heat.CategoryScore
 	}
 	if r.T2 != nil {
 		t2 := map[string]any{
-			"ahead":  r.T2.AheadCount,
-			"behind": r.T2.BehindCount,
-			"mna":    r.T2.MNA,
+			"ahead":           r.T2.AheadCount,
+			"behind":          r.T2.BehindCount,
+			"mna":             r.T2.MNA,
+			"files_truncated": r.T2.IsFilesTruncated(),
+		}
+		if r.T2.CompareSource != "" {
+			t2["source"] = r.T2.CompareSource
+		}
+		if r.T2FilesUnfetched {
+			t2["files_unfetched"] = true
+		}
+		if r.T2.FilesTruncatedReason != "" {
+			t2["files_truncated_reason"] = r.T2.FilesTruncatedReason
 		}
 		if details.files {
 			t2["files"] = fileDiffsToJSON(r.T2.Diffs)
@@ -1195,6 +1548,26 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 	if r.ExpectedRank > 0 {
 		out["expectedRank"] = r.ExpectedRank
 		out["rankConfidence"] = r.RankConfidence
+	}
+	// Full rank summary over the same pool (P-score = SUCRA, P(rank ≤ k),
+	// P(rank = 1), 95% rank interval). Emitted only when Stream computed it.
+	if r.Rank != nil {
+		out["pScore"] = r.Rank.PScore
+		out["pTopK"] = r.Rank.PTopK
+		out["pFirst"] = r.Rank.PFirst
+		out["rankLo"] = r.Rank.Lo
+		out["rankHi"] = r.Rank.Hi
+		out["tieBand"] = r.Rank.TieBand
+		if r.Rank.PothResidual != nil {
+			out["pothResidual"] = nanToNil(*r.Rank.PothResidual)
+		}
+	}
+	if r.EB != nil {
+		out["ebTheta"] = r.EB.Theta
+		out["ebSigma"] = r.EB.PostSigma
+		out["ebResidual"] = r.EB.Residual
+		out["ebLeverage"] = r.EB.Leverage
+		out["ebFlag"] = r.EB.Flag
 	}
 	// Components is populated by the v2 scoring path (forksops uses
 	// Scorer.ScoreRaw). Emit when present so downstream agents can inspect
@@ -1280,6 +1653,29 @@ func degradedToJSON(r forksops.Result) []map[string]any {
 	return out
 }
 
+func touchingToJSON(t forksops.TouchMatch) map[string]any {
+	out := map[string]any{"status": string(t.Status), "partial": t.Partial}
+	if t.Reason != "" {
+		out["reason"] = t.Reason
+	}
+	if t.Status == forksops.TouchMatched {
+		out["impact"] = t.Impact
+		out["centrality_method"] = t.CentralityMethod
+	}
+	if len(t.Files) > 0 {
+		files := make([]map[string]any, 0, len(t.Files))
+		for _, f := range t.Files {
+			files = append(files, map[string]any{
+				"path": f.Path, "previousPath": f.PreviousPath, "status": f.Status,
+				"additions": f.Additions, "deletions": f.Deletions, "pattern": f.Pattern,
+				"centrality": f.Centrality,
+			})
+		}
+		out["files"] = files
+	}
+	return out
+}
+
 func momentumToJSON(momentum forksops.MomentumInfo) map[string]any {
 	if momentum.Status == "" {
 		momentum.Status = forksops.MomentumUnknown
@@ -1300,6 +1696,7 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 		"t2_ahead", "t2_behind", "t2_mna",
 		"t3_contributors", "t3_commit_span_days",
 		"cluster_name", "cluster_score",
+		"expected_rank", "p_score", "p_top_k", "p_first", "rank_lo", "rank_hi",
 	}
 	if err := w.writeRecord(header); err != nil {
 		return agentio.NewError(agentio.CodeInternal, "write csv header: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
@@ -1319,6 +1716,7 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 		if r.SiblingSimSkip != nil {
 			emitStageSkipWarning(stderr, r.SiblingSimSkip)
 		}
+		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, &storeWarned, &truncWarned, stderr)
 		if r.Err != nil {
 			_ = agentio.WriteNDJSON(stderr, map[string]any{
 				"error": map[string]any{
@@ -1329,7 +1727,6 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 			})
 			continue
 		}
-		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, &storeWarned, &truncWarned, stderr)
 		if err := w.writeRecord(forkToCSVRow(r)); err != nil {
 			return agentio.NewError(agentio.CodeInternal, "write csv row: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
@@ -1357,6 +1754,15 @@ func forkToCSVRow(r forksops.Result) []string {
 		clusterName = r.Heat.ClusterLabel
 		clusterScore = strconv.FormatFloat(r.Heat.NoveltyScore, 'f', 3, 64)
 	}
+	expectedRank, pScore, pTopK, pFirst, rankLo, rankHi := "", "", "", "", "", ""
+	if r.Rank != nil {
+		expectedRank = strconv.FormatFloat(r.Rank.ExpectedRank, 'f', 3, 64)
+		pScore = strconv.FormatFloat(r.Rank.PScore, 'f', 4, 64)
+		pTopK = strconv.FormatFloat(r.Rank.PTopK, 'f', 4, 64)
+		pFirst = strconv.FormatFloat(r.Rank.PFirst, 'f', 4, 64)
+		rankLo = strconv.Itoa(r.Rank.Lo)
+		rankHi = strconv.Itoa(r.Rank.Hi)
+	}
 	return []string{
 		r.Fork.ID,
 		r.Fork.Owner,
@@ -1376,6 +1782,12 @@ func forkToCSVRow(r forksops.Result) []string {
 		t3Span,
 		clusterName,
 		clusterScore,
+		expectedRank,
+		pScore,
+		pTopK,
+		pFirst,
+		rankLo,
+		rankHi,
 	}
 }
 
@@ -1400,6 +1812,119 @@ func emitStageSkipWarning(stderr io.Writer, skip *forksops.StageSkip) {
 		},
 	}
 	_ = agentio.WriteNDJSON(stderr, envelope)
+}
+
+// emitAcquisitionReport writes one terminal metadata envelope after a Stream
+// channel has closed. It never writes to stdout and silently ignores providers
+// that omit the optional terminal report.
+// emitRankReport writes the shortlist pool summary to stderr as a
+// rank_report info envelope. Nil report (no --shortlist) emits nothing. NaN
+// POTH values (pool or shortlist below the POTH minimum) are emitted as null.
+func emitRankReport(stderr io.Writer, report *forksops.RankReport) {
+	if report == nil || report.PoolSize == 0 {
+		return
+	}
+	details := map[string]any{
+		"poolSize":      report.PoolSize,
+		"nonzeroPool":   report.NonzeroPool,
+		"shortlistN":    report.ShortlistN,
+		"shortlistRule": report.ShortlistRule,
+		"poth":          nanToNil(report.POTH),
+		"cpothK":        nanToNil(report.CPOTHk),
+	}
+	summary := fmt.Sprintf("ranked %d forks (%d with heat > 0); shortlist %d by %s; POTH %s, cPOTH_k %s",
+		report.PoolSize, report.NonzeroPool, report.ShortlistN, report.ShortlistRule,
+		fmtProb(report.POTH), fmtProb(report.CPOTHk))
+	if report.EBRegime != "" {
+		details["ebRegime"] = report.EBRegime
+		details["ebPool"] = report.EBPool
+		details["tauHat"] = report.TauHat
+		details["ebMean"] = report.EBMean
+		details["priorScale"] = report.PriorScale
+		details["dBarOverK"] = report.DBarOverK
+		details["pD"] = report.PD
+		switch report.EBRegime {
+		case forksops.EBRegimeInsufficient:
+			summary += fmt.Sprintf("; EB skipped: only %d forks with heat > 0 (need %d)", report.EBPool, 3)
+		case forksops.EBRegimePooled:
+			summary += "; EB skipped: no heterogeneity beyond measurement noise (tau_hat = 0) — ranking unchanged"
+		case forksops.EBRegimeClamped:
+			summary += fmt.Sprintf("; EB applied with tau_hat clamped to %.2f (prior scale %.2f), D_bar/k %.2f", report.TauHat, report.PriorScale, report.DBarOverK)
+		default:
+			summary += fmt.Sprintf("; EB applied: tau_hat %.2f, mean %.2f, D_bar/k %.2f", report.TauHat, report.EBMean, report.DBarOverK)
+		}
+	}
+	_ = agentio.WriteNDJSON(stderr, map[string]any{"info": map[string]any{
+		"code":    "rank_report",
+		"message": summary,
+		"details": details,
+	}})
+}
+
+func emitTouchReport(stderr io.Writer, s *forksops.TouchSummary) {
+	if s == nil {
+		return
+	}
+	_ = agentio.WriteNDJSON(stderr, map[string]any{"touching": map[string]any{
+		"matched": s.Matched, "partial": s.Partial, "unmatched": s.Unmatched,
+		"unknown": s.Unknown, "never_pushed": s.NeverPushed, "centrality_method": s.CentralityMethod,
+		"last_touch": map[string]any{
+			"gated": s.LastTouchGated, "looked_up": s.LastTouchLookedUp, "skipped": s.LastTouchSkipped,
+			"mismatch": s.LastTouchMismatch, "unavailable": s.LastTouchUnavailable,
+		},
+		"note": "unknown = no usable compare (rate reserve, 404, or cached rows missing); re-run to backfill. never_pushed = pushed_at <= created_at, compared last.",
+	}})
+}
+
+// emitCompareSummary writes the compare_summary NDJSON envelope on stderr,
+// tallying how each eligible fork's T2 compare was obtained during the run:
+// served from the store cache, synthesised from the pre-dispatch GraphQL
+// batch, fetched live over REST, completed by the unbounded .diff fallback,
+// or skipped by the --touching last-touch proof. Mirrors emitTouchReport's
+// shape and nil-handling: s is nil for a tier-1 run (no compares at all) or
+// a caller that never wired Options.CompareReport, and nothing is emitted.
+func emitCompareSummary(stderr io.Writer, s *forksops.CompareSummary) {
+	if s == nil {
+		return
+	}
+	envelope := map[string]any{
+		"cached": s.Cached, "graphql_batch": s.Batch, "rest": s.REST,
+		"diff_fallback": s.DiffFallback, "last_touch_skipped": s.LastTouchSkipped,
+		"batch_queries": s.BatchQueries, "batch_cost": s.BatchCost,
+	}
+	if s.BatchError != "" {
+		envelope["batch_error"] = s.BatchError
+	}
+	_ = agentio.WriteNDJSON(stderr, map[string]any{"compare_summary": envelope})
+}
+
+// nanToNil maps NaN to nil so JSON encoding never fails on an undefined
+// statistic.
+func nanToNil(v float64) any {
+	if math.IsNaN(v) {
+		return nil
+	}
+	return v
+}
+
+func fmtProb(v float64) string {
+	if math.IsNaN(v) {
+		return "n/a"
+	}
+	return strconv.FormatFloat(v, 'f', 3, 64)
+}
+
+func emitAcquisitionReport(stderr io.Writer, report *forge.AcquisitionReport) {
+	if report == nil || report.Method == "" {
+		return
+	}
+	summary := fmt.Sprintf("%s acquisition via %s; %d unique forks across %d pages",
+		report.Method, strings.Join(report.FallbackChain, "/"), report.UniqueRows, report.Pages)
+	_ = agentio.WriteNDJSON(stderr, map[string]any{"info": map[string]any{
+		"code":    "acquisition_report",
+		"message": summary,
+		"details": report,
+	}})
 }
 
 // emitClusterWarning writes a structured warning to stderr (one JSON object
@@ -1452,11 +1977,20 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		}
 	}
 	opts.CachedT2 = storeCachedT2(ctx, db, auth, owner, name, opts.Refresh)
+	// Fresh per call, not shared -- see the doForksListWithDeps call site's
+	// comment on why a reused CompareSummary would leak BatchError across
+	// topic mode's repos.
+	if opts.Tier != 1 {
+		opts.CompareReport = &forksops.CompareSummary{}
+	}
 	// Cancel on any early return so the background goroutine spawned by
 	// forksops.Stream doesn't keep consuming API rate limit after we stop
 	// draining ch (e.g. a stdout write failure below).
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if opts.Report != nil {
+		*opts.Report = forge.AcquisitionReport{}
+	}
 	ch, streamErr := forksops.Stream(ctx, provider, owner, name, opts)
 	if streamErr != nil {
 		var rejected *gh.AllBackendsRejectedError
@@ -1505,6 +2039,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		if r.CommitFilesSkip != nil {
 			emitStageSkipWarning(stderr, r.CommitFilesSkip)
 		}
+		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, &storeWarned, &truncWarned, stderr)
 		if r.Err != nil {
 			_ = emitTopicPerForkError(stderr, r.Err)
 			continue
@@ -1513,7 +2048,9 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		if r.BudgetSkip != nil {
 			degraded++
 		}
-		persistSnapshotBestEffort(ctx, db, auth, owner, name, modelID, r, &storeWarned, &truncWarned, stderr)
+		if !shouldEmitFork(opts, r) {
+			continue
+		}
 		if err := emitForkRecord(stdout, r, details, upstream); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
@@ -1527,7 +2064,22 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 			},
 		})
 	}
+	emitAcquisitionReport(stderr, opts.Report)
+	emitRankReport(stderr, opts.RankReport)
+	emitTouchReport(stderr, opts.TouchReport)
+	emitCompareSummary(stderr, opts.CompareReport)
 	return 0
+}
+
+// shouldEmitFork applies the --touching output filter. It runs after the
+// snapshot is persisted so a live compare for an unmatched fork is never
+// thrown away: the next --touching run with another pattern reads it from
+// the store.
+func shouldEmitFork(opts forksops.Options, r forksops.Result) bool {
+	if len(opts.Touching) == 0 {
+		return true
+	}
+	return r.Touching.Emit()
 }
 
 // forkToJSONUpstream is forkToJSON plus an optional upstream tag (topic mode).
@@ -1554,6 +2106,9 @@ func emitTopicPerForkError(stderr io.Writer, e *forksops.Error) error {
 }
 
 func forkToJSONDetailedUpstream(r forksops.Result, details detailOptions, upstream string) map[string]any {
+	if upstream != "" {
+		details.seed = upstream
+	}
 	out := forkToJSONDetailed(r, details)
 	if upstream != "" {
 		out["upstream"] = upstream

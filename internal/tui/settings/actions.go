@@ -20,13 +20,14 @@ import (
 type ActionID string
 
 const (
-	ActionProviderProbe  ActionID = "provider-probe"
-	ActionStoreCheck     ActionID = "store-check"
-	ActionFastEmbedCheck ActionID = "fastembed-check"
-	ActionVoyageStatus   ActionID = "voyage-status"
-	ActionRewriteReadme  ActionID = "rewrite-readme"
-	ActionCopyConfigPath ActionID = "copy-config-path"
-	ActionSave           ActionID = "save"
+	ActionProviderProbe    ActionID = "provider-probe"
+	ActionStoreCheck       ActionID = "store-check"
+	ActionFastEmbedCheck   ActionID = "fastembed-check"
+	ActionVoyageStatus     ActionID = "voyage-status"
+	ActionRewriteReadme    ActionID = "rewrite-readme"
+	ActionCopyConfigPath   ActionID = "copy-config-path"
+	ActionSave             ActionID = "save"
+	ActionFastEmbedInstall ActionID = "fastembed-install"
 )
 
 type Action struct {
@@ -56,8 +57,9 @@ type ActionDeps struct {
 	// VoyageStatus receives a client pinned to this action's fail-closed
 	// transport. Status resolution remains local; a future HTTP addition cannot
 	// accidentally fall back to http.DefaultTransport.
-	VoyageStatus  func(context.Context, config.EffectiveConfig, embed.ResponseCache, map[string]string, *http.Client) (embed.VoyageConfig, bool, error)
-	HTTPTransport http.RoundTripper
+	VoyageStatus       func(context.Context, config.EffectiveConfig, embed.ResponseCache, map[string]string, *http.Client) (embed.VoyageConfig, bool, error)
+	HTTPTransport      http.RoundTripper
+	ProvisionFastEmbed func(context.Context, string, string) error
 }
 
 func (d ActionDeps) normalized() ActionDeps {
@@ -69,6 +71,9 @@ func (d ActionDeps) normalized() ActionDeps {
 	}
 	if d.HTTPTransport == nil {
 		d.HTTPTransport = setupcheck.DenyHTTPTransport{}
+	}
+	if d.ProvisionFastEmbed == nil {
+		d.ProvisionFastEmbed = embed.ProvisionFastEmbedModel
 	}
 	if d.VoyageStatus == nil {
 		d.VoyageStatus = func(ctx context.Context, effective config.EffectiveConfig, cache embed.ResponseCache, environment map[string]string, client *http.Client) (embed.VoyageConfig, bool, error) {
@@ -153,6 +158,9 @@ func runActionWithDeps(id ActionID, m *Model, deps ActionDeps) (string, error) {
 			return "", err
 		}
 		if result.Ready {
+			if source := result.Auth.CredentialSource(); source != "" {
+				return fmt.Sprintf("%s provider credentials configured via %s (no HTTP request made)", result.Provider.String(), source), nil
+			}
 			return fmt.Sprintf("%s provider credentials configured (no HTTP request made)", result.Provider.String()), nil
 		}
 		return fmt.Sprintf("%s provider credentials not configured (no HTTP request made)", result.Provider.String()), nil
@@ -197,7 +205,29 @@ func runActionWithDeps(id ActionID, m *Model, deps ActionDeps) (string, error) {
 		if err := deps.Save(m.Path, m.Config); err != nil {
 			return "", err
 		}
+		if cause := m.Config.SecretCleanupError(); cause != nil {
+			return "saved; warning: " + cause.Error(), nil
+		}
 		return "saved", nil
+	case ActionFastEmbedInstall:
+		if m.Config == nil {
+			return "", fmt.Errorf("configuration layer is disabled")
+		}
+		model := m.pendingInstall
+		if model == "" {
+			return "", fmt.Errorf("no FastEmbed model to install")
+		}
+		if err := deps.ProvisionFastEmbed(context.Background(), m.fastEmbedCacheDir(), model); err != nil {
+			return "", err
+		}
+		if m.pendingCandidate != nil {
+			*m.Config = *m.pendingCandidate
+			m.refreshEffective()
+		}
+		m.pendingInstall = ""
+		m.pendingCandidate = nil
+		m.pending = Field{}
+		return "Installed " + model + "; press s to save", nil
 	default:
 		return "", fmt.Errorf("unknown settings action %q", id)
 	}
@@ -273,22 +303,6 @@ func voyageDiagnosticForModel(m *Model, deps ActionDeps) (string, error) {
 		return "Voyage inactive despite a " + diagnosis.Label, diagnosis.Err
 	}
 	return "Voyage inactive: " + diagnosis.Summary, diagnosis.Err
-}
-
-func voyageDiagnostic(cfg *config.Config, cache embed.ResponseCache) (string, error) {
-	var voyage config.VoyageConfig
-	if cfg == nil {
-		return "Voyage not configured: configuration layer is disabled", nil
-	}
-	voyage = cfg.Embedder.Voyage
-	_, active, err := embed.ResolveVoyageConfig(context.Background(), voyage, false, cache)
-	if err != nil {
-		return "Voyage configured but unusable", err
-	}
-	if active {
-		return "Voyage configured and active", nil
-	}
-	return "Voyage not configured", nil
 }
 
 func effectiveEmbedder(m *Model) config.EmbedderConfig {

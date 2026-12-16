@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"sort"
 	"time"
@@ -28,6 +29,7 @@ type PipelineOptions struct {
 	Enabled           bool // false → skip clustering entirely
 	TopN              int  // max forks to embed
 	Epsilon           float64
+	EpsilonSet        bool // distinguish an explicit zero cutoff from the default
 	MinClusterSize    int
 	MinimumCandidates int  // default 10 if zero
 	Refresh           bool // true → skip LoadCache, force a fresh clustering pass
@@ -48,13 +50,13 @@ type PipelineOptions struct {
 
 	// CentralityBackend chooses the ChangeImpact computation. "" or
 	// "directory" → the cheap directory-centrality proxy. "mdg" → the full
-	// Module Dependency Graph (requires a local clone; falls back silently to
+	// Module Dependency Graph (requires local sources; falls back silently to
 	// the directory proxy when unavailable).
 	CentralityBackend string
 
 	// CentralityRepoPath, when non-empty and CentralityBackend == "mdg", is
 	// the on-disk path to a clone of the upstream. When empty, the pipeline
-	// performs a shallow clone to a tempdir.
+	// downloads a source snapshot to a tempdir.
 	CentralityRepoPath string
 
 	// CentralityHeadSHA, when non-empty, is the upstream default-branch SHA;
@@ -80,7 +82,7 @@ type PipelineOptions struct {
 	// GHSiblingSearcher when --sibling-sim is set.
 	SiblingSearcher SiblingSearcher
 
-	// StrictMDG, when true, makes loadOrComputeCentrality return an error
+	// StrictMDG, when true, makes LoadOrComputeCentrality return an error
 	// to the caller on MDG build/cache failure instead of silently falling
 	// back to the directory proxy. The error is surfaced as a ClusterSkip
 	// with code "mdg_unavailable" so callers can decide whether to treat
@@ -123,6 +125,9 @@ type PipelineInputs struct {
 	TreeSource    repo.TreeSource
 	CommitSource  repo.CommitSource
 	ReadmeFetcher ReadmeFetcher
+
+	// ArchiveLink resolves a GitHub snapshot using the active provider credentials.
+	ArchiveLink func(context.Context, string, string, string) (*url.URL, error)
 }
 
 // SkipReason is returned by RunPipeline when clustering was skipped for a
@@ -166,8 +171,8 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	if opts.MinimumCandidates == 0 {
 		opts.MinimumCandidates = 10
 	}
-	if opts.Epsilon == 0 {
-		opts.Epsilon = 0.55
+	if opts.Epsilon == 0 && !opts.EpsilonSet {
+		opts.Epsilon = defaultEpsilon
 	}
 	if opts.MinClusterSize == 0 {
 		opts.MinClusterSize = 3
@@ -264,7 +269,7 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	}
 
 	// 3. Compute (or load) centrality (directory proxy or MDG, per opts).
-	c, cOK, err := loadOrComputeCentrality(ctx, opts, inputs, logger)
+	c, cOK, err := LoadOrComputeCentrality(ctx, opts, inputs, logger)
 	if err != nil {
 		// StrictMDG: surface MDG failure as a non-fatal skip so callers
 		// can render the policy_violation envelope.
@@ -364,6 +369,7 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	// 7. Run clustering.
 	clusters, assignments := Run(points, Options{
 		Epsilon:        opts.Epsilon,
+		EpsilonSet:     opts.EpsilonSet,
 		MinClusterSize: opts.MinClusterSize,
 	})
 
@@ -539,12 +545,15 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 	}
 }
 
-// loadOrComputeCentrality returns the centrality backend. Dispatch is by
+// LoadOrComputeCentrality returns the centrality backend. Dispatch is by
 // PipelineOptions.CentralityBackend. When CentralityBackend == "mdg" and
 // StrictMDG is true, an MDG build/cache failure is propagated as an error
 // (caller surfaces it as a SkipReason with code "mdg_unavailable"). Otherwise
 // MDG failures fall back silently to the directory proxy.
-func loadOrComputeCentrality(
+//
+// Exported so forksops can score --touching files with the same backend and
+// caches the cluster pass uses.
+func LoadOrComputeCentrality(
 	ctx context.Context,
 	opts PipelineOptions,
 	inputs PipelineInputs,
@@ -632,10 +641,10 @@ func loadOrComputeMDG(
 			return nil, false, fmt.Errorf("mdg tempdir: %w", err)
 		}
 		cleanup = func() { _ = os.RemoveAll(tmp) }
-		if err := mdg.ShallowClone(ctx, provider, inputs.UpstreamOwner, inputs.UpstreamRepo, tmp); err != nil {
-			fmt.Fprintf(logger, "[cluster] mdg shallow clone failed: %v\n", err)
+		if err := mdg.FetchSource(ctx, provider, inputs.UpstreamOwner, inputs.UpstreamRepo, opts.CentralityHeadSHA, tmp, inputs.ArchiveLink); err != nil {
+			fmt.Fprintf(logger, "[cluster] mdg source download failed: %v\n", err)
 			cleanup()
-			return nil, false, fmt.Errorf("mdg shallow clone: %w", err)
+			return nil, false, fmt.Errorf("mdg source download: %w", err)
 		}
 		repoPath = tmp
 	}

@@ -108,17 +108,26 @@ func (m *Model) maybeAutoIndex() tea.Cmd {
 func (m Model) autoIndexProviders() (fast bool, voyage bool) {
 	effective := m.settings.Effective
 	if effective == nil {
-		return false, false
+		return true, false
 	}
 	parse := func(value string, fallback bool) bool {
 		parsed, err := strconv.ParseBool(strings.TrimSpace(value))
 		if err != nil {
-			// An unparseable setting must not be read as consent to spend.
 			return fallback
 		}
 		return parsed
 	}
-	fast = parse(effective.FastEmbed.AutoIndex.Value, true)
+
+	// A malformed environment override must not silently undo the persisted
+	// local opt-out. Voyage remains fail-closed: malformed input is never
+	// consent to use a billed provider, even when a file value exists.
+	fastFallback := true
+	if effective.FastEmbed.AutoIndex.Source == config.SourceEnvironment &&
+		m.settings.Config != nil &&
+		m.settings.Config.Embedder.AutoIndex != nil {
+		fastFallback = *m.settings.Config.Embedder.AutoIndex
+	}
+	fast = parse(effective.FastEmbed.AutoIndex.Value, fastFallback)
 	voyage = parse(effective.Voyage.AutoIndex.Value, false)
 	return fast, voyage
 }
@@ -160,7 +169,8 @@ func (m *Model) startEmbedRunWith(all, useFast, useVoyage bool) tea.Cmd {
 	work := make([]target, 0, len(targets))
 	for _, i := range targets {
 		fork := m.forks[i]
-		snapshot := store.SnapshotFromForge(repo, fork.Fork, fork.T2, fork.Heat.Score, fork.Heat.Tier, time.Now().UTC())
+		// persistCompare owns comparison writes. Indexing may only have patch-free cached data.
+		snapshot := store.SnapshotFromForge(repo, fork.Fork, nil, fork.Heat.Score, fork.Heat.Tier, time.Now().UTC())
 		attachDocument(&snapshot, &fork)
 		if snapshot.Document.DocumentID == "" {
 			continue
@@ -195,15 +205,15 @@ func (m *Model) startEmbedRunWith(all, useFast, useVoyage bool) tea.Cmd {
 	run := m.embedRunID
 	m.embedRunTotal = len(work)
 	m.embedMsgs = progress
-	m.embedRunCtx, m.embedRunCancel = context.WithCancel(parentCtx)
-	runCtx := m.embedRunCtx
+	m.embedProgressCtx, m.embedProgressCancel = context.WithCancel(parentCtx)
+	runCtx := m.embedProgressCtx
 
 	return tea.Batch(
 		func() tea.Msg { return embedRunStartedMsg{forks: len(work), run: run} },
 		func() tea.Msg {
-			// The run context, not context.Background(): quitting the TUI cancels
-			// lifecycleCtx, which cancels this, so in-flight embedding (and any
-			// billed Voyage calls) stops rather than running on past the UI.
+			// runCtx, not context.Background(): the cancel button and the
+			// TUI shutdown must reach this goroutine, otherwise a cancelled
+			// Voyage run keeps billing after the user walks away.
 			ctx := runCtx
 
 			// Documents first. A fork the TUI has never persisted a document
@@ -284,6 +294,7 @@ func runVoyage(ctx context.Context, db *store.Store, effective config.EffectiveC
 	if err != nil {
 		return 0, err
 	}
+	defer model.Close()
 	return semantic.IndexPendingFor(ctx, db, model, forkKeys, func(p semantic.IndexProgress) {
 		sendEmbedProgress(progress, embedProgressMsg{run: run, provider: "voyage", indexed: p.Indexed, pending: p.Pending})
 	})

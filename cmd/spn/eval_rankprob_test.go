@@ -4,122 +4,80 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/agentio"
-	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/forksops"
 )
 
-// evalWithRankProb runs `forks eval` against the shared makeClusterForks stub
-// and returns raw stdout. clusterForks is streamed with real heat scoring, so
-// the rank-probability bootstrap has genuine component breakdowns to resample.
-func evalWithRankProb(t *testing.T, extraArgs ...string) string {
-	t.Helper()
+func TestForksEval_RankProbability(t *testing.T) {
 	isolateSpoonRun(t)
-	t.Setenv("SPOON_NO_EMBED", "1")
-	t.Setenv("SPOON_NO_VOYAGE", "1")
-
 	prev := providerFactory
 	t.Cleanup(func() { providerFactory = prev })
+	const cap = forksops.RankPoolCap
 	now := time.Now()
-	parentPushed := now.Add(-7 * 24 * time.Hour)
 	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
-		return makeClusterForks(now, parentPushed), "up/stream", nil
+		f := &fakeForge{parent: forge.ParentData{DefaultBranch: "main", PushedAt: now.Add(-time.Hour)}}
+		for i := cap; i >= 0; i-- {
+			name := fmt.Sprintf("f%03d", i)
+			f.forks = append(f.forks, forge.T1Data{ID: "o/" + name, Owner: "o", Name: name, PushedAt: now, DefaultBranch: "main"})
+		}
+		return f, "o/r", nil
 	}
 
-	judgments := filepath.Join(t.TempDir(), "judgments.json")
-	if err := os.WriteFile(judgments, []byte(`{"forks":[]}`), 0o600); err != nil {
+	// The only judged fork loses the tie at the cutoff. It must still
+	// contribute to the original report, even with --rank-prob.
+	path := filepath.Join(t.TempDir(), "judgments.json")
+	judgments := fmt.Sprintf(`{"forks":[{"id":"o/f%03d","novelty":"novel"}]}`, cap)
+	if err := os.WriteFile(path, []byte(judgments), 0600); err != nil {
 		t.Fatal(err)
 	}
-
-	effective := config.ResolveEffectiveConfig(&config.Config{}, nil, map[string]string{})
-	args := append([]string{"up/stream", "--judgments", judgments, "--no-cluster"}, extraArgs...)
-	var stdout, stderr bytes.Buffer
-	if exit := runEvalWithEffective(args, &stdout, &stderr, effective, map[string]string{}); exit != 0 {
-		t.Fatalf("eval exit=%d stderr=%s", exit, stderr.String())
+	run := func(target any, flags ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"o/r", "--judgments", path, "--no-cluster"}, flags...)
+		if exit := runEvalWith(args, &stdout, &stderr); exit != 0 {
+			t.Fatalf("eval exit=%d stderr=%s", exit, stderr.String())
+		}
+		if err := json.Unmarshal(stdout.Bytes(), target); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return stdout.String()
-}
-
-func TestForksEval_RankProbEmitsBootstrapSection(t *testing.T) {
-	out := evalWithRankProb(t, "--rank-prob")
-
+	var bare map[string]any
+	run(&bare)
+	if bare["upstream"] != "o/r" || bare["noveltyRecall"] != 1.0 || bare["rankProbability"] != nil {
+		t.Fatalf("unexpected default report: %+v", bare)
+	}
 	var payload struct {
-		Report          json.RawMessage `json:"report"`
+		Report          map[string]any `json:"report"`
+		RankCandidates  int            `json:"rankCandidates"`
+		RankPoolCap     int            `json:"rankPoolCap"`
+		RankTopK        int            `json:"rankTopK"`
 		RankProbability []struct {
 			ID       string    `json:"id"`
-			Score    float64   `json:"score"`
 			MeanRank float64   `json:"mean_rank"`
 			TopKProb float64   `json:"top_k_prob"`
 			SUCRA    float64   `json:"sucra"`
 			RankDist []float64 `json:"rank_dist"`
 		} `json:"rankProbability"`
 	}
-	if err := json.Unmarshal([]byte(out), &payload); err != nil {
-		t.Fatalf("parse combined payload: %v\n%s", err, out)
+	run(&payload, "--rank-prob")
+	if !reflect.DeepEqual(bare, payload.Report) {
+		t.Fatalf("report changed with --rank-prob: %+v vs %+v", bare, payload.Report)
 	}
-	if len(payload.Report) == 0 {
-		t.Error("report section missing from --rank-prob output")
+	if payload.RankCandidates != cap+1 || payload.RankPoolCap != cap || payload.RankTopK != 10 || len(payload.RankProbability) != cap {
+		t.Fatalf("unexpected candidates=%d cap=%d k=%d rows=%d", payload.RankCandidates, payload.RankPoolCap, payload.RankTopK, len(payload.RankProbability))
 	}
-	if len(payload.RankProbability) == 0 {
-		t.Fatalf("rankProbability section empty:\n%s", out)
-	}
-	n := len(payload.RankProbability)
-	for _, r := range payload.RankProbability {
-		if r.ID == "" {
-			t.Error("rank-probability entry missing fork id")
+	for i, r := range payload.RankProbability {
+		if r.ID != fmt.Sprintf("o/f%03d", i) || len(r.RankDist) != cap || r.MeanRank != (cap+1)/2.0 || r.SUCRA != 0.5 || math.Abs(r.TopKProb-10.0/cap) > 1e-12 {
+			t.Fatalf("incorrect tie at position %d: %+v", i, r)
 		}
-		if r.SUCRA < 0 || r.SUCRA > 1 {
-			t.Errorf("fork %s SUCRA=%v out of [0,1]", r.ID, r.SUCRA)
-		}
-		if r.TopKProb < 0 || r.TopKProb > 1 {
-			t.Errorf("fork %s TopKProb=%v out of [0,1]", r.ID, r.TopKProb)
-		}
-		if len(r.RankDist) != n {
-			t.Errorf("fork %s RankDist len=%d, want %d (one slot per fork)", r.ID, len(r.RankDist), n)
-		}
-		if r.MeanRank < 1 || r.MeanRank > float64(n) {
-			t.Errorf("fork %s MeanRank=%v out of [1,%d]", r.ID, r.MeanRank, n)
-		}
-	}
-}
-
-func TestForksEval_RankProbDeterministicAtCommandLevel(t *testing.T) {
-	// The bootstrap ranking is what this feature guarantees is reproducible.
-	// The passthrough `score` field is the heat score, which jitters in its
-	// low-order bits run to run (wall-clock recency inside the scorer); that is
-	// the pipeline's concern, not the bootstrap's, so compare the ranking
-	// fields (id order, SUCRA, rank distribution) with score elided.
-	type rankRow struct {
-		ID       string    `json:"id"`
-		MeanRank float64   `json:"mean_rank"`
-		TopKProb float64   `json:"top_k_prob"`
-		SUCRA    float64   `json:"sucra"`
-		RankDist []float64 `json:"rank_dist"`
-	}
-	ranking := func() []rankRow {
-		var p struct {
-			RankProbability []rankRow `json:"rankProbability"`
-		}
-		if err := json.Unmarshal([]byte(evalWithRankProb(t, "--rank-prob")), &p); err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		return p.RankProbability
-	}
-	if a, b := ranking(), ranking(); !reflect.DeepEqual(a, b) {
-		t.Errorf("rank-probability ranking must be reproducible:\n%+v\n---\n%+v", a, b)
-	}
-}
-
-func TestForksEval_DefaultOutputHasNoRankProbability(t *testing.T) {
-	out := evalWithRankProb(t) // no --rank-prob
-	if strings.Contains(out, "rankProbability") {
-		t.Errorf("default eval output must not carry the rank-probability section:\n%s", out)
 	}
 }

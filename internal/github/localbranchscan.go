@@ -209,38 +209,6 @@ func probeAhead(ctx context.Context, runner gitRunner, scratchDir, upstreamBranc
 	return ahead, mergeBase, depth, nil
 }
 
-// tipTreeMatchesBase reports whether a fork branch's tip tree is identical to
-// the merge-base's tree -- i.e. the branch's "ahead" commits net to zero
-// tracked-content change (a revert chain, or reset-then-recommit). Such a
-// branch inflates the ahead-count filter yet contributes nothing to integrate,
-// so the caller drops it. Both trees are already local after the blob:none
-// fetch (which omits blobs but keeps commit and tree objects), so this is one
-// rev-parse each and no network round trip.
-//
-// Follows this file's positional-arg discipline: mergeBase is a resolved SHA,
-// and "fork/"+forkBranch is the same trusted ref shape probeAhead feeds
-// merge-base/rev-list -- neither can be read as a git option since neither can
-// start with "-". An empty resolved OID is treated as an error, not an empty
-// match: a successful rev-parse of OID^{tree} always prints a full object name,
-// so a blank result means the resolution did not happen, and the caller must
-// fail open (keep the branch) rather than silently drop it on a false match.
-func tipTreeMatchesBase(ctx context.Context, runner gitRunner, scratchDir, mergeBase, forkBranch string) (bool, error) {
-	forkTree, err := runner.Run(ctx, scratchDir, "rev-parse", "fork/"+forkBranch+"^{tree}")
-	if err != nil {
-		return false, err
-	}
-	baseTree, err := runner.Run(ctx, scratchDir, "rev-parse", mergeBase+"^{tree}")
-	if err != nil {
-		return false, err
-	}
-	forkOID := strings.TrimSpace(string(forkTree))
-	baseOID := strings.TrimSpace(string(baseTree))
-	if forkOID == "" || baseOID == "" {
-		return false, fmt.Errorf("empty tree OID (fork %q, base %q) resolving %s", forkOID, baseOID, forkBranch)
-	}
-	return forkOID == baseOID, nil
-}
-
 // branchProbe is one candidate branch's confirmed local divergence.
 type branchProbe struct {
 	Name    string
@@ -372,15 +340,6 @@ func (c *Client) scanBranchesLocalWith(
 		}
 		depth = reachedDepth
 		if ahead <= 0 {
-			continue
-		}
-		// ahead>0 by commit count is not the same as having net content to
-		// integrate: a revert chain or reset-then-recommit leaves the tip tree
-		// identical to the merge-base tree. Drop those before they cost a REST
-		// tipUpstreamed call and inflate the fork's score. Fail open on a
-		// rev-parse error -- the filter must only ever remove noise, never hide
-		// a genuine fork -- by falling through to the normal path below.
-		if netZero, terr := tipTreeMatchesBase(gitCtx, runner, scratchDir, mergeBase, tip.Name); terr == nil && netZero {
 			continue
 		}
 		probes = append(probes, branchProbe{Name: tip.Name, Ahead: ahead, TipSHA: tip.SHA, TipDate: tip.Date, BaseSHA: mergeBase})

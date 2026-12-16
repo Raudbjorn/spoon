@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/forksops"
 	"github.com/svnbjrn/spoon/internal/tui/keymap"
 	"github.com/svnbjrn/spoon/internal/tui/ui"
 )
@@ -28,7 +29,56 @@ type ExportData struct {
 	EnrichedCount int  `json:"enriched_count"`
 	TotalCount    int  `json:"total_count"`
 
+	// RankReport is the pool-level shortlist summary (pool size, POTH,
+	// cPOTH_k) the per-fork rank blocks are relative to; absent when nothing
+	// was ranked. Same shape as the spn rank_report details.
+	RankReport *forksops.RankReport `json:"rank_report,omitempty"`
+
+	// Listing says how complete the fork list behind this export is. The
+	// counts above cover only the exported rows; a listing that fell short
+	// of the provider's own fork count means forks missing from the list
+	// entirely, which no enrichment can recover.
+	Listing *ExportListing `json:"listing,omitempty"`
+
 	Forks []ExportFork `json:"forks"`
+}
+
+// ExportListing summarises the fork-list acquisition for an export.
+type ExportListing struct {
+	// Listed is the number of unique forks spoon listed for the repo.
+	Listed int `json:"listed"`
+	// Expected is the provider's own count of direct forks; 0 when unknown.
+	Expected int `json:"expected,omitempty"`
+	// RepeatsDropped counts rows the provider returned more than once.
+	RepeatsDropped int `json:"repeats_dropped"`
+	// Unreachable counts listed forks dropped because their repository no
+	// longer exists (deleted, disabled or hidden); they are not in Forks.
+	Unreachable int    `json:"unreachable,omitempty"`
+	Method      string `json:"method,omitempty"`
+}
+
+// exportListing builds the Listing block, or nil when no acquisition report
+// was captured (e.g. a fork list served from the store cache).
+//
+// surviving is the number of rows still in the table. Listed counts every
+// unique fork the provider returned, including rows later dropped as
+// unreachable, so the three figures reconcile: the report's own count when it
+// has one, otherwise the surviving rows plus the dropped ones.
+func exportListing(report *forge.AcquisitionReport, surviving, unreachable int) *ExportListing {
+	if report == nil {
+		return nil
+	}
+	listed := report.UniqueRows
+	if listed == 0 {
+		listed = surviving + unreachable
+	}
+	return &ExportListing{
+		Listed:         listed,
+		Expected:       report.ExpectedRows,
+		RepeatsDropped: report.DuplicateRows,
+		Unreachable:    unreachable,
+		Method:         report.Method,
+	}
 }
 
 // ExportParent describes the parent repository.
@@ -60,6 +110,7 @@ type ExportFork struct {
 	Enriched bool `json:"enriched"`
 
 	Heat        ExportHeat        `json:"heat"`
+	Rank        *ExportRank       `json:"rank,omitempty"`
 	Components  []ExportComponent `json:"components,omitempty"`
 	Divergence  *ExportDiv        `json:"divergence,omitempty"`
 	LoneWolf    *ExportLoneWolf   `json:"lone_wolf,omitempty"`
@@ -114,6 +165,19 @@ type ExportLoneWolf struct {
 	RevertCount       int     `json:"revertCount"`
 	IsSquash          bool    `json:"isSquash"`
 	MsgQualityScore   float64 `json:"msgQualityScore"`
+}
+
+// ExportRank is the shortlist rank section, present when the fork was in
+// the ranked pool at export time. Mirrors the `spn forks list --shortlist`
+// record fields (docs/ranking.md).
+type ExportRank struct {
+	ExpectedRank float64 `json:"expected_rank"`
+	PScore       float64 `json:"p_score"`
+	PTopK        float64 `json:"p_top_k"`
+	PFirst       float64 `json:"p_first"`
+	RankLo       int     `json:"rank_lo"`
+	RankHi       int     `json:"rank_hi"`
+	TieBand      bool    `json:"tie_band"`
 }
 
 // ExportHeat is the heat score section.
@@ -260,8 +324,10 @@ func (m Model) viewExportPath() string {
 func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 	parent := m.parent
 	auth := m.auth
+	listing := exportListing(m.acquisition, len(m.forks), m.unreachable)
 	return func() tea.Msg {
 		data := ExportData{
+			Listing: listing,
 			Parent: ExportParent{
 				FullName:      parent.FullName,
 				URL:           parent.URL,
@@ -269,6 +335,14 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 				DefaultBranch: parent.DefaultBranch,
 			},
 			ExportedAt: time.Now().UTC().Format(time.RFC3339),
+			RankReport: m.shortlist,
+		}
+		compareBase, compareBranch := parent.FullName, parent.DefaultBranch
+		if parent.SourceFullPath != "" {
+			compareBase = parent.SourceFullPath
+			if parent.SourceDefaultBranch != "" {
+				compareBranch = parent.SourceDefaultBranch
+			}
 		}
 
 		for _, sf := range toExport {
@@ -296,8 +370,9 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 				CreatedAt:  formatOptionalTime(sf.Fork.CreatedAt),
 				Enriched:   sf.Enriched,
 				Heat:       efHeat,
+				Rank:       exportRank(sf.Rank),
 				CompareURL: forge.CompareURL(auth.Provider, auth.Host,
-					parent.FullName, parent.DefaultBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
+					compareBase, compareBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
 			}
 
 			ef.Divergence = forgeT2ToExportDiv(sf.T2)
@@ -432,4 +507,16 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen-3] + "..."
+}
+
+// exportRank maps the in-memory rank summary to its export shape; nil in,
+// nil out, so unranked rows omit the block rather than emitting zeros.
+func exportRank(r *forksops.RankStats) *ExportRank {
+	if r == nil {
+		return nil
+	}
+	return &ExportRank{
+		ExpectedRank: r.ExpectedRank, PScore: r.PScore, PTopK: r.PTopK, PFirst: r.PFirst,
+		RankLo: r.Lo, RankHi: r.Hi, TieBand: r.TieBand,
+	}
 }
