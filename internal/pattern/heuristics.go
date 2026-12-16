@@ -2,6 +2,7 @@ package pattern
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/repo"
 )
 
 var (
@@ -219,16 +221,17 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 
 // analyzeSeams groups the diff by directory, ranks by share of the change,
 // and cross-references upstream centrality when available.
-func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, []string) {
+func analyzeSeams(diffs []forge.FileDiff, centrality *repo.DirectoryCentrality) ([]Seam, []string) {
 	if len(diffs) == 0 {
 		return nil, []string{"no file diffs (seam analysis unavailable)"}
 	}
 	type dirAgg struct {
-		change float64
-		paths  []string
+		change    float64
+		strongest float64
 	}
 	byDir := make(map[string]*dirAgg)
 	var total float64
+	missing := 0
 	for i := range diffs {
 		d := &diffs[i]
 		if d.Path == "" {
@@ -243,7 +246,17 @@ func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, 
 			byDir[dir] = agg
 		}
 		agg.change += change
-		agg.paths = append(agg.paths, d.Path)
+		if centrality != nil {
+			// Display groups can contain several parents. Missing parents
+			// must not dilute the strongest observed impact.
+			parent, _ := path.Split(d.Path)
+			score := centrality.DirScore[parent]
+			if score > 0 {
+				agg.strongest = max(agg.strongest, score)
+			} else {
+				missing++
+			}
+		}
 		total += change
 	}
 	if total == 0 {
@@ -251,20 +264,11 @@ func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, 
 	}
 
 	seams := make([]Seam, 0, len(byDir))
-	unknownDirs := 0
 	for dir, agg := range byDir {
-		s := Seam{Dir: dir, Share: agg.change / total}
-		if centrality != nil {
-			score := centrality.ScoreFork(agg.paths)
-			// The backend also returns zero for unknown paths.
-			if score > 0 {
-				s.Centrality = score
-				s.CentralityKnown = true
-			} else {
-				unknownDirs++
-			}
-		}
-		seams = append(seams, s)
+		seams = append(seams, Seam{
+			Dir: dir, Share: agg.change / total,
+			Centrality: agg.strongest, CentralityKnown: agg.strongest > 0,
+		})
 	}
 	sort.Slice(seams, func(i, j int) bool {
 		if seams[i].Share == seams[j].Share {
@@ -275,9 +279,9 @@ func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, 
 	var unavailable []string
 	if centrality == nil {
 		unavailable = append(unavailable, "upstream centrality unavailable (seam centrality and scale-by-centrality unavailable)")
-	} else if unknownDirs > 0 {
+	} else if missing > 0 {
 		unavailable = append(unavailable,
-			fmt.Sprintf("%d seam(s) absent from upstream centrality", unknownDirs))
+			fmt.Sprintf("%d file parent(s) absent from upstream centrality", missing))
 	}
 	return seams, unavailable
 }

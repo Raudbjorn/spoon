@@ -4,16 +4,13 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/repo"
 )
-
-type CentralityScorer interface {
-	ScoreFork(touchedFiles []string) float64
-}
 
 type Inputs struct {
 	T2         *forge.T2Data
 	Now        time.Time
-	Centrality CentralityScorer
+	Centrality *repo.DirectoryCentrality
 }
 
 // Analyze derives the heuristic fields. The caller classifies digests in batches.

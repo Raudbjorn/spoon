@@ -42,7 +42,9 @@ If the file list was capped, the profile omits shares and scale.
 
 `scale` considers all directories, including those outside the display
 limit. For a GitHub.com root seed, the profile can reuse cached directory
-centrality. A positive maximum of at least 0.5 gives `structure-defining`,
+centrality. Within a displayed seam the profile takes the strongest
+positive score of the touched files' exact parent directories. Missing
+parents appear in `unavailable` even for a partly known seam. A positive maximum of at least 0.5 gives `structure-defining`,
 at least 0.15 gives `subsystem`, and lower positive values give `local`.
 The `centralityKnown` flag distinguishes missing values. Without positive
 centrality, including with `--full-mdg` because its cache lacks file

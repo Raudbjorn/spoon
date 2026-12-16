@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/repo"
 )
 
 var testNow = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
@@ -136,21 +137,6 @@ func TestReeruptionFallsBackToSubjectsWithoutFiles(t *testing.T) {
 	}
 }
 
-type fakeCentrality struct{ scores map[string]float64 }
-
-func (f fakeCentrality) ScoreFork(paths []string) float64 {
-	var max float64
-	for _, p := range paths {
-		for prefix, s := range f.scores {
-			if strings.HasPrefix(p, prefix) && s > max {
-				max = s
-			}
-		}
-	}
-	return max
-}
-func (f fakeCentrality) Core() []string { return nil }
-
 func TestSeamsConcentrationAndScale(t *testing.T) {
 	t2 := &forge.T2Data{
 		Performed: true, AheadCount: 3,
@@ -165,7 +151,7 @@ func TestSeamsConcentrationAndScale(t *testing.T) {
 			{Path: "docs/router.md", Additions: 30, Deletions: 0},
 		},
 	}
-	cen := fakeCentrality{scores: map[string]float64{"internal/router": 0.8, "docs": 0.05}}
+	cen := &repo.DirectoryCentrality{DirScore: map[string]float64{"internal/router/": 0.8, "docs/": 0.05}}
 	p := Analyze(Inputs{T2: t2, Now: testNow, Centrality: cen})
 
 	if len(p.Seams) == 0 || p.Seams[0].Dir != "internal/router/" {
@@ -200,7 +186,7 @@ func TestNewSeamIsUnknownNotZero(t *testing.T) {
 			{Path: "src/main.go", Additions: 50, Deletions: 10},
 		},
 	}
-	cen := fakeCentrality{scores: map[string]float64{"src/main.go": 0.6}}
+	cen := &repo.DirectoryCentrality{DirScore: map[string]float64{"src/": 0.6}}
 	p := Analyze(Inputs{T2: t2, Now: testNow, Centrality: cen})
 
 	if len(p.Seams) < 2 {
@@ -285,7 +271,7 @@ func TestScaleIncludesSmallCoreSeam(t *testing.T) {
 	for _, path := range []string{"docs/a", "docs/b", "docs/c", "docs/d", "src/core"} {
 		t2.Diffs = append(t2.Diffs, forge.FileDiff{Path: path + "/x", Additions: 1})
 	}
-	p := Analyze(Inputs{T2: t2, Now: testNow, Centrality: fakeCentrality{scores: map[string]float64{"src/core": .8}}})
+	p := Analyze(Inputs{T2: t2, Now: testNow, Centrality: &repo.DirectoryCentrality{DirScore: map[string]float64{"src/core/": .8}}})
 	if len(p.Seams) != maxSeams || p.Scale != ScaleStructural || p.ScaleBasis != "centrality" {
 		t.Fatalf("lost low-volume core seam: %+v", p)
 	}
@@ -315,5 +301,20 @@ func TestAnalyzePreservesComparisonOrderAndMessages(t *testing.T) {
 	Analyze(Inputs{T2: t2, Now: testNow})
 	if t2.Commits[0].SHA != "b" || t2.Commits[0].Message != "add cache\nbody" {
 		t.Fatal("profile changed the comparison shared with export and persistence")
+	}
+}
+
+func TestMixedSeamKeepsKnownCoreImpact(t *testing.T) {
+	// A fake maximum-based scorer hid the directory backend's averaging of
+	// known and unknown paths within a single two-level display group.
+	t2 := &forge.T2Data{Performed: true, Diffs: []forge.FileDiff{
+		{Path: "src/runtime/core/main.go", Additions: 2},
+		{Path: "src/runtime/new/new.go", Additions: 3},
+	}}
+	c := &repo.DirectoryCentrality{DirScore: map[string]float64{"src/runtime/": .3, "src/runtime/core/": .8}}
+	p := Analyze(Inputs{T2: t2, Now: testNow, Centrality: c})
+	if len(p.Seams) != 1 || !p.Seams[0].CentralityKnown || p.Seams[0].Centrality != .8 || p.Scale != ScaleStructural ||
+		!strings.Contains(strings.Join(p.Unavailable, " "), "absent from upstream centrality") {
+		t.Fatalf("missing directory changed the known impact or hid coverage: %+v", p)
 	}
 }

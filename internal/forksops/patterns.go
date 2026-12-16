@@ -13,7 +13,7 @@ import (
 
 // Only the directory cache supports file-path lookup. Its key omits host
 // and network root, so skip custom hosts and mid-network seeds.
-func patternCentrality(ctx context.Context, provider forge.Forge, parent forge.ParentData, owner, name string, opts ClusterOptions) repo.Centrality {
+func patternCentrality(ctx context.Context, provider forge.Forge, parent forge.ParentData, owner, name string, opts ClusterOptions) *repo.DirectoryCentrality {
 	auth, err := provider.Auth(ctx)
 	if err != nil || auth.Provider != forge.ProviderGitHub || opts.CentralityBackend == "mdg" ||
 		(auth.Host != "" && auth.Host != forge.DefaultHost(auth.Provider)) ||
@@ -21,13 +21,13 @@ func patternCentrality(ctx context.Context, provider forge.Forge, parent forge.P
 		return nil
 	}
 	if c, ok := repo.LoadCache("github", owner, name); ok && c.Provider == "github" && c.Owner == owner && c.Repo == name {
-		return c
+		return &c
 	}
 	return nil
 }
 
 // Profiles depend on the run clock and available files, even on cluster cache hits.
-func addPatternProfiles(ctx context.Context, results []Result, now time.Time, centrality repo.Centrality, opts ClusterOptions) {
+func addPatternProfiles(ctx context.Context, results []Result, now time.Time, centrality *repo.DirectoryCentrality, opts ClusterOptions) {
 	const batchSize = 128 // bound the extra digest and vector memory on large networks
 	for batch := range slices.Chunk(results, batchSize) {
 		var profiles []*pattern.Profile
