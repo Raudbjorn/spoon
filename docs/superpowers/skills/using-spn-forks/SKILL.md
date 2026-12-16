@@ -27,6 +27,57 @@ spn forks list owner/repo | jq -c '. | select(.heat > 60)'
 
 Streaming NDJSON: one fork per line, ordered by heat-score descending after sorting completes.
 
+## Reviewing individual changes in a mixed fork
+
+Check `spn --help` for `--change-units`. If the flag is absent, continue
+with the ordinary fork workflow above. On a supported build with an
+authorized scan, use NDJSON. The following projection preserves provenance.
+
+```bash
+spn forks list owner/repo --tier 2 --change-units --no-embed --no-voyage |
+  jq -c 'select(.changeUnits.version == "v0") | .changeUnits'
+```
+
+For an existing export, inspect the version before applying the projection.
+Missing or unfamiliar versions leave only the usual fork-level evidence.
+The groups are experimental. Read `complete` and `unknown` before counting.
+Use `seed` for the requested project and `upstream` for the known network
+root. An empty root is unknown. Never silently substitute the seed.
+
+- Start with one candidate per unit. Name the observed edit conservatively
+  from its paths, candidate anchors and roles. Inspect the merge evidence
+  and confidence. A shared filename can join unrelated changes.
+- Cite `fork`, `branch`, `base`, `head`, path and one-based hunk index.
+  Preserve previous paths on renames. Keep a test with its implementation
+  when the evidence supports that association. Test presence says nothing
+  about execution. Label inferred intent explicitly.
+- If an entry is incomplete, report the known hunks and gap reasons.
+  Skip claims about unseen changes. Do not fetch missing content or send
+  patches to a model without separate authorization.
+
+### Mixed comparison example
+
+Given fork `dev/demo`, branch `dev`, base `base`, head `head` and these
+two v0 references from a single file, keep the candidates separate.
+
+| Unit | Path | Hunk | Anchor | Kind |
+| --- | --- | ---: | --- | --- |
+| 1 | a.go | 1 | Count | source |
+| 2 | a.go | 2 | Run | source |
+
+A grounded summary is “In `dev/demo` on `dev` at `base..head`, the first
+candidate touches Count (`a.go`, hunk 1). The second touches Run (`a.go`,
+hunk 2). Their purposes are unknown.” The anchors come from Git headers
+and can point to nearby declarations.
+
+### Incomplete comparison example
+
+In the same example, if `complete` is false, `units` is empty and
+`unknown` identifies `a.go` with reason `missing patch`, report
+“Patch unavailable for `dev/demo` on `dev` at `base..head` in `a.go`.
+Cannot determine whether this file contains a useful change.”
+Do not carry over either candidate from the complete example.
+
 ## CSV Mode
 
 ```bash

@@ -209,3 +209,54 @@ func TestCachedInvalidationReplacesSearchDocumentBeforeAutoIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedEmbeddingPreservesAttribution(t *testing.T) {
+	t.Setenv("TURSO_DATABASE_URL", "")
+	t.Setenv("TURSO_AUTH_TOKEN", "")
+	db, raw := documentStore(t)
+	fork := tierTestFork()
+	fork.PushedAt = time.Now().UTC().Truncate(time.Second)
+	t2 := &forge.T2Data{Performed: true, ComparedBranch: "main", BaseSHA: "base", HeadSHA: "head", AheadCount: 1,
+		Diffs: []forge.FileDiff{{Path: "one.go", Patch: "@@ -2 +2 @@ func Load() {\n-before\n+after", Additions: 1, Deletions: 1}},
+	}
+	m := movementModel(1)
+	m.db = db
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	m.parent = &forge.ParentData{FullName: "up/repo"}
+	m.forks[0].Fork = fork
+	repo, ok := m.storeRepoRecord(false, time.Time{})
+	if !ok {
+		t.Fatal("expected repository")
+	}
+	snap := store.SnapshotFromForge(repo, fork, t2, 1, 2, time.Now())
+	if err := db.UpsertSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := db.LoadRepoSnapshot(t.Context(), repo.Provider, repo.Host, repo.Owner, repo.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cached = cached
+	m.applyCachedCompares(cached)
+	if t2 := m.forks[0].T2; t2 == nil || len(t2.Diffs) != 1 || t2.Diffs[0].Patch != "" {
+		t.Fatal("expected patch-free cached T2")
+	}
+	m.embedProbe = embedStatus{}
+	done := false
+	for _, result := range runBatch(m.maybeAutoIndex()) {
+		if msg, ok := result.(embedRunDoneMsg); ok {
+			if msg.err != nil {
+				t.Fatal(msg.err)
+			}
+			done = true
+		}
+	}
+	if !done || countRows(t, raw, "SELECT COUNT(*) FROM documents") != 1 {
+		t.Fatal("expected automatic document indexing")
+	}
+	rows, err := db.GetComparisonUnits(t.Context(), snap.ForkKey(), "base", "head")
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].UnitsJSON, `"name":"Load"`) ||
+		countRows(t, raw, "SELECT COUNT(*) FROM compare_files WHERE patch IS NOT NULL") != 1 {
+		t.Fatalf("embedding lost comparison data: %+v, %v", rows, err)
+	}
+}

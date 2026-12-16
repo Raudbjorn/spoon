@@ -87,7 +87,7 @@ func TruncateEncodings(encoding, pairEncoding *Encoding, params *TruncationParam
 		err         error
 	)
 
-	if params.MaxLength == 0 {
+	if params.MaxLength <= 0 {
 		return encoding, pairEncoding
 	}
 
@@ -115,22 +115,15 @@ func TruncateEncodings(encoding, pairEncoding *Encoding, params *TruncationParam
 			} else if pairEncoding != nil {
 				nSecond -= 1
 			}
-			// When pairEncoding is nil and nFirst == nSecond == 0, the
-			// for loop runs toRemove times doing nothing, which is the
-			// only correct outcome: a single sequence that is shorter
-			// than toRemove is left to the caller (SequenceTooShort
-			// would say the truth here, but the upstream caller is
-			// PostProcess which has no error path).
-		}
-		if nFirst < 0 {
-			nFirst = 0
 		}
 		encoding.Truncate(nFirst, params.Stride)
 		if pairEncoding != nil {
-			if nSecond < 0 {
-				nSecond = 0
+			// Truncate rejects a zero length, even if only one token fits.
+			if nSecond == 0 {
+				pairEncoding = DefaultEncoding()
+			} else {
+				pairEncoding.Truncate(nSecond, params.Stride)
 			}
-			pairEncoding.Truncate(nSecond, params.Stride)
 		}
 
 	case OnlyFirst, OnlySecond:
