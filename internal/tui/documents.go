@@ -23,6 +23,9 @@ import (
 // compare changes the content hash, which is exactly the signal that marks the
 // old embedding stale. `spn forks list` behaves the same way.
 func attachDocument(snap *store.Snapshot, fork *ScoredFork) {
+	if fork.RelationshipInvalidated {
+		return
+	}
 	document, _ := semantic.BuildDocument(snap.ForkKey(), fork.Fork, fork.T2)
 	if document.Body == "" {
 		// A fork with no name, description, language, topics or compare data

@@ -5,6 +5,7 @@ package forge
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -36,15 +37,17 @@ func (p Provider) String() string {
 // It is emitted as a terminal message on the ForkMsg channel and copied to
 // the caller-owned Report field in forksops.Options after the channel closes.
 type AcquisitionReport struct {
-	Method        string   `json:"method"`        // "graphql" | "graphql+rest" | "rest"
-	Scope         string   `json:"scope"`         // "direct" in step 2
-	APIVersion    string   `json:"apiVersion"`    // pinned REST version e.g. "2022-11-28"
-	AuthMode      string   `json:"authMode"`      // "authenticated" | "anonymous"
-	FallbackChain []string `json:"fallbackChain"` // e.g. ["graphql"] or ["graphql","rest"]
-	Pages         int      `json:"pages"`         // upstream page callbacks (raw count)
-	RawRows       int      `json:"rawRows"`       // total fork records before dedup
-	UniqueRows    int      `json:"uniqueRows"`    // unique database IDs
-	DuplicateRows int      `json:"duplicateRows"` // raw - unique
+	RelatedDiscovery *RelatedDiscoveryReport `json:"relatedDiscovery,omitempty"`
+	Related          []RelatedRepoOutcome    `json:"related,omitempty"`
+	Method           string                  `json:"method"`        // "graphql" | "graphql+rest" | "rest"
+	Scope            string                  `json:"scope"`         // "direct" in step 2
+	APIVersion       string                  `json:"apiVersion"`    // pinned REST version e.g. "2022-11-28"
+	AuthMode         string                  `json:"authMode"`      // "authenticated" | "anonymous"
+	FallbackChain    []string                `json:"fallbackChain"` // e.g. ["graphql"] or ["graphql","rest"]
+	Pages            int                     `json:"pages"`         // upstream page callbacks (raw count)
+	RawRows          int                     `json:"rawRows"`       // total fork records before dedup
+	UniqueRows       int                     `json:"uniqueRows"`    // unique database IDs
+	DuplicateRows    int                     `json:"duplicateRows"` // raw - unique
 	// ExpectedRows is the provider's own count of direct forks (GitHub
 	// forks.totalCount), 0 when unknown. UniqueRows below it means the
 	// listing missed forks rather than the network having fewer.
@@ -59,6 +62,24 @@ type AcquisitionReport struct {
 	MaxDepth     int    `json:"maxDepth"`
 	CapReason    string `json:"capReason,omitempty"`  // "max_nodes"|"max_depth"|"max_pages"|"max_elapsed"|""
 	Unresolved   int    `json:"unresolved,omitempty"` // discovered nodes not visited
+}
+
+// RelatedDiscoveryReport describes a bounded, best-effort search separately
+// from native fork coverage. Even Status "searched" is not a completeness
+// claim: GitHub indexes only default-branch commits, and only sampled upstream
+// ancestors are queried. Pages counts attempted logical page requests.
+type RelatedDiscoveryReport struct {
+	Enabled             bool     `json:"enabled"`
+	Scope               string   `json:"scope"`
+	Status              string   `json:"status"`
+	Queries             int      `json:"queries"`
+	Pages               int      `json:"pages"`
+	RawMatches          int      `json:"rawMatches"`
+	Candidates          int      `json:"candidates"`
+	VerificationSkipped int      `json:"verificationSkipped"`
+	Truncated           bool     `json:"truncated"`
+	Incomplete          bool     `json:"incomplete"`
+	Reasons             []string `json:"reasons,omitempty"`
 }
 
 // BoundedOptions controls a bounded whole-network traversal.
@@ -157,9 +178,50 @@ type ParentData struct {
 	DirectParentFullPath string
 }
 
+// RelationshipEvidence proves shared ancestry without asserting forge-network lineage.
+type RelationshipEvidence struct {
+	ObservedAt        time.Time `json:"observedAt"`
+	Kind              string    `json:"kind"`
+	UpstreamRepo      string    `json:"upstreamRepo"`
+	CandidateRepo     string    `json:"candidateRepo"`
+	UpstreamBranch    string    `json:"upstreamBranch"`
+	CandidateBranch   string    `json:"candidateBranch"`
+	UpstreamHeadSHA   string    `json:"upstreamHeadSha"`
+	CandidateHeadSHA  string    `json:"candidateHeadSha"`
+	CommonAncestorSHA string    `json:"commonAncestorSha"`
+	VerifiedAt        time.Time `json:"verifiedAt"`
+}
+
+// RelatedRepoOutcome is independent of native fork inventory coverage.
+type RelatedRepoOutcome struct {
+	ObservedAt time.Time `json:"observedAt"`
+	Repository string    `json:"repository"`
+	Status     string    `json:"status"`
+	Reason     string    `json:"reason,omitempty"`
+}
+
+// MarkRelatedChanged keeps the terminal report consistent with a failed witness recheck.
+func (a *AcquisitionReport) MarkRelatedChanged(id, reason string, checked time.Time) {
+	if a == nil {
+		return
+	}
+	for i := range a.Related {
+		outcome := &a.Related[i]
+		if outcome.Status == "verified" && strings.EqualFold(outcome.Repository, id) {
+			outcome.Status, outcome.Reason, outcome.ObservedAt = "changed", reason, checked
+		}
+	}
+}
+
+// IsRelated distinguishes verified shared ancestry from native fork metadata.
+func (f T1Data) IsRelated() bool {
+	return f.Relationship != nil && f.Relationship.Kind == "shared_ancestry"
+}
+
 // T1Data is the surface data available immediately after fork discovery,
 // without comparing the fork to its upstream.
 type T1Data struct {
+	Relationship *RelationshipEvidence `json:"relationship,omitempty"`
 	// Identity
 	ID            string // opaque provider key: nameWithOwner (GH) / fullPath (GL)
 	Owner         string
@@ -303,6 +365,12 @@ const CompareFilesCap = 300
 
 // T2Data is code-divergence data from comparing the fork to its upstream source.
 type T2Data struct {
+	RelationshipCheckedAt   time.Time `json:"relationshipCheckedAt,omitempty"`
+	RelationshipInvalidated bool      `json:"relationshipInvalidated,omitempty"`
+	BaselineRepo            string    `json:"baselineRepo,omitempty"`
+	BaselineBranch          string    `json:"baselineBranch,omitempty"`
+	UpstreamHeadSHA         string    `json:"upstreamHeadSha,omitempty"`
+	UnavailableReason       string    `json:"unavailableReason,omitempty"`
 	// Performed reports whether the comparison actually ran against the
 	// upstream. It is false when the compare could not be carried out at all
 	// (fork deleted, made private, DMCA'd, or the upstream baseline was never

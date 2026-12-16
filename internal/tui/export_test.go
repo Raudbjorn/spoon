@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,8 @@ func TestDoExport_listingReportsShortfall(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ExportListing{Listed: 1, Expected: 3, RepeatsDropped: 2, Method: "graphql"}
-	if data.Listing == nil || *data.Listing != want {
+	// Preserve exact listing equality now that related outcomes add a slice.
+	if data.Listing == nil || !reflect.DeepEqual(*data.Listing, want) {
 		t.Errorf("listing = %+v, want %+v", data.Listing, want)
 	}
 }

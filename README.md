@@ -121,6 +121,86 @@ spoon topic:terminal                            # GitHub topic â†’ repo picker â
 
 Run `spoon --help` for the full flag list.
 
+### Repositories with shared ancestry
+
+Use `--related-discovery` on a single public `github.com` upstream to find
+repositories that retained its Git history but GitHub marks `fork:false`.
+By default Spoon skips this search and the associated Git fetches.
+With the flag, Spoon searches GitHub's commit index for sampled upstream ancestor SHAs, verifies
+shared ancestry locally, and adds verified candidates to the normal fork results.
+No candidate names are needed:
+
+```sh
+spoon upstream/project --related-discovery
+spn forks list upstream/project --related-discovery
+```
+
+Discovery is **best effort**, not an inventory of every related repository.
+GitHub's commit search indexes only default-branch history, and Spoon searches
+only a bounded sample of upstream ancestors. Copies with rewritten history,
+commits absent from the search index, or ancestry reachable only from a
+candidate's side branch may not be found. Native fork acquisition remains
+separate; a successful fork listing does not imply exhaustive discovery.
+
+Automatic discovery queries at most four ancestor SHAs, two pages per SHA and
+100 results per page, retaining up to 20 candidates. The search stage has a
+60-second deadline, including at most 30 seconds to acquire upstream Git history.
+Automatic candidates share 60 seconds of Git work across verification and later
+comparisons. Admission also has a 60-second wall-clock deadline. With
+`--network-scope all`, native and related acquisition share the
+`--network-max-elapsed` deadline. Discovery keeps
+a 10% API rate reserve even with `SPOON_NO_RESERVE=1`, which affects enrichment.
+Rate reserves, search-index incompleteness, pagination caps and verification
+limits are surfaced in the discovery report. A candidate left unchecked when
+the budget expires is unverified, not unrelated.
+
+Use `--related-repo OWNER/REPO` to check a known repository without searching
+the commit index. Repeat this flag to check multiple candidates or combine it
+with `--related-discovery` to check them alongside search results.
+
+```sh
+spoon upstream/project --related-repo other/project
+spn forks list upstream/project --related-repo other/project --related-repo third/copy
+spn forks list upstream/project --related-discovery --related-repo known/copy
+```
+
+Explicit candidates are per invocation, limited to 20, and supported only for one
+`github.com` upstream on Unix systems (including Linux and macOS). Git must be
+installed; other platforms report the candidate as unsupported. Spoon verifies a shared commit
+reachable from current branches in both repositories; matching files, names or
+an accessible historical object are insufficient. A relationship through an
+upstream side branch qualifies, but the selected comparison baseline stays the
+same. Divergence remains unknown when that baseline cannot be compared.
+
+Verification uses anonymous HTTPS in temporary Git repositories, one Git
+operation at a time, with up to five minutes of Git work per explicit candidate
+(automatic candidates share the shorter budget above). It inspects at most 200
+branch heads and 100,000 reachable commits per repository.
+A monitored 1 GiB scratch threshold can overshoot between checks. The existing
+32 MiB diff and 64 KiB retained per-file patch limits also apply. Timeouts and
+limits mean **unverified**, not unrelated; shallow history never becomes exact
+divergence merely because a common ancestor was found.
+
+Verified repositories use the normal scoring, filtering and export paths with
+separate relationship evidence. Candidate outcomes and discovery status, counts,
+limits and failures are reported separately from native fork coverage in the
+TUI and the agent CLI's `acquisition_report` diagnostic. Machine reports retain
+the discovery scope and partial-result reasons; an unavailable search never
+means there are no related repositories. Local comparisons have no GitHub
+network-compare link.
+If a witness branch moves before comparison, the displayed proof becomes
+historical (`relationship_invalidated` in exports), comparison stays unknown,
+and its cached derived data is removed.
+An additive SQLite migration records invalidation cutoffs, preventing delayed
+older writes from restoring disproven membership after a restart.
+Cached related rows are historical evidence and require verification on each
+invocation; they are excluded when both automatic discovery and explicit
+candidates are disabled. No candidate list or discovery preference is saved.
+Automatic discovery is unavailable in topic/multiple-upstream mode, on other
+forges, or on private repositories. Ordinary GitLab/Gitea discovery still works.
+Cross-forge manual union is a future extension; both discovery and explicit
+shared-ancestry candidates currently require public repositories on `github.com`.
+
 ### TUI keybindings
 
 The table below covers the main fork browser. The executable source of truth is
@@ -209,6 +289,7 @@ spn pr status <pr-ref>
 spn forks list <repo> [--tier N] [--top N] [--budget N] [--shortlist N]
     [--query "T"] [--priors PATH] [--touching PATH] [--files] [--commits]
     [--commit-files] [--change-units] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
+    [--related-discovery] [--related-repo OWNER/REPO]
     [--no-batch-compare] [--no-tree-commit-info] [...]
 spn forks list topic:zig [--topic-repos 5] [...]
 spn forks export <repo> [--format json|ndjson] [--out FILE|-] [selection flags]

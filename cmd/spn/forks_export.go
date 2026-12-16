@@ -39,7 +39,12 @@ func (e *forkExport) cleanup() {
 }
 
 func (e *forkExport) add(out io.Writer, auth forge.AuthInfo, r forksops.Result) error {
-	sf := tui.ScoredFork{Fork: r.Fork, T2: r.T2, Heat: r.Heat, Rank: r.Rank, Enriched: r.T2 != nil && !r.T2FilesUnfetched}
+	sf := tui.ScoredFork{Fork: r.Fork, Heat: r.Heat, Rank: r.Rank,
+		ComparisonUnavailable: r.ComparisonUnavailable, RelationshipInvalidated: r.RelationshipInvalidated}
+	if r.T2 != nil && r.T2.Performed && !r.T2FilesUnfetched {
+		sf.T2 = r.T2
+		sf.Enriched = true
+	}
 	if e.format == "ndjson" {
 		return writeDataNDJSON(out, tui.BuildExportFork(&e.parent, auth, sf))
 	}

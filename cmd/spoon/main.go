@@ -62,6 +62,8 @@ func main() {
 	}
 
 	var repo string
+	var relatedRepos []string
+	relatedDiscovery := false
 	noColor := false
 	refresh := false
 	forgeFlag := ""
@@ -96,6 +98,15 @@ func main() {
 			noColor = true
 		case "--refresh", "--no-cache":
 			refresh = true
+		case "--related-discovery":
+			relatedDiscovery = true
+		case "--related-repo":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --related-repo requires OWNER/REPO")
+				os.Exit(1)
+			}
+			i++
+			relatedRepos = append(relatedRepos, args[i])
 		case "--forge":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --forge requires a value")
@@ -188,6 +199,10 @@ func main() {
 			strictMDG = true
 		default:
 			if !strings.HasPrefix(args[i], "-") && (strings.Contains(args[i], "/") || strings.HasPrefix(args[i], "topic:")) {
+				if repo != "" {
+					fmt.Fprintln(os.Stderr, "Error: only one upstream repository is supported")
+					os.Exit(1)
+				}
 				repo = args[i]
 			} else {
 				fmt.Fprintf(os.Stderr, "Unknown flag: %s\n", args[i])
@@ -210,6 +225,17 @@ func main() {
 	env := config.EnvironmentSnapshot()
 	effective := config.ResolveEffectiveConfig(cfg, settingsFlags, env)
 	forgeFlag, forgeHost = effective.Forge.Provider.Value, effective.Forge.Host.Value
+	if len(relatedRepos) > 0 {
+		var err error
+		relatedRepos, err = gh.ParseRelatedRepos(relatedRepos)
+		if err == nil {
+			err = gh.ValidateRelatedTarget(repo, forgeFlag, forgeHost)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	tuiContext, err := resolveTUIContextWithNoColor(effective, noColor)
 	if err != nil {
@@ -232,6 +258,20 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+	if len(relatedRepos) > 0 {
+		if err := provider.(*gh.GHProvider).ConfigureRelatedRepos(relatedRepos); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if err := configureRelatedDiscovery(provider, auth, repo, forgeHost, relatedDiscovery); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	relatedEnabled := false
+	if configured, ok := provider.(interface{ RelatedReposEnabled() bool }); ok {
+		relatedEnabled = configured.RelatedReposEnabled()
+	}
 
 	tuiClusterOpts := tui.ClusterOptions{
 		Enabled:           !noCluster,
@@ -240,6 +280,7 @@ func main() {
 		EpsilonSet:        clusterEpsilonSet,
 		MinClusterSize:    clusterMinSize,
 		Refresh:           refresh,
+		DisableCache:      relatedEnabled,
 		CentralityBackend: backendFor(fullMDG),
 		StrictMDG:         strictMDG,
 	}
@@ -279,7 +320,11 @@ func main() {
 		WithQueryScorer(tuiQueryScorer(db, effective, env)).WithTheme(tuiContext).WithSettings(settingsModel)
 	p := tea.NewProgram(m, tea.WithAltScreen())
 
-	if _, err := p.Run(); err != nil {
+	_, err = p.Run()
+	if ghp, ok := provider.(*gh.GHProvider); ok && relatedEnabled {
+		ghp.CloseRelatedGit()
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -317,6 +362,22 @@ func backendFor(fullMDG bool) string {
 		return "mdg"
 	}
 	return ""
+}
+
+func configureRelatedDiscovery(provider forge.Forge, auth forge.AuthInfo, repo, forgeHost string, requested bool) error {
+	configured, ok := provider.(interface{ ConfigureRelatedDiscovery(bool) error })
+	if !ok {
+		return nil
+	}
+	// Empty input opens the single-repository picker. Topic mode keeps its
+	// existing scope; discovery is limited to public github.com repositories.
+	enabled := requested && !strings.HasPrefix(repo, "topic:") && auth.Provider == forge.ProviderGitHub &&
+		(auth.Host == "" || strings.EqualFold(auth.Host, "github.com")) &&
+		(forgeHost == "" || strings.EqualFold(forgeHost, "github.com"))
+	if repo != "" {
+		enabled = enabled && gh.ValidateRelatedTarget(repo, auth.Provider.String(), forgeHost) == nil
+	}
+	return configured.ConfigureRelatedDiscovery(enabled)
 }
 
 // createProvider detects the forge provider from the repo URL and flags,
@@ -405,6 +466,11 @@ Usage:
 Flags:
   --forge github|gitlab    Override provider detection
   --forge-host HOSTNAME    Self-hosted GitLab/GHES hostname
+  --related-repo OWNER/REPO
+                          Verify and include a public GitHub relative (repeatable,
+                          max 20; up to five minutes of Git work per candidate).
+  --related-discovery     Search for public GitHub repositories with shared ancestry.
+                          Uses the GitHub commit index and local Git (off by default).
   --refresh, --no-cache    Bypass cache (re-fetch all data)
   --heat-weights path      Path to JSON weight override file
   --tier N                 Max enrichment tier 1-3 (default 3). 1 fetches no

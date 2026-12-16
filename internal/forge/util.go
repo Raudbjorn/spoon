@@ -144,7 +144,7 @@ func FormatStars(n int) string {
 // a guess. Known miss: commits made locally before forking and pushed to the
 // new fork unchanged keep their older dates and are dropped.
 func PostForkBranches(f T1Data) []BranchRef {
-	if f.CreatedAt.IsZero() || len(f.Branches) == 0 {
+	if f.IsRelated() || f.CreatedAt.IsZero() || len(f.Branches) == 0 {
 		return f.Branches
 	}
 	kept := make([]BranchRef, 0, len(f.Branches))

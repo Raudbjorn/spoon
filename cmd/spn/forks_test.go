@@ -616,9 +616,9 @@ func TestSpnForksList_csv_emitsHeaderAndRows(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("expected 1 header + 2 data rows, got %d:\n%s", len(lines), stdout.String())
 	}
-	// The six trailing rank columns were appended (not inserted) so existing
-	// column positions stay stable; they are empty without --shortlist.
-	wantHeader := "id,owner,name,url,stars,pushed_at,is_archived,sub_forks,releases,heat,tier,t2_ahead,t2_behind,t2_mna,t3_contributors,t3_commit_span_days,cluster_name,cluster_score,expected_rank,p_score,p_top_k,p_first,rank_lo,rank_hi"
+	// Relationship provenance is appended after the existing rank columns,
+	// preserving every existing column position and blank native-row values.
+	wantHeader := "id,owner,name,url,stars,pushed_at,is_archived,sub_forks,releases,heat,tier,t2_ahead,t2_behind,t2_mna,t3_contributors,t3_commit_span_days,cluster_name,cluster_score,expected_rank,p_score,p_top_k,p_first,rank_lo,rank_hi,relationship,related_upstream,common_ancestor_sha,related_upstream_branch,related_candidate_branch,related_upstream_head_sha,related_candidate_head_sha,comparison_baseline,comparison_branch,comparison_upstream_head_sha,relationship_invalidated,comparison_unavailable"
 	if !strings.HasSuffix(lines[1], ",,,,,,") {
 		t.Errorf("rank columns should be empty without --shortlist: %s", lines[1])
 	}

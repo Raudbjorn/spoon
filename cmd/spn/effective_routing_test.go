@@ -90,7 +90,9 @@ func TestDispatchPassesConfigOnlyGitHubSettingsToRuntimeFactories(t *testing.T) 
 }
 
 func TestForkRoutesUseEffectiveForgeDefaults(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// OpenDefault can import the legacy data-dir store before opening the new
+	// config-dir store, so isolating only XDG_CONFIG_HOME still reaches real data.
+	isolateSpoonHome(t)
 	t.Setenv("SPOON_NO_EMBED", "1")
 	t.Setenv("SPOON_NO_VOYAGE", "1")
 	file := &config.Config{Forge: config.ForgeConfig{Provider: "gitlab", Host: "git.example"}}

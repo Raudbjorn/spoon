@@ -26,6 +26,7 @@ import (
 // the `spoon --json/--csv` and TUI paths) and internal/forksops (used by
 // `spn forks list`).
 type PipelineOptions struct {
+	DisableCache      bool // run-specific candidate sets must not read or replace the native cache
 	Enabled           bool // false → skip clustering entirely
 	TopN              int  // max forks to embed
 	Epsilon           float64
@@ -258,7 +259,7 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	// 2. Cache fast-path. Try to satisfy this pipeline from a previous run's
 	//    saved clusters before doing any expensive work.
 	skipClusterCache := opts.SiblingSimEnabled && siblingMode == SiblingSimModeForkIntent
-	if !opts.Refresh && !skipClusterCache {
+	if !opts.DisableCache && !opts.Refresh && !skipClusterCache {
 		if cached, ok := LoadCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo,
 			"", modelName, fingerprint); ok {
 			applyAssignmentsToForks(cached.Clusters, cached.Assignments, inputs.Forks)
@@ -452,24 +453,26 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	}
 	applyAssignmentsToForks(clusters, assignments, candidates)
 	// 10. Persist a cache entry. Failures are logged but non-fatal.
-	if err := SaveCache(ClusterCache{
-		SchemaVersion:     SchemaVersion,
-		ComputedAt:        time.Now().UTC(),
-		EmbedderModel:     modelName,
-		EmbedderEndpoint:  "",
-		ConfigFingerprint: fingerprint,
-		Provider:          provider,
-		Owner:             inputs.UpstreamOwner,
-		Repo:              inputs.UpstreamRepo,
-		Epsilon:           opts.Epsilon,
-		MinClusterSize:    opts.MinClusterSize,
-		TopM:              opts.TopN,
-		Clusters:          clusters,
-		Assignments:       assignments,
-	}); err != nil {
-		fmt.Fprintf(logger, "[cluster] cache save failed: %v (non-fatal)\n", err)
-	}
+	if !opts.DisableCache {
+		if err := SaveCache(ClusterCache{
+			SchemaVersion:     SchemaVersion,
+			ComputedAt:        time.Now().UTC(),
+			EmbedderModel:     modelName,
+			EmbedderEndpoint:  "",
+			ConfigFingerprint: fingerprint,
+			Provider:          provider,
+			Owner:             inputs.UpstreamOwner,
+			Repo:              inputs.UpstreamRepo,
+			Epsilon:           opts.Epsilon,
+			MinClusterSize:    opts.MinClusterSize,
+			TopM:              opts.TopN,
+			Clusters:          clusters,
+			Assignments:       assignments,
+		}); err != nil {
+			fmt.Fprintf(logger, "[cluster] cache save failed: %v (non-fatal)\n", err)
+		}
 
+	}
 	fmt.Fprintf(logger, "[cluster] embedded %d forks → %d clusters (incl. noise)\n",
 		len(candidates), len(clusters))
 	return nil, nil

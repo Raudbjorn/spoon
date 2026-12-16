@@ -90,6 +90,14 @@ func TestForksExport(t *testing.T) {
 		t.Fatalf("left staging file: %v %v", files, err)
 	}
 	f.err = nil
+	f.forks[0].Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CommonAncestorSHA: "abc"}
+	if run("--format", "ndjson") != 0 {
+		t.Fatal(stderr.String())
+	}
+	row = tui.ExportFork{}
+	if err := json.Unmarshal(stdout.Bytes(), &row); err != nil || row.Relationship == nil || row.CompareURL != "" {
+		t.Fatalf("related export %s, %v", stdout.String(), err)
+	}
 	f.forks = nil
 	if run() != 0 || !strings.Contains(stdout.String(), `"forks": []`) {
 		t.Fatalf("empty export %s %s", stdout.String(), stderr.String())
