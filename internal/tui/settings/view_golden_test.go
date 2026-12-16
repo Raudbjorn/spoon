@@ -12,7 +12,8 @@ import (
 )
 
 func TestGoldenSettingsSectionsAt80x24(t *testing.T) {
-	// The model resolves cache defaults from its snapshot, falling back to the real home.
+	// Readiness probes use the process cache, while the displayed path uses the snapshot.
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	env := map[string]string{"NO_COLOR": "1", "XDG_CACHE_HOME": "/settings-golden/cache"}
 	profiles := []struct {
 		name, color, glyph string
