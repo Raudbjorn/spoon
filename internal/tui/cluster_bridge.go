@@ -134,9 +134,16 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 		if f.RelationshipInvalidated {
 			continue
 		}
-		f.unclusteredScore = f.Heat.Score
+		f.clusterOrder = len(result.forks)
 		h := f.Heat
 		result.forks = append(result.forks, cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: &h})
+	}
+
+	if opts.TopN > 0 && opts.TopN < len(result.forks) {
+		m.clusterPool = make(map[string]bool, opts.TopN)
+		for _, r := range cluster.SelectClusterCandidates(result.forks, opts.TopN) {
+			m.clusterPool[r.T1.ID] = true
+		}
 	}
 
 	ctx := m.lifecycleCtx
@@ -252,7 +259,37 @@ func (silentWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 // --- Model handlers for cluster messages ---
 
-// A score or comparison change can affect membership and novelty across the pool.
+// Tier changes affect clustering only when they change the selected IDs.
+// Use pre-bonus scores and the worker's original tie order.
+func (m *Model) clusterPoolMatches() bool {
+	if m.clusterPool == nil {
+		return true
+	}
+	rows := make([]cluster.EnrichedFork, len(m.forks))
+	for i := range m.forks {
+		f := &m.forks[i]
+		if f.RelationshipInvalidated {
+			continue
+		}
+		h := &f.Heat
+		if m.clusterStatus == "done" {
+			h = &heat.HeatResult{Score: f.unclusteredScore}
+		}
+		rows[f.clusterOrder] = cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: h}
+	}
+	selected := cluster.SelectClusterCandidates(rows, m.clusterOpts.TopN)
+	if len(selected) != len(m.clusterPool) {
+		return false
+	}
+	for _, r := range selected {
+		if !m.clusterPool[r.T1.ID] {
+			return false
+		}
+	}
+	return true
+}
+
+// A comparison change can affect novelty throughout the pool.
 func (m *Model) applyClusterResults(rows []cluster.EnrichedFork) bool {
 	byID := make(map[string]*ScoredFork, len(m.forks))
 	for i := range m.forks {
@@ -266,17 +303,22 @@ func (m *Model) applyClusterResults(rows []cluster.EnrichedFork) bool {
 	}
 	for _, r := range rows {
 		f := byID[r.T1.ID]
-		if f == nil || f.T2 != r.T2 || f.Heat.Score != f.unclusteredScore {
+		if f == nil || f.T2 != r.T2 {
 			return false
 		}
 	}
+	if !m.clusterPoolMatches() {
+		return false
+	}
 	for _, r := range rows {
-		carryClusterFields(&byID[r.T1.ID].Heat, *r.Heat)
+		f := byID[r.T1.ID]
+		f.unclusteredScore = f.Heat.Score
+		carryClusterFields(&f.Heat, *r.Heat)
 	}
 	return true
 }
 
-const clusterInputsChanged = "comparisons changed, refresh to recompute"
+const clusterInputsChanged = "inputs changed, refresh to recompute"
 
 // Clear peer statistics together without repeating provider requests.
 func (m *Model) discardClusters() bool {
@@ -317,7 +359,7 @@ func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 	default:
 		m.clusterStatus = "done"
 	}
-	m.reapplySort()
+	m.sortKeepingSelection()
 	// Re-arm the message pump so we continue to receive any later
 	// cluster-related messages.
 	return m, waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)

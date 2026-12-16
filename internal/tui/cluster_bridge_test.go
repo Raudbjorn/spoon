@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"math"
 	"testing"
 	"testing/synctest"
 
@@ -240,4 +241,103 @@ func TestReplacementClusterWaitsOffUpdateLoop(t *testing.T) {
 			t.Error("replacement never ran")
 		}
 	})
+}
+
+func TestClusterDiscardRestoresSortAndFocus(t *testing.T) {
+	for _, action := range []string{"patch", "compare"} {
+		t.Run(action, func(t *testing.T) {
+			m := movementModel(3)
+			m.sortCol, m.clusterStatus = "heat", "done"
+			for i, score := range []float64{51, 53, 50} {
+				m.forks[i].unclusteredScore = score
+				m.forks[i].Heat.Score = score
+			}
+			m.forks[0].Heat.Score = 56
+			m.forks[0].Heat.NoveltyScore = 1
+			m.forks[2].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+			var msg tea.Msg = enrichBatchTickMsg{}
+			if action == "patch" {
+				m.forks[2].Heat.Score = 55
+				m.reapplySort()
+				m.restoreCursorByID("c/repo")
+				msg = patchResultMsg{forkID: "c/repo", t2: forge.T2Data{RelationshipInvalidated: true, UnavailableReason: "changed"}}
+			} else {
+				m.pendingUpdates = []tier2ResultMsg{{forkID: "c/repo", t2: forge.T2Data{Performed: true, AheadCount: 1}}}
+			}
+			selected := m.forks[m.cursor].Fork.ID
+			next, _ := m.Update(msg)
+			got := modelValue(t, next)
+			if got.forks[0].Fork.ID != "b/repo" || got.forks[got.cursor].Fork.ID != selected {
+				t.Fatalf("first = %s, selected = %s, want b/repo and %s", got.forks[0].Fork.ID, got.forks[got.cursor].Fork.ID, selected)
+			}
+			if action == "patch" && got.patchBody != "Patch unavailable: changed" {
+				t.Fatalf("lost patch status %q", got.patchBody)
+			}
+		})
+	}
+}
+
+func TestClusterTierUsesCurrentCandidatePool(t *testing.T) {
+	for _, timing := range []string{"before", "after"} {
+		for _, pool := range []string{"same", "changed"} {
+			t.Run(timing+"/"+pool, func(t *testing.T) {
+				m := tierScoredModel(t)
+				high := m.forks[0].Heat.Score
+				m.setMaxTier(2)
+				m.recomputeT2Score(0)
+				low := m.forks[0].Heat.Score
+				m.setMaxTier(3)
+				m.recomputeT2Score(0)
+				peer := low - 1
+				if pool == "changed" {
+					peer = (low + high) / 2
+				}
+				m.forks = append(m.forks, makeSF("b/repo", peer, "", "", 0))
+				m.clusterOpts = ClusterOptions{Enabled: true, DisableCache: true, TopN: 1}
+				m.maybeStartClusterPipeline()()
+				msg := (<-m.clusterMsgs).(clusterResultMsg)
+				// Inject the assignment for a pool smaller than the pipeline minimum.
+				msg.Skip = nil
+				msg.forks[0].Heat.ClusterID = "selected"
+				msg.forks[0].Heat.NoveltyScore = 1
+				if timing == "before" {
+					m.cycleMaxTier()
+				}
+				m.handleClusterResult(msg)
+				if timing == "after" {
+					m.cycleMaxTier()
+				}
+				m.restoreCursorByID("a/repo")
+				h := m.forks[m.cursor].Heat
+				// Recency changes slightly between scoring calls.
+				const tolerance = 1e-5
+				if pool == "changed" {
+					if m.clusterStatus != "skipped" || h.ClusterID != "" || math.Abs(h.Score-low) > tolerance {
+						t.Fatalf("obsolete result retained: %s, %q, score %v want %v", m.clusterStatus, h.ClusterID, h.Score, low)
+					}
+				} else if m.clusterStatus != "done" || h.ClusterID != "selected" || math.Abs(h.Score-(low+5)) > tolerance {
+					t.Fatalf("valid result lost: %s, %q, score %v want %v", m.clusterStatus, h.ClusterID, h.Score, low+5)
+				}
+			})
+		}
+	}
+}
+
+func TestClusterTopTiePreservesLaunchOrder(t *testing.T) {
+	m := movementModel(3)
+	m.forks[0].RelationshipInvalidated = true
+	m.forks[1].Heat.Score = m.forks[2].Heat.Score
+	m.clusterOpts = ClusterOptions{Enabled: true, DisableCache: true, TopN: 1}
+	m.maybeStartClusterPipeline()()
+	msg := (<-m.clusterMsgs).(clusterResultMsg)
+	msg.Skip = nil
+	msg.forks[0].Heat.ClusterID = "first"
+	// Removing an excluded witness and reversing tied peers leaves the input unchanged.
+	m.forks = m.forks[1:]
+	m.forks[0], m.forks[1] = m.forks[1], m.forks[0]
+	m.handleClusterResult(msg)
+	m.restoreCursorByID("b/repo")
+	if m.clusterStatus != "done" || m.forks[m.cursor].Heat.ClusterID != "first" {
+		t.Fatal("table reordering changed a tie at the candidate limit")
+	}
 }

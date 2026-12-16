@@ -250,7 +250,9 @@ func TestRelatedInvalidationDropsExistingRank(t *testing.T) {
 	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
 	m.pendingUpdates = []tier2ResultMsg{{forkID: m.forks[0].Fork.ID, t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now().UTC(), UnavailableReason: "witness_changed"}}}
 	m.processPendingUpdates()
-	if m.shortlistPoolSize() != 3 || m.forks[0].Rank != nil {
+	// Invalidating the row may move it when the active sort is restored.
+	m.restoreCursorByID("alice/tool")
+	if m.shortlistPoolSize() != 3 || m.forks[m.cursor].Fork.ID != "alice/tool" || m.forks[m.cursor].Rank != nil {
 		t.Fatal("invalidated relationship still counted in the shortlist")
 	}
 }
@@ -280,8 +282,14 @@ func TestRelatedLatePatchOnlyInvalidatesRequestedWitness(t *testing.T) {
 		m.forks[0] = ScoredFork{Fork: forge.T1Data{ID: "other/copy", Relationship: &current}, T2: &forge.T2Data{Performed: true, AheadCount: 1}}
 		out, _ := m.Update(patchResultMsg{seq: 1, forkID: "other/copy", witness: &proof, t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now(), UnavailableReason: "witness_heads_changed"}})
 		got := out.(Model)
-		if got.forks[0].RelationshipInvalidated == refreshed || (got.forks[0].T2 != nil) != refreshed || got.patchBody != "selected" || !got.patchLoading {
-			t.Fatalf("refreshed=%v invalidation=%v patch=%q loading=%v", refreshed, got.forks[0].RelationshipInvalidated, got.patchBody, got.patchLoading)
+		// A re-sort can move both rows. The obsolete patch must leave the current selection intact.
+		if got.forks[got.cursor].Fork.ID != "b/repo" || got.patchBody != "selected" || !got.patchLoading {
+			t.Fatal("late patch disturbed the active request")
+		}
+		got.restoreCursorByID("other/copy")
+		row := got.forks[got.cursor]
+		if row.Fork.ID != "other/copy" || row.RelationshipInvalidated == refreshed || (row.T2 != nil) != refreshed {
+			t.Fatalf("refreshed=%v invalidation=%v", refreshed, row.RelationshipInvalidated)
 		}
 	}
 }

@@ -202,7 +202,7 @@ func TestReenrichPending_SelectsOnlySkippedForks(t *testing.T) {
 // it. Neither needs a network call.
 func TestCycleMaxTier_TogglesLoneWolfScoring(t *testing.T) {
 	m := tierScoredModel(t)
-	if m.forks[0].Heat.LoneWolfV2 == nil {
+	if m.forks[0].Heat.LoneWolfV2 == nil || !m.forks[0].Heat.LoneWolfV2.Detected {
 		t.Fatal("fixture must start with lone-wolf scoring wired at T3")
 	}
 	t3Score := m.forks[0].Heat.Score
@@ -283,6 +283,8 @@ func tierScoredModel(t *testing.T) *Model {
 
 	now := time.Now()
 	m.forks[0].T2 = &forge.T2Data{
+		// Cross the lone-wolf MNA threshold so the tier delta exceeds clock drift.
+		Diffs:       []forge.FileDiff{{Path: "feature.go", Additions: 400}},
 		AheadCount:  6,
 		BehindCount: 1,
 		Performed:   true,

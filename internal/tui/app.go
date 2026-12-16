@@ -63,6 +63,7 @@ type ScoredFork struct {
 	// statID is the fork's key in the scorer's percentile table. Assigned at
 	// initial scoring; stable across re-sorts of m.forks.
 	statID           int64
+	clusterOrder     int     // Launch order breaks ties at the cluster limit even after the table moves.
 	unclusteredScore float64 // Exact baseline, since cluster bonuses saturate at 100.
 
 	// Enriched is true once a real T2 compare has settled for this fork (cache
@@ -259,7 +260,8 @@ type Model struct {
 
 	listSeq           int // Identifies the current fork list across refreshes.
 	clusterOpts       ClusterOptions
-	clusterSlot       chan struct{} // Serialize writes by successive passes without blocking Update.
+	clusterPool       map[string]bool // Original selected IDs for a capped run.
+	clusterSlot       chan struct{}   // Serialize writes by successive passes without blocking Update.
 	clusterCancel     context.CancelFunc
 	clusterRan        bool         // true after the pipeline has been kicked off
 	clusterStatus     string       // "pending", "running", "skipped: <reason>", "done"
@@ -557,7 +559,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.invalidateRelated(i, msg.t2)
 				m.assignDuplicateGroups()
-				m.recomputeShortlist()
+				m.sortKeepingSelection()
 				break
 			}
 		}
@@ -868,20 +870,17 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	coverageDirty := false
-	shortlistDirty := false
+	sortDirty := false
 	// Captured before any row is dropped below, so the cursor stays on the
 	// same fork rather than the same index.
-	var selectedID string
-	if m.cursor >= 0 && m.cursor < len(m.forks) {
-		selectedID = m.forks[m.cursor].Fork.ID
-	}
+	selectedID := m.selectedForkID()
 	gone := map[string]bool{}
 
 	for _, update := range m.pendingUpdates {
 		m.enrichDone++
 
 		if update.unreachable {
-			shortlistDirty = m.discardClusters() || shortlistDirty
+			sortDirty = m.discardClusters() || sortDirty
 			gone[update.forkID] = true
 			continue
 		}
@@ -938,14 +937,14 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 					m.forks[i].ComparisonUnavailable = t2.UnavailableReason
 					if t2.RelationshipInvalidated {
 						m.invalidateRelated(i, t2)
-						shortlistDirty = true
+						sortDirty = true
 					} else if m.forks[i].Fork.IsRelated() {
 						m.persistCompare(i, nil)
 					}
 					break
 				}
 
-				shortlistDirty = m.discardClusters() || shortlistDirty
+				sortDirty = m.discardClusters() || sortDirty
 				m.forks[i].T2 = &t2
 				m.forks[i].Enriching = false
 				m.forks[i].Enriched = true
@@ -983,19 +982,14 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		m.forks = kept
 	}
 
-	if shortlistDirty {
-		m.recomputeShortlist()
-	}
-
-	// Re-group after each settled batch: T2 landing can sharpen a fork's key
-	// from the diff-shape fallback to an exact head SHA. Gather rather than
-	// re-sort: the rows are already in the user's chosen order, and gathering
-	// only moves the members of a freshly-formed group next to each other
-	// instead of reordering everything. It can still move rows, though -- so
-	// the fork under the cursor (captured above) is restored afterward, same
-	// as the sweep handler does for its own re-sort.
+	// Keep ordinary streaming updates stable. Losing cluster evidence or a
+	// witness can change the order of every peer, even outside this batch.
 	m.assignDuplicateGroups()
-	m.gatherDuplicateGroups(0, len(m.forks))
+	if sortDirty {
+		m.reapplySort()
+	} else {
+		m.gatherDuplicateGroups(0, len(m.forks))
+	}
 	m.restoreCursorByID(selectedID)
 	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
 
@@ -1273,21 +1267,12 @@ func (m *Model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 // The cursor is re-anchored to the same fork across the toggle so the
 // user's selection doesn't jump after the resort.
 func (m *Model) toggleGroupByCluster() {
-	var selectedID string
-	if m.cursor >= 0 && m.cursor < len(m.forks) {
-		selectedID = m.forks[m.cursor].Fork.ID
-	}
 	if !m.hasClusterData() {
 		m.errMsg = "no clusters available"
 		m.errMsgTime = time.Now()
-		m.groupByCluster = !m.groupByCluster
-		m.reapplySort()
-		m.restoreCursorByID(selectedID)
-		return
 	}
 	m.groupByCluster = !m.groupByCluster
-	m.reapplySort()
-	m.restoreCursorByID(selectedID)
+	m.sortKeepingSelection()
 }
 
 // reapplySort routes through either sortForks (flat) or
@@ -1302,6 +1287,19 @@ func (m *Model) reapplySort() {
 	} else {
 		m.sortForks()
 	}
+}
+
+func (m *Model) selectedForkID() string {
+	if m.cursor >= 0 && m.cursor < len(m.forks) {
+		return m.forks[m.cursor].Fork.ID
+	}
+	return ""
+}
+
+func (m *Model) sortKeepingSelection() {
+	selectedID := m.selectedForkID()
+	m.reapplySort()
+	m.restoreCursorByID(selectedID)
 }
 
 // restoreCursorByID finds the fork with the given ID in m.forks and sets
@@ -1727,6 +1725,7 @@ func (m *Model) scoreForks(forks []forge.T1Data) {
 		m.clusterCancel = nil
 	}
 	m.clusterRan = false
+	m.clusterPool = nil
 	m.listSeq++
 	m.clusterStatus, m.clusterSkipReason = "", ""
 	m.forks = make([]ScoredFork, 0, len(live))
@@ -1967,18 +1966,16 @@ func (m *Model) cycleMaxTier() tea.Cmd {
 // and the cursor. No network: raising 2→3 or lowering 3→2 only changes which
 // scoring components are wired.
 func (m *Model) rescoreAllEnriched() {
-	var selectedID string
-	if m.cursor >= 0 && m.cursor < len(m.forks) {
-		selectedID = m.forks[m.cursor].Fork.ID
-	}
 	for i := range m.forks {
 		if m.forks[i].T2 != nil {
 			m.recomputeT2Score(i)
 		}
 	}
+	if m.clusterStatus == "done" && !m.clusterPoolMatches() {
+		m.discardClusters()
+	}
 	m.assignDuplicateGroups()
-	m.reapplySort()
-	m.restoreCursorByID(selectedID)
+	m.sortKeepingSelection()
 }
 
 // reenrichPending dispatches compares for forks that were skipped at a lower

@@ -290,7 +290,7 @@ func (m *Model) handleBatchDivergence(msg batchDivergenceMsg) (tea.Model, tea.Cm
 		m.batchErr = msg.err.Error()
 	}
 
-	coverageDirty := false
+	coverageDirty, lostClusters := false, false
 	rest := make([]enrichEntry, 0, len(msg.order))
 	for _, e := range msg.order {
 		if e.cached != nil && !msg.missing[e.fork.ID] {
@@ -304,13 +304,10 @@ func (m *Model) handleBatchDivergence(msg batchDivergenceMsg) (tea.Model, tea.Cm
 			// prevents the replacement compare from running.
 			for i := range m.forks {
 				if m.forks[i].Fork.ID == e.fork.ID {
-					lostClusters := m.discardClusters()
+					lostClusters = m.discardClusters() || lostClusters
 					m.forks[i].T2 = nil
 					m.forks[i].Enriched = false
 					m.recomputeT2Score(i)
-					if lostClusters {
-						m.recomputeShortlist()
-					}
 					m.persistCompare(i, e.cached)
 					coverageDirty = true
 					break
@@ -337,6 +334,10 @@ func (m *Model) handleBatchDivergence(msg batchDivergenceMsg) (tea.Model, tea.Cm
 		default:
 			rest = append(rest, e)
 		}
+	}
+	if lostClusters {
+		m.assignDuplicateGroups()
+		m.sortKeepingSelection()
 	}
 	cmds := m.dispatchQueued(rest)
 	if coverageDirty {
