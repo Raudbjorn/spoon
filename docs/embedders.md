@@ -385,3 +385,17 @@ tokenizer, which panics from inside its own goroutines when the model cache is
 not fully usable — unrecoverable from this package, so it would abort the test
 binary instead of reporting a skipped leg. Compare the FastEmbed baseline through
 `spn search` output instead.)
+
+## Native integration tests
+
+The ordinary suite excludes the three real FastEmbed tests even if a
+previous test discovered ONNX Runtime and set `ONNX_PATH`. To opt in, pass
+the dedicated build tag and the path of the runtime library. The search
+and embedding tests can each download a model into a temporary cache.
+The TUI test requires a provisioned model.
+
+```sh
+ONNX_PATH=/path/to/libonnxruntime.so go test -tags fastembed_integration \
+  -run '^(TestSearchRanksSemanticMatchFirst|TestFastEmbedIntegration|TestEmbedRunIntegration)$' \
+  ./cmd/spn ./internal/embed ./internal/tui
+```
