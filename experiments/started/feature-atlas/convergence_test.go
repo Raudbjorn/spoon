@@ -8,6 +8,11 @@ import (
 )
 
 func TestDirectionAndAnchor(t *testing.T) {
+	for _, input := range []string{"", "not a diff"} {
+		if _, err := signatures([]byte(input)); err == nil {
+			t.Fatal("accepted input without files")
+		}
+	}
 	unit := func(name, old, next string) []signature {
 		patch := fmt.Sprintf("diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@ func %s() {\n-%s\n+%s\n", name, old, next)
 		s, err := signatures([]byte(patch))

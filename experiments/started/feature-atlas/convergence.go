@@ -23,6 +23,9 @@ func signatures(patch []byte) ([]signature, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no diff files")
+	}
 	result := atlas.Slice(files)
 	if len(result.Unknown) > 0 {
 		return nil, fmt.Errorf("incomplete comparison: %v", result.Unknown)
