@@ -34,6 +34,35 @@ func applyFilterVia(t *testing.T, m *Model, q string) {
 	}
 }
 
+func TestFilterNamesAllSearchableRows(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		rows          int
+		related       bool
+		prompt, empty string
+	}{
+		{"native only", 4, false, "Filter 4 forks by", "No forks match"},
+		{"mixed", 4, true, "Filter 4 repositories by", "No repositories match"},
+		{"one native", 1, false, "Filter 1 fork by", "No forks match"},
+		{"one related", 1, true, "Filter 1 repository by", "No repositories match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := filterModel()
+			m.forks = m.forks[:tc.rows]
+			if tc.related {
+				m.forks[tc.rows-1].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+			}
+			if got := m.viewFilterPrompt(); !strings.Contains(got, tc.prompt) {
+				t.Errorf("prompt missing %q in %q", tc.prompt, got)
+			}
+			applyFilterVia(t, m, "zzz-nothing")
+			if got := m.viewTable(); !strings.Contains(got, tc.empty) {
+				t.Errorf("empty message missing %q in %q", tc.empty, got)
+			}
+		})
+	}
+}
+
 func TestFilterNarrowsVisibleRows(t *testing.T) {
 	m := filterModel()
 	applyFilterVia(t, m, "widget")
