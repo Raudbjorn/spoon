@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -62,3 +63,12 @@ class PrevalenceTest(unittest.TestCase):
             _, patch_text = prevalence.evidence(Path(root), dict(row, id="001"))
             self.assertIn("@@ -3,5 +3,5 @@", patch_text)
             self.assertEqual(prevalence.anchors(patch_text), {("test.go", "func Example() {")})
+
+            attrs = Path(root) / "attributes"
+            attrs.write_text("*.go diff=custom\n", encoding="utf-8")
+            config = Path(root) / "gitconfig"
+            for option in ("xfuncname = ^never$", "binary = true"):
+                config.write_text(f'[core]\nattributesFile = "{attrs}"\n[diff "custom"]\n{option}\n', encoding="utf-8")
+                with self.subTest(option=option), patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config)):
+                    _, actual = prevalence.evidence(Path(root), dict(row, id="001"))
+                    self.assertEqual(prevalence.anchors(actual), prevalence.anchors(patch_text))
