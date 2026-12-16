@@ -6,8 +6,8 @@
 // W0.1 collection seam:
 //
 //	HashFixture(path)              SHA-256 of a real file
-//	HashArtifactBytes(name, b)     SHA-256 of an in-memory artifact
-//	ScoreFixture(...)              deterministic fixture scorer
+//	HashArtifactBytes(b)     SHA-256 of an in-memory artifact
+//	ScoreFixtures(...)              deterministic fixture scorer
 //	Render(inputs, measurements)   assemble + validate Manifest
 package harness
 
@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/svnbjrn/spoon/experiments/started/performance-accuracy-program/identity"
@@ -70,12 +71,9 @@ func HashFixture(path string) (string, error) {
 }
 
 // HashArtifactBytes returns the SHA-256 of an in-memory artifact.
-func HashArtifactBytes(name string, b []byte) string {
-	h := sha256.New()
-	h.Write([]byte(name))
-	h.Write([]byte{0})
-	h.Write(b)
-	return hex.EncodeToString(h.Sum(nil))
+func HashArtifactBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // ScoreFunc is a deterministic fixture scorer. It receives the
@@ -151,11 +149,10 @@ func Render(in Inputs, measurements manifest.Measurements) (manifest.Manifest, e
 	})
 
 	coverage := measurements.Coverage
+	coverage.FailureRows = slices.Clone(coverage.FailureRows)
+	coverage.MissingRows = slices.Clone(coverage.MissingRows)
 	manifest.SortFailedRows(coverage.FailureRows)
 	manifest.SortMissingRows(coverage.MissingRows)
-	// The top-level FailedRows mirror is constructed from BOTH the
-	// failure ledger and the missing ledger. The validator compares
-	// IDs, not counts.
 	failedRows := buildTopLevelFailedRows(coverage.FailureRows, coverage.MissingRows)
 	manifest.SortFailedRows(failedRows)
 
@@ -248,31 +245,35 @@ func Write(dir, name string, in Inputs, measurements manifest.Measurements) (str
 		return "", fmt.Errorf("create temp: %w", err)
 	}
 	tmpName := tmp.Name()
+	defer func() {
+		if tmp != nil {
+			tmp.Close()
+		}
+		if tmpName != "" {
+			os.Remove(tmpName)
+		}
+	}()
 	enc := json.NewEncoder(tmp)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "")
 	if err := enc.Encode(m); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
 		return "", fmt.Errorf("encode: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
 		return "", fmt.Errorf("sync: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
+	err = tmp.Close()
+	tmp = nil
+	if err != nil {
 		return "", fmt.Errorf("close: %w", err)
 	}
 	if err := os.Chmod(tmpName, 0o600); err != nil {
-		os.Remove(tmpName)
 		return "", fmt.Errorf("chmod: %w", err)
 	}
 	if err := os.Rename(tmpName, final); err != nil {
-		os.Remove(tmpName)
 		return "", fmt.Errorf("rename: %w", err)
 	}
+	tmpName = ""
 	return final, nil
 }
 

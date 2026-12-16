@@ -306,6 +306,8 @@ func TestValidate_RejectsAuthOpaqueIDCredentialLeak(t *testing.T) {
 	m.GitHubTransport.AuthOpaqueID = "[github_token_redacted]"
 	if err := Validate(m); err == nil {
 		t.Fatalf("expected credential leak rejection, got nil")
+	} else if strings.Contains(err.Error(), m.GitHubTransport.AuthOpaqueID) {
+		t.Fatal("diagnostic disclosed the rejected opaque ID")
 	}
 }
 
@@ -433,6 +435,15 @@ func TestValidate_AcceptsFailureRowsInAnyOrder(t *testing.T) {
 	if err := Validate(m); err != nil {
 		t.Fatalf("unordered failures must be accepted by validator (canonicalized at render time), got %v", err)
 	}
+	m.FailedRows[1].Score = nan()
+	if err := Validate(m); err == nil {
+		t.Error("accepted a nonfinite mirror score")
+	}
+	m.FailedRows[1] = m.FailedRows[0]
+	if err := Validate(m); err == nil {
+		t.Error("a repeated failed ID hid the other failure")
+	}
+
 }
 
 func TestValidate_RejectsAuthClassValues(t *testing.T) {
@@ -564,5 +575,31 @@ func TestValidate_EncodesEmptyPrefixesExplicitly(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"passagePrefix":""`) {
 		t.Fatalf("passagePrefix must be encoded unconditionally, got: %s", raw)
+	}
+}
+
+func TestValidateRejectsConflictingMetadata(t *testing.T) {
+	for name, change := range map[string]func(*Manifest){
+		"frozen duplicate": func(m *Manifest) {
+			m.FrozenInputs.CandidateOrder = append(m.FrozenInputs.CandidateOrder, "repo/a")
+			m.Measurements.Coverage.TotalCandidates++
+		},
+		"negative download": func(m *Manifest) { m.Measurements.ArtifactDownloadBytes = -1 },
+		"legacy tokenizer": func(m *Manifest) {
+			m.Tokenizer.Repository = "example/new"
+			m.Tokenizer.SourceRevision = ""
+			m.Tokenizer.SourceRevisionUnavailable = true
+			m.Tokenizer.Artifacts[0].SourceRevisionUnavailable = true
+		},
+		"conflicting flag":    func(m *Manifest) { m.Model.Artifacts[0].SourceRevisionUnavailable = true },
+		"mismatched revision": func(m *Manifest) { m.Tokenizer.Artifacts[0].SourceRevision = "abcdef0" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := validManifest()
+			change(&m)
+			if err := Validate(m); err == nil {
+				t.Fatal("accepted conflicting metadata")
+			}
+		})
 	}
 }

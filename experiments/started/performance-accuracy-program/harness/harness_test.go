@@ -325,3 +325,17 @@ func TestWrite_Atomic(t *testing.T) {
 		t.Fatal("written manifest missing schemaVersion")
 	}
 }
+
+func TestRenderPreservesCallerOrder(t *testing.T) {
+	in, m := baseInputs(), baseMeasurements()
+	in.FrozenInputs.CandidateOrder = append(in.FrozenInputs.CandidateOrder, "z", "x", "w", "v")
+	m.Coverage.TotalCandidates += 4
+	m.Coverage.FailureRows = []manifest.FailureRow{{CandidateID: "z"}, {CandidateID: "x"}}
+	m.Coverage.MissingRows = []manifest.MissingRow{{CandidateID: "w"}, {CandidateID: "v"}}
+	if _, err := Render(in, m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Coverage.FailureRows[0].CandidateID != "z" || m.Coverage.MissingRows[0].CandidateID != "w" {
+		t.Fatal("Render reordered caller ledgers")
+	}
+}

@@ -31,7 +31,6 @@ import (
 	"math"
 	"regexp"
 	"sort"
-	"strings"
 )
 
 // SchemaVersion is the canonical W0.1 envelope version.
@@ -293,7 +292,20 @@ func validateProvenance(p Provenance) error {
 	return nil
 }
 
-func validateArtifacts(prefix string, artifacts []Artifact, sourceRevisionUnavailable bool) error {
+func validateArtifacts(prefix, repository, revision string, unavailable bool, artifacts []Artifact) error {
+	if repository == "" {
+		return fmt.Errorf("%s.repository: required", prefix)
+	}
+	if unavailable {
+		if !LegacyOnlyRepositories[repository] {
+			return fmt.Errorf("%s.repository: %q is not in the legacy allowlist", prefix, repository)
+		}
+		if revision != "" {
+			return fmt.Errorf("%s.sourceRevision: must be empty when unavailable", prefix)
+		}
+	} else if !gitHeadPattern.MatchString(revision) {
+		return fmt.Errorf("%s.sourceRevision: required lowercase hex (7-40 chars), got %q", prefix, revision)
+	}
 	if len(artifacts) == 0 {
 		return fmt.Errorf("%s.artifacts: at least one artifact required", prefix)
 	}
@@ -312,36 +324,19 @@ func validateArtifacts(prefix string, artifacts []Artifact, sourceRevisionUnavai
 		if a.Bytes < 0 {
 			return fmt.Errorf("%s.artifacts[%s].bytes: must be >= 0, got %d", prefix, a.Name, a.Bytes)
 		}
-		// Each artifact must explicitly carry the unavailable flag
-		// when the model/tokenizer is legacy.
-		if sourceRevisionUnavailable && !a.SourceRevisionUnavailable {
-			return fmt.Errorf("%s.artifacts[%s]: must carry sourceRevisionUnavailable=true when record is legacy", prefix, a.Name)
+		if a.SourceRevisionUnavailable != unavailable || (a.SourceRevision != "" && a.SourceRevision != revision) {
+			return fmt.Errorf("%s.artifacts[%s]: revision conflicts with parent record", prefix, a.Name)
 		}
 	}
 	return nil
 }
 
 func validateModel(m ModelRecord) error {
-	if m.Repository == "" {
-		return errors.New("model.repository: required")
+	if err := validateArtifacts("model", m.Repository, m.SourceRevision, m.SourceRevisionUnavailable, m.Artifacts); err != nil {
+		return err
 	}
-	if m.SourceRevisionUnavailable {
-		if !LegacyOnlyRepositories[m.Repository] {
-			return fmt.Errorf("model.repository: %q is not in the legacy allowlist; cannot use sourceRevisionUnavailable=true", m.Repository)
-		}
-		if m.LegacyIdentity == "" {
-			return errors.New("model.legacyIdentity: required when sourceRevisionUnavailable=true")
-		}
-		if err := validateArtifacts("model", m.Artifacts, true); err != nil {
-			return err
-		}
-	} else {
-		if !gitHeadPattern.MatchString(m.SourceRevision) {
-			return fmt.Errorf("model.sourceRevision: required lowercase hex (7-40 chars), got %q", m.SourceRevision)
-		}
-		if err := validateArtifacts("model", m.Artifacts, false); err != nil {
-			return err
-		}
+	if m.SourceRevisionUnavailable && m.LegacyIdentity == "" {
+		return errors.New("model.legacyIdentity: required when sourceRevisionUnavailable=true")
 	}
 	if m.Dimension <= 0 {
 		return errors.New("model.dimension: must be > 0")
@@ -374,20 +369,8 @@ func validateModel(m ModelRecord) error {
 }
 
 func validateTokenizer(t TokenizerRecord) error {
-	if t.Repository == "" {
-		return errors.New("tokenizer.repository: required")
-	}
-	if t.SourceRevisionUnavailable {
-		if err := validateArtifacts("tokenizer", t.Artifacts, true); err != nil {
-			return err
-		}
-	} else {
-		if !gitHeadPattern.MatchString(t.SourceRevision) {
-			return fmt.Errorf("tokenizer.sourceRevision: required lowercase hex (7-40 chars), got %q", t.SourceRevision)
-		}
-		if err := validateArtifacts("tokenizer", t.Artifacts, false); err != nil {
-			return err
-		}
+	if err := validateArtifacts("tokenizer", t.Repository, t.SourceRevision, t.SourceRevisionUnavailable, t.Artifacts); err != nil {
+		return err
 	}
 	if t.TokenizerIDString == "" {
 		return errors.New("tokenizer.tokenizerIdString: required")
@@ -451,10 +434,10 @@ func validateGitHubTransport(g GitHubTransport) error {
 		}
 	case "opaque":
 		if !opaqueIDPattern.MatchString(g.AuthOpaqueID) {
-			return fmt.Errorf("githubTransport.authOpaqueId: must be 32-char lowercase hex for authClass=opaque, got %q", g.AuthOpaqueID)
+			return errors.New("githubTransport.authOpaqueId: must be 32-char lowercase hex for authClass=opaque")
 		}
 	default:
-		return fmt.Errorf("githubTransport.authClass: must be one of {anonymous, gh-default, opaque}, got %q", g.AuthClass)
+		return errors.New("githubTransport.authClass: must be one of {anonymous, gh-default, opaque}")
 	}
 	if g.APIVersion == "" {
 		return errors.New("githubTransport.apiVersion: required")
@@ -499,6 +482,9 @@ func validateRanks(rcs []RankedCandidate) error {
 }
 
 func validateMeasurements(m Measurements) error {
+	if m.ArtifactDownloadBytes < 0 {
+		return errors.New("measurements.artifactDownloadBytes: must be >= 0")
+	}
 	if m.WallTimeMS < 0 {
 		return errors.New("measurements.wallTimeMs: must be >= 0")
 	}
@@ -524,6 +510,9 @@ func validateMeasurements(m Measurements) error {
 func validateCoveragePartition(m Manifest) error {
 	expected := make(map[string]bool, len(m.FrozenInputs.CandidateOrder))
 	for _, id := range m.FrozenInputs.CandidateOrder {
+		if id == "" || expected[id] {
+			return fmt.Errorf("frozenInputs.candidateOrder: empty or duplicate id %q", id)
+		}
 		expected[id] = true
 	}
 	seen := make(map[string]string, len(m.FrozenInputs.CandidateOrder))
@@ -548,14 +537,14 @@ func validateCoveragePartition(m Manifest) error {
 		}
 		seen[f.CandidateID] = "failure"
 	}
-	for _, m := range m.Measurements.Coverage.MissingRows {
-		if !expected[m.CandidateID] {
-			return fmt.Errorf("coverage partition: missing id %q is not in frozenInputs.candidateOrder", m.CandidateID)
+	for _, missing := range m.Measurements.Coverage.MissingRows {
+		if !expected[missing.CandidateID] {
+			return fmt.Errorf("coverage partition: missing id %q is not in frozenInputs.candidateOrder", missing.CandidateID)
 		}
-		if prev, dup := seen[m.CandidateID]; dup {
-			return fmt.Errorf("coverage partition: id %q appears twice (prev=%q)", m.CandidateID, prev)
+		if prev, dup := seen[missing.CandidateID]; dup {
+			return fmt.Errorf("coverage partition: id %q appears twice (prev=%q)", missing.CandidateID, prev)
 		}
-		seen[m.CandidateID] = "missing"
+		seen[missing.CandidateID] = "missing"
 	}
 	// Every frozen candidate must appear exactly once.
 	if len(seen) != len(expected) {
@@ -585,23 +574,21 @@ func validateCoveragePartition(m Manifest) error {
 // validateFailedRowsConsistency ensures the top-level FailedRows
 // mirror the coverage ledger (attempted + missing) by candidate ID.
 func validateFailedRowsConsistency(m Manifest) error {
-	want := make(map[string]bool, len(m.Measurements.Coverage.FailureRows)+len(m.Measurements.Coverage.MissingRows))
+	want := make(map[string]FailureRow)
 	for _, f := range m.Measurements.Coverage.FailureRows {
-		want[f.CandidateID] = true
+		want[f.CandidateID] = f
 	}
 	for _, mi := range m.Measurements.Coverage.MissingRows {
-		want[mi.CandidateID] = true
+		want[mi.CandidateID] = FailureRow{CandidateID: mi.CandidateID, Kind: "missing", Detail: mi.Reason}
 	}
 	if len(m.FailedRows) != len(want) {
-		return fmt.Errorf("failedRows: top-level has %d entries, expected %d (matching coverage.ledger)",
-			len(m.FailedRows), len(want))
+		return fmt.Errorf("failedRows: got %d entries, expected %d", len(m.FailedRows), len(want))
 	}
-	got := make(map[string]bool, len(m.FailedRows))
 	for _, f := range m.FailedRows {
-		got[f.CandidateID] = true
-		if !want[f.CandidateID] {
-			return fmt.Errorf("failedRows: top-level entry for %q is not in the coverage ledger", f.CandidateID)
+		if row, ok := want[f.CandidateID]; !ok || row != f {
+			return fmt.Errorf("failedRows: repeated or inconsistent entry for %q", f.CandidateID)
 		}
+		delete(want, f.CandidateID)
 	}
 	return nil
 }
@@ -672,18 +659,4 @@ func sortStringList(in []string) []string {
 func ProvenanceDirtySorted(p Provenance) Provenance {
 	p.DirtyPaths = sortStringList(p.DirtyPaths)
 	return p
-}
-
-// MustNotContainCredentials scans a string for known GitHub credential
-// patterns.
-func MustNotContainCredentials(field, s string) error {
-	for _, prefix := range []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"} {
-		if strings.Contains(s, prefix) {
-			return fmt.Errorf("%s: contains GitHub credential prefix %q", field, prefix)
-		}
-	}
-	if strings.Contains(s, "Bearer ") || strings.Contains(s, "Basic ") {
-		return fmt.Errorf("%s: contains HTTP credential scheme", field)
-	}
-	return nil
 }

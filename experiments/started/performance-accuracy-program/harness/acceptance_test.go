@@ -12,9 +12,9 @@
 package harness
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/svnbjrn/spoon/experiments/started/performance-accuracy-program/manifest"
@@ -28,28 +28,19 @@ func TestAcceptance_TwoRunsProduceIdenticalDeterministicOutput(t *testing.T) {
 		t.Fatalf("write fixture: %v", err)
 	}
 	modelBytes := []byte("fake-onnx-weights-placeholder")
-	modelSHA := HashArtifactBytes("model.onnx", modelBytes)
 	tokBytes := []byte("fake-tokenizer-json-placeholder")
-	tokSHA := HashArtifactBytes("tokenizer.json", tokBytes)
-	fixtureSHA, err := HashFixture(fixturePath)
-	if err != nil {
-		t.Fatalf("HashFixture: %v", err)
-	}
-
-	// Deterministic scorer.
-	scorer := func(id string, fx []byte) (float64, int, error) {
-		sum := 0
-		for _, b := range fx {
-			sum += int(b)
-		}
-		return float64(sum%100+1) / 100.0, 1, nil
-	}
+	// A fixed score isolates fixture provenance from ranking changes.
+	scorer := func(string, []byte) (float64, int, error) { return 0.5, 1, nil }
 	candidates := []string{"repo/a", "repo/b", "repo/c"}
 
 	build := func() manifest.Manifest {
+		fixtureSHA, err := HashFixture(fixturePath)
+		if err != nil {
+			t.Fatal(err)
+		}
 		in := baseInputs()
-		in.Model.Artifacts = []manifest.Artifact{{Name: "model.onnx", SHA256: modelSHA, Bytes: int64(len(modelBytes))}}
-		in.Tokenizer.Artifacts = []manifest.Artifact{{Name: "tokenizer.json", SHA256: tokSHA, Bytes: int64(len(tokBytes))}}
+		in.Model.Artifacts = []manifest.Artifact{{Name: "model.onnx", SHA256: HashArtifactBytes(modelBytes), Bytes: int64(len(modelBytes))}}
+		in.Tokenizer.Artifacts = []manifest.Artifact{{Name: "tokenizer.json", SHA256: HashArtifactBytes(tokBytes), Bytes: int64(len(tokBytes))}}
 		in.FrozenInputs.FixtureHashes = map[string]string{"fixture.json": fixtureSHA}
 		in.FrozenInputs.CandidateOrder = candidates
 		ranked, _, missing, err := ScoreFixtures(fixturePath, candidates, nil, scorer)
@@ -58,7 +49,7 @@ func TestAcceptance_TwoRunsProduceIdenticalDeterministicOutput(t *testing.T) {
 		}
 		in.RankedCandidates = ranked
 		measurements := baseMeasurements()
-		measurements.Coverage.TotalCandidates = len(candidates) + len(missing)
+		measurements.Coverage.TotalCandidates = len(candidates)
 		measurements.Coverage.SuccessfulRows = len(ranked)
 		measurements.Coverage.MissingRows = missing
 		out, err := Render(in, measurements)
@@ -94,41 +85,28 @@ func TestAcceptance_TwoRunsProduceIdenticalDeterministicOutput(t *testing.T) {
 		t.Fatalf("canonical JSON drift (%d vs %d bytes)", len(canonA), len(canonB))
 	}
 
-	// Mutation case: changed fixture bytes must change the hash.
-	mutated := filepath.Join(tmp, "fixture-mutated.json")
-	if err := os.WriteFile(mutated, append(fixtureBytes, '!'), 0o600); err != nil {
-		t.Fatalf("write mutated: %v", err)
+	outB.Measurements.WallTimeMS++
+	if hash, err := DeterministicHash(outB); err != nil || hash != hashA {
+		t.Fatalf("timing changed identity: %s, %v", hash, err)
 	}
-	mutRanked, _, _, err := ScoreFixtures(mutated, candidates, nil, scorer)
+	if err := os.WriteFile(fixturePath, append(fixtureBytes, ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mutated := build()
+	if !reflect.DeepEqual(outA.RankedCandidates, mutated.RankedCandidates) {
+		t.Fatal("mutation must preserve scores")
+	}
+	hashM, err := DeterministicHash(mutated)
 	if err != nil {
-		t.Fatalf("mutated score: %v", err)
+		t.Fatal(err)
 	}
-	inM := baseInputs()
-	inM.Model.Artifacts = []manifest.Artifact{{Name: "model.onnx", SHA256: modelSHA, Bytes: int64(len(modelBytes))}}
-	inM.Tokenizer.Artifacts = []manifest.Artifact{{Name: "tokenizer.json", SHA256: tokSHA, Bytes: int64(len(tokBytes))}}
-	inM.FrozenInputs.FixtureHashes = map[string]string{"fixture.json": fixtureSHA} // intentionally wrong, mutate path separately
-	inM.FrozenInputs.CandidateOrder = candidates
-	inM.RankedCandidates = mutRanked
-	measureM := baseMeasurements()
-	measureM.Coverage.TotalCandidates = len(candidates)
-	measureM.Coverage.SuccessfulRows = len(mutRanked)
-	outM, err := Render(inM, measureM)
-	if err != nil {
-		t.Fatalf("render mutated: %v", err)
+	if hashM == hashA || outA.FrozenInputs.FixtureHashes["fixture.json"] == mutated.FrozenInputs.FixtureHashes["fixture.json"] {
+		t.Fatal("fixture mutation did not change identity")
 	}
-	hashM, _ := DeterministicHash(outM)
-	if hashM == hashA {
-		t.Fatalf("mutated fixture produced the same hash as the original")
-	}
+}
 
-	// Confirm fixture SHA-256 was actually computed from the file.
-	if len(fixtureSHA) != 64 {
-		t.Fatalf("fixture SHA-256 length %d, want 64", len(fixtureSHA))
-	}
-
-	// Confirm ranked candidates parsed as JSON contain real scores.
-	raw, _ := json.Marshal(outA.RankedCandidates)
-	if len(raw) < 50 {
-		t.Fatalf("ranked candidates too short: %s", raw)
+func TestArtifactChecksum(t *testing.T) {
+	if got := HashArtifactBytes([]byte("abc")); got != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {
+		t.Fatalf("SHA-256(abc) = %s", got)
 	}
 }
