@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -196,15 +197,14 @@ type Model struct {
 	patchSeq int
 
 	// Enrichment
-	enriching       bool
-	enrichDone      int
-	enrichTotal     int
-	enrichCtx       context.Context
-	enrichCancel    context.CancelFunc
-	sweepCtx        context.Context
-	sweepCancel     context.CancelFunc
-	listWriteCancel context.CancelFunc
-	listWriteSlot   chan struct{}
+	enriching    bool
+	enrichDone   int
+	enrichTotal  int
+	enrichCtx    context.Context
+	enrichCancel context.CancelFunc
+	sweepCtx     context.Context
+	sweepCancel  context.CancelFunc
+	listWrites   *listWrites
 
 	// tierCeiling is the user's maximum enrichment tier, cycled by `c`.
 	// It is a pointer to an atomic rather than a plain int because
@@ -1587,6 +1587,13 @@ func (m *Model) storeRepoRecord(withParent bool, syncedAt time.Time) (store.Repo
 	return rec, true
 }
 
+// Commands can run in any order. Keep the newest pending write per
+// database repository key, independently of the lifetime of a sweep.
+type listWrites struct {
+	pending sync.Map // store.RepoKey -> unique parent copy from storeRepoRecord
+	mu      sync.Mutex
+}
+
 // persistForkList writes the freshly fetched (and scored) fork list to the
 // store as a background command, stamping the parent and the sync time.
 func (m *Model) persistForkList() tea.Cmd {
@@ -1614,29 +1621,22 @@ func (m *Model) persistForkList() tea.Cmd {
 		attachDocument(&snap, f)
 		snaps = append(snaps, snap)
 	}
-	// Each snapshot includes all prior sweeps. Drop superseded commands
-	// before BEGIN and let a transaction already running finish first.
-	if m.listWriteCancel != nil {
-		m.listWriteCancel()
+	if len(snaps) == 0 {
+		return nil
 	}
-	ctx, cancel := context.WithCancel(m.sweepContext())
-	m.listWriteCancel = cancel
-	if m.listWriteSlot == nil {
-		m.listWriteSlot = make(chan struct{}, 1)
+	if m.listWrites == nil {
+		m.listWrites = &listWrites{}
 	}
-	db, slot := m.db, m.listWriteSlot
+	key := store.RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
+	writes, db, ctx := m.listWrites, m.db, m.lifecycleCtx
+	writes.pending.Store(key, repo.Parent)
 	return func() tea.Msg {
-		defer cancel()
-		select {
-		case slot <- struct{}{}:
-			defer func() { <-slot }()
-		case <-ctx.Done():
+		writes.mu.Lock()
+		defer writes.mu.Unlock()
+		if !writes.pending.CompareAndDelete(key, repo.Parent) || (ctx != nil && ctx.Err() != nil) {
 			return nil
 		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err := db.UpsertSnapshots(context.WithoutCancel(ctx), snaps); err != nil {
+		if err := db.UpsertSnapshots(context.Background(), snaps); err != nil {
 			return errMsg{err: fmt.Errorf("persist fork list: %w", err)}
 		}
 		return nil

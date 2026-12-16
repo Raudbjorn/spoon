@@ -237,6 +237,8 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		PreprocessID:      "v1",
 		Weights:           [4]float32{0.3, 0.3, 0.2, 0.2},
 		WeakSignalsID:     "v1",
+		CentralityBackend: opts.CentralityBackend,
+		CentralityHeadSHA: opts.CentralityHeadSHA,
 		Epsilon:           opts.Epsilon,
 		MinClusterSize:    opts.MinClusterSize,
 		TopN:              opts.TopN,
@@ -260,6 +262,9 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 
 	// 2. Cache fast-path. Try to satisfy this pipeline from a previous run's
 	//    saved clusters before doing any expensive work.
+	if opts.CentralityBackend == "mdg" && opts.CentralityHeadSHA == "" {
+		opts.DisableCache = true
+	}
 	var comparisons string
 	if !opts.DisableCache {
 		comparisons = comparisonFingerprint(inputs.Host, candidates)
@@ -282,6 +287,15 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		// can render the policy_violation envelope.
 		fmt.Fprintf(logger, "[cluster] strict mode: %v\n", err)
 		return &SkipReason{Code: "mdg_unavailable", Message: err.Error()}, nil
+	}
+
+	// Never save a directory fallback under the pinned graph's identity.
+	if opts.CentralityBackend == "mdg" {
+		switch c.(type) {
+		case *mdg.Centrality, *mdgCachedAdapter:
+		default:
+			opts.DisableCache = true
+		}
 	}
 
 	// 4. Build per-fork ForkFeatures (with optional README fetch).

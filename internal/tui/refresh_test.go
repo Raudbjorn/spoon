@@ -325,3 +325,32 @@ func TestLateSweepWriteCannotReplaceNewList(t *testing.T) {
 		t.Fatalf("late write replaced the newer snapshot: %v", err)
 	}
 }
+
+func TestPendingSweepWriteSurvivesRefreshAndRepoChange(t *testing.T) {
+	for _, next := range []string{"failed refresh", "different repo"} {
+		t.Run(next, func(t *testing.T) {
+			m := refreshModel(t)
+			m.db, _ = documentStore(t)
+			m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+			m.forks = m.forks[:1]
+			m.forks[0].Fork.Name = "tool"
+			_, pending := m.handleBranchDivergence(branchDivergenceMsg{fingerprints: map[string]string{"alice/tool": "accepted"}})
+			m.doRefresh()
+			if next == "failed refresh" {
+				m.handleForksFetched(forksFetchedMsg{err: errors.New("offline")})
+			} else {
+				m.parent = &forge.ParentData{FullName: "owner/other"}
+				if msg := m.persistForkList()(); msg != nil {
+					t.Fatalf("other write: %v", msg)
+				}
+			}
+			if msg := pending(); msg != nil {
+				t.Fatalf("pending write: %v", msg)
+			}
+			snap, err := m.db.LoadRepoSnapshot(t.Context(), "github", "github.com", "owner", "repo")
+			if err != nil || snap == nil || len(snap.Forks) != 1 || snap.Forks[0].T1.BranchFingerprint != "accepted" {
+				t.Fatalf("lost accepted sweep: %v", err)
+			}
+		})
+	}
+}

@@ -19,6 +19,9 @@ type Config struct {
 	Weights       [4]float32 `json:"weights"`
 	WeakSignalsID string     `json:"weakSignalsId"`
 
+	CentralityBackend string `json:"centralityBackend,omitempty"`
+	CentralityHeadSHA string `json:"centralityHeadSha,omitempty"`
+
 	// Clustering parameters.
 	Epsilon           float64 `json:"epsilon"`
 	MinClusterSize    int     `json:"minClusterSize"`
