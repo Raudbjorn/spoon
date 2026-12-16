@@ -1,3 +1,5 @@
+//go:build fastembed_integration
+
 package main
 
 import (
@@ -19,10 +21,14 @@ func TestSearchRanksSemanticMatchFirst(t *testing.T) {
 	if os.Getenv("ONNX_PATH") == "" {
 		t.Skip("ONNX_PATH not set")
 	}
-	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("ONNX_PATH", os.Getenv("ONNX_PATH"))
+	root := isolateSpoonHome(t)
 	cache := filepath.Join(root, "models")
+	t.Setenv("TURSO_DATABASE_URL", "")
+	t.Setenv("SPOON_NO_CONFIG", "")
+	t.Setenv("SPOON_FASTEMBED_CACHE", cache)
+	t.Setenv("SPOON_FASTEMBED_MODEL", "fast-bge-small-en-v1.5")
+	t.Setenv(embed.VoyageDisableEnv, "1")
 	cfgPath, err := config.DefaultPath()
 	if err != nil {
 		t.Fatal(err)
