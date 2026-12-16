@@ -34,7 +34,7 @@ def evidence(root: Path, row: dict):
         )
 
     git("merge-base", "--is-ancestor", base, head)
-    lines = git("log", "--format=%H%x09%ae", base + ".." + head).splitlines()
+    lines = git("log", "--no-show-signature", "--format=%H%x09%ae", base + ".." + head).splitlines()
     if len(lines) != int(row["ahead"]):
         raise ValueError("incomplete history")
     identities = set()
