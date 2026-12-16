@@ -260,3 +260,43 @@ func TestCachedEmbeddingPreservesAttribution(t *testing.T) {
 		t.Fatalf("embedding lost comparison data: %+v, %v", rows, err)
 	}
 }
+
+func TestSweepReplacingInitialWriteReloadsCoverage(t *testing.T) {
+	m := refreshModel(t)
+	m.db, _ = documentStore(t)
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	m.forks = m.forks[:1]
+	m.forks[0].Fork.Name = "tool"
+	m.embedModels.fastEmbed = "fixture"
+	repo, _ := m.storeRepoRecord(true, time.Now())
+	snap := store.SnapshotFromForge(repo, m.forks[0].Fork, nil, 1, 1, time.Now())
+	attachDocument(&snap, &m.forks[0])
+	if err := m.db.UpsertSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.db.UpsertEmbeddings(t.Context(), []store.EmbeddingRecord{{
+		DocumentID: snap.Document.DocumentID, ContentHash: snap.Document.ContentHash,
+		Model: "fixture", Dim: 1, Vector: semantic.EncodeVector([]float32{1}),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	m.forks[0].Fork.Description = "changed description"
+	initial := m.persistForkList()
+	_, replacement := m.handleBranchDivergence(branchDivergenceMsg{fingerprints: map[string]string{"alice/tool": "accepted"}})
+	if msg := initial(); msg != nil {
+		t.Fatalf("superseded write: %v", msg)
+	}
+	old := m.loadEmbedCoverage()().(embedCoverageMsg)
+	if !old.coverage[snap.ForkKey()].Fresh("fixture") {
+		t.Fatal("fixture lacks the old embedding")
+	}
+	updated, read := m.Update(replacement())
+	if read == nil {
+		t.Fatal("replacement did not schedule a coverage read")
+	}
+	updated, _ = updated.Update(read())
+	updated, _ = updated.Update(old)
+	if !updated.(Model).embedCoverage[snap.ForkKey()].Stale("fixture") {
+		t.Fatal("late coverage hid the changed document")
+	}
+}

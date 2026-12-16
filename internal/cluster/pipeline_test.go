@@ -363,10 +363,15 @@ func TestPipeline_CentralityHeadSHACacheHit(t *testing.T) {
 		{"mdg", "next", false}, // directory fallback must not be stored as an MDG result
 	} {
 		log.Reset()
+		// Reusing the cold Heat would hide fields missing from the cache.
+		inputs.Forks[0].Heat = &heat.HeatResult{Score: 80}
 		opts.CentralityBackend, opts.CentralityHeadSHA = tc.backend, tc.revision
 		opts.CentralityRepoPath = tmp + "/missing"
 		if skip, err := RunPipeline(t.Context(), opts, inputs, &log); skip != nil || err != nil {
 			t.Fatalf("skip=%v err=%v", skip, err)
+		}
+		if tc.hit && inputs.Forks[0].Heat.ChangeImpact != fork.Heat.ChangeImpact {
+			t.Errorf("warm impact %v, cold %v", inputs.Forks[0].Heat.ChangeImpact, fork.Heat.ChangeImpact)
 		}
 		if strings.Contains(log.String(), "[cluster] cache hit") != tc.hit {
 			t.Errorf("%s at %s: want hit=%t, log=%s", tc.backend, tc.revision, tc.hit, log.String())

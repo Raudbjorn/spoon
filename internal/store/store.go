@@ -949,15 +949,16 @@ func (s *Store) UpsertSnapshot(ctx context.Context, snap Snapshot) error {
 // a full fork listing is hundreds of rows, and one transaction beats one
 // write-lock acquisition per fork.
 func (s *Store) UpsertSnapshots(ctx context.Context, snaps []Snapshot) error {
-	return s.UpsertSnapshotsIfCurrent(ctx, snaps, nil)
-}
-
-// UpsertSnapshotsIfCurrent skips superseded lists after obtaining the write
-// lock. The optional predicate must not perform database operations.
-func (s *Store) UpsertSnapshotsIfCurrent(ctx context.Context, snaps []Snapshot, current func() bool) error {
 	if len(snaps) == 0 {
 		return nil
 	}
+	return s.UpsertForkListIfCurrent(ctx, snaps[0].Repo, snaps, nil)
+}
+
+// UpsertForkListIfCurrent skips superseded lists after obtaining the write
+// lock. The optional predicate must not perform database operations.
+// An empty listing expires the old list without deleting cached comparisons.
+func (s *Store) UpsertForkListIfCurrent(ctx context.Context, repo RepoRecord, snaps []Snapshot, current func() bool) error {
 	tx, err := beginImmediate(ctx, s.db)
 	if err != nil {
 		return err
@@ -965,6 +966,14 @@ func (s *Store) UpsertSnapshotsIfCurrent(ctx context.Context, snaps []Snapshot, 
 	defer tx.Rollback(ctx)
 	if current != nil && !current() {
 		return nil
+	}
+	if len(snaps) == 0 {
+		key := RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
+		if _, err := tx.ExecContext(ctx, `UPDATE repos SET forks_synced_at=''
+			WHERE repo_key=? AND api_version=? AND acquisition_method=? AND auth_scope_id=?`,
+			key, repo.APIVersion, repo.AcquisitionMethod, repo.AuthScopeID); err != nil {
+			return fmt.Errorf("expire empty fork listing: %w", err)
+		}
 	}
 	for _, snap := range snaps {
 		if err := upsertSnapshotTx(ctx, tx, snap); err != nil {

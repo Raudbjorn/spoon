@@ -427,7 +427,7 @@ func TestQueuedListCannotClearNewComparison(t *testing.T) {
 	done := make(chan error, 1)
 	var superseded atomic.Bool
 	go func() {
-		done <- s.UpsertSnapshotsIfCurrent(ctx, []Snapshot{stale}, func() bool { return !superseded.Load() })
+		done <- s.UpsertForkListIfCurrent(ctx, repo, []Snapshot{stale}, func() bool { return !superseded.Load() })
 	}()
 	deadline := time.Now().Add(3 * time.Second)
 	for s.db.Stats().WaitCount == waits {

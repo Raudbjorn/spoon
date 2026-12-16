@@ -31,9 +31,10 @@ type Cluster struct {
 
 // Assignment is the per-Point clustering result.
 type Assignment struct {
-	ForkID  string
-	Cluster string
-	Novelty float64
+	ForkID       string
+	Cluster      string
+	Novelty      float64
+	ChangeImpact float64 `json:"changeImpact,omitempty"`
 
 	// Category / CategoryScore carry the zero-shot classification (when the
 	// pipeline ran it) so cache hits restore it. Empty when unclassified.

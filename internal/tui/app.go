@@ -315,6 +315,7 @@ type Model struct {
 	// must not touch the database. See embedcolumn.go.
 	embedModels   embedModels
 	embedCoverage map[string]store.ForkCoverage
+	coverageSeq   uint64
 
 	// An embedding run in flight. embedMsgs carries per-batch progress from the
 	// indexing goroutine onto the update loop; it is buffered and lossy, since
@@ -513,7 +514,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(m.forks) == 0 {
 				m.view = viewInput
 			}
-			return m, m.loadEmbedCoverage()
+			read := m.loadEmbedCoverage()
+			return m, read
 		}
 		switch msg.(type) {
 		case tea.KeyMsg, tea.WindowSizeMsg:
@@ -660,9 +662,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.errMsg = describeEmbedResult(msg)
 		m.errMsgTime = time.Now()
 		// Re-read coverage so the column reflects what the run just wrote.
-		return m, m.loadEmbedCoverage()
+		read := m.loadEmbedCoverage()
+		return m, read
+
+	case forkListSavedMsg:
+		if msg.parent != m.parent {
+			return m, nil
+		}
+		read := m.loadEmbedCoverage()
+		return m, read
 
 	case embedCoverageMsg:
+		if msg.seq != m.coverageSeq {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.errMsg = fmt.Sprintf("Embedding coverage unavailable: %s", msg.err)
 			m.errMsgTime = time.Now()
@@ -831,28 +844,11 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 
 	cmds := []tea.Cmd{}
 	persist := m.persistForkList()
-	coverage := m.loadEmbedCoverage()
 	lh := m.startLinearHistorySweep()
+	// Each successful list write schedules its own coverage read, including
+	// a sweep that supersedes the initial write.
 	if persist != nil {
-		// Sequenced, not batched: the coverage read has to see the documents
-		// the persist writes, or the EMB column reports nothing on first paint
-		// and only corrects itself after some later reload.
-		var tail tea.Cmd
-		switch {
-		case coverage != nil && lh != nil:
-			tail = tea.Batch(coverage, lh)
-		case coverage != nil:
-			tail = coverage
-		case lh != nil:
-			// Linear-history sweep sequenced after the persist itself so the
-			// relational merge_commit_history rows land in the second persist
-			// handleLinearHistory triggers. Folding it into the same
-			// sequence is the only way to avoid the race where the
-			// LinearHistory boolean is reported before its underlying
-			// vector rows hit the table.
-			tail = lh
-		}
-		cmds = append(cmds, tea.Sequence(persist, tail))
+		cmds = append(cmds, tea.Sequence(persist, lh))
 	} else if lh != nil {
 		cmds = append(cmds, lh)
 	}
@@ -1614,14 +1610,12 @@ func (m *Model) persistForkList() tea.Cmd {
 		attachDocument(&snap, f)
 		snaps = append(snaps, snap)
 	}
-	if len(snaps) == 0 {
-		return nil
-	}
 	if m.listWrites == nil {
 		m.listWrites = &sync.Map{}
 	}
 	key := store.RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
 	writes, db, ctx := m.listWrites, m.db, m.lifecycleCtx
+	parent, models := m.parent, m.embedModels
 	writes.Store(key, repo.Parent)
 	return func() tea.Msg {
 		defer writes.CompareAndDelete(key, repo.Parent)
@@ -1632,8 +1626,11 @@ func (m *Model) persistForkList() tea.Cmd {
 		if !current() {
 			return nil
 		}
-		if err := db.UpsertSnapshotsIfCurrent(context.Background(), snaps, current); err != nil {
+		if err := db.UpsertForkListIfCurrent(context.Background(), repo, snaps, current); err != nil {
 			return errMsg{err: fmt.Errorf("persist fork list: %w", err)}
+		}
+		if current() && models != (embedModels{}) {
+			return forkListSavedMsg{parent: parent}
 		}
 		return nil
 	}
@@ -1786,6 +1783,8 @@ func (m *Model) doRefresh() tea.Cmd {
 // --- Scoring ---
 
 func (m *Model) scoreForks(forks []forge.T1Data) {
+	m.coverageSeq++
+	m.embedCoverage = nil
 	if m.parent == nil {
 		return
 	}

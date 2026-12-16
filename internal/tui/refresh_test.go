@@ -354,3 +354,27 @@ func TestPendingSweepWriteSurvivesRefreshAndRepoChange(t *testing.T) {
 		})
 	}
 }
+
+func TestSuccessfulEmptyListRetiresPendingAndStoredListings(t *testing.T) {
+	m := refreshModel(t)
+	m.db, _ = documentStore(t)
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	if msg := m.persistForkList()(); msg != nil {
+		t.Fatal(msg)
+	}
+	late := m.persistForkList()
+	m.forks = nil
+	clearList := m.persistForkList()
+	if msg := late(); msg != nil {
+		t.Fatal(msg)
+	}
+	if clearList != nil {
+		if msg := clearList(); msg != nil {
+			t.Fatal(msg)
+		}
+	}
+	snap, err := m.db.LoadRepoSnapshot(t.Context(), "github", "github.com", "owner", "repo")
+	if err != nil || snap == nil || len(snap.Forks) == 0 || !snap.ForksSyncedAt.IsZero() {
+		t.Fatalf("empty list should expire the old listing and retain historical rows: %v", err)
+	}
+}

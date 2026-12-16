@@ -394,26 +394,26 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		MinClusterSize: opts.MinClusterSize,
 	})
 
-	// 7a. Attach categories to assignments (by fork ID) so they ride the
-	//     cluster cache and the shared write-back path.
-	if categories != nil {
-		catByID := make(map[string]int, len(candidates))
-		for i, ef := range candidates {
-			catByID[ef.T1.ID] = i
-		}
-		for i := range assignments {
-			if idx, ok := catByID[assignments[i].ForkID]; ok && idx < len(categories) {
-				assignments[i].Category = categories[idx]
-				assignments[i].CategoryScore = categoryScores[idx]
-			}
-		}
-	}
-
-	// 8. Label each non-noise cluster.
+	// Run orders assignments by fork ID, independently of the input order.
 	idxByForkID := make(map[string]int, len(candidates))
 	for i, ef := range candidates {
 		idxByForkID[ef.T1.ID] = i
 	}
+	for i := range assignments {
+		idx, ok := idxByForkID[assignments[i].ForkID]
+		if !ok {
+			continue
+		}
+		if h := candidates[idx].Heat; h != nil {
+			assignments[i].ChangeImpact = h.ChangeImpact
+		}
+		if idx < len(categories) {
+			assignments[i].Category = categories[idx]
+			assignments[i].CategoryScore = categoryScores[idx]
+		}
+	}
+
+	// 8. Label each non-noise cluster.
 	labels := labelClusters(clusters, features, idxByForkID)
 	for i := range clusters {
 		if clusters[i].ID == "noise" {
@@ -568,6 +568,7 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 			novelty = 0.5
 		}
 		hr.NoveltyScore = novelty
+		hr.ChangeImpact = a.ChangeImpact
 		hr.Category = a.Category
 		hr.CategoryScore = a.CategoryScore
 		// points, which carry Novelty=1.0 by definition. The +5 max matches
