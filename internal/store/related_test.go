@@ -297,3 +297,39 @@ func TestDelayedRelatedSnapshotPreservesNewerNativeComparison(t *testing.T) {
 		t.Fatalf("delayed related snapshot replaced newer native evidence: %+v %v", got, err)
 	}
 }
+
+func TestRelatedInvalidationChecksAllCaseAliases(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().UTC()
+	repo := RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "repo", FirstSeen: now, LastSeen: now}
+	expected := forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateRepo: "other/copy", CandidateHeadSHA: "old", ObservedAt: now}
+	for _, tc := range []struct {
+		owner, name, head string
+		at                time.Time
+	}{
+		{"Other", "Copy", "old", now},
+		{"other", "copy", "old", now},
+		{"OTHER", "copy", "old", now.Add(time.Minute)},
+		{"other", "COPY", "different", now},
+	} {
+		proof := expected
+		proof.CandidateHeadSHA, proof.ObservedAt = tc.head, tc.at
+		f := forge.T1Data{ID: tc.owner + "/" + tc.name, Owner: tc.owner, Name: tc.name, Relationship: &proof}
+		snap := SnapshotFromForge(repo, f, nil, 1, 1, tc.at)
+		snap.Document = DocumentRecord{DocumentID: DocumentID(snap.ForkKey()), ContentHash: f.ID, Body: f.ID, UpdatedAt: tc.at}
+		if err := s.UpsertSnapshot(t.Context(), snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.InvalidateRelated(t.Context(), "github", "github.com", "up", "repo", "other/copy", now, &expected); err != nil {
+		t.Fatal(err)
+	}
+	var count, kept int
+	if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*),SUM(body IN ('OTHER/copy','other/COPY')) FROM documents`).Scan(&count, &kept); err != nil || count != 2 || kept != 2 {
+		t.Fatalf("remaining documents %d, expected alias survivors %d, err=%v", count, kept, err)
+	}
+}

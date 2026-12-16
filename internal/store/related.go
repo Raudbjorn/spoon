@@ -32,28 +32,44 @@ func (s *Store) InvalidateRelated(ctx context.Context, provider, host, owner, na
 	if _, err := tx.ExecContext(ctx, `INSERT INTO related_invalidations(repo_key,candidate,evidence_key,observed_at_ns) VALUES(?,?,?,?) ON CONFLICT(repo_key,candidate,evidence_key) DO UPDATE SET observed_at_ns=max(observed_at_ns,excluded.observed_at_ns)`, repoKey, strings.ToLower(candidate), evidenceKey, observedAt.UnixNano()); err != nil {
 		return err
 	}
-	var key, raw string
-	err = tx.QueryRowContext(ctx, `SELECT fork_key,t1_json FROM forks WHERE repo_key=? AND lower(owner || '/' || name)=? AND json_extract(NULLIF(t1_json,''), '$.relationship.kind')='shared_ancestry'`, repoKey, strings.ToLower(candidate)).Scan(&key, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return tx.Commit(ctx)
-	}
+	keys, err := disprovenRelatedKeys(ctx, tx, repoKey, candidate, observedAt, expected)
 	if err != nil {
-		return fmt.Errorf("find related membership: %w", err)
-	}
-	var current forge.T1Data
-	if err := json.Unmarshal([]byte(raw), &current); err != nil {
 		return err
 	}
-	if relationshipObservedAt(current.Relationship).After(observedAt) || (expected != nil && !sameRelationship(expected, current.Relationship)) {
-		return tx.Commit(ctx)
-	}
-	if err := clearRelatedEvidenceTx(ctx, tx, repoKey, key); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM forks WHERE fork_key=?`, key); err != nil {
-		return err
+	for _, key := range keys {
+		if err := clearRelatedEvidenceTx(ctx, tx, repoKey, key); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM forks WHERE fork_key=?`, key); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+// Fork keys retain API casing. Check every alias before mutating the table.
+func disprovenRelatedKeys(ctx context.Context, tx *wtx, repoKey, candidate string, observedAt time.Time, expected *forge.RelationshipEvidence) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT fork_key,t1_json FROM forks WHERE repo_key=? AND lower(owner || '/' || name)=? AND json_extract(NULLIF(t1_json,''), '$.relationship.kind')='shared_ancestry'`, repoKey, strings.ToLower(candidate))
+	if err != nil {
+		return nil, fmt.Errorf("find related membership: %w", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, err
+		}
+		var current forge.T1Data
+		if err := json.Unmarshal([]byte(raw), &current); err != nil {
+			return nil, err
+		}
+		if relationshipObservedAt(current.Relationship).After(observedAt) || (expected != nil && !sameRelationship(expected, current.Relationship)) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
 }
 
 func invalidateChangedRelatedTx(ctx context.Context, tx *wtx, repoKey, forkKey string, snap Snapshot) error {

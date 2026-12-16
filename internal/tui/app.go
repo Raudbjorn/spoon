@@ -531,6 +531,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleBatchDivergence(msg)
 
 	case patchResultMsg:
+		// The cursor can move while Git is checking the witness. A failed
+		// witness is still authoritative for that proof, even if its patch
+		// body is obsolete. Never apply it to a subsequently refreshed proof.
+		if msg.err == nil && msg.t2.RelationshipInvalidated {
+			for i, f := range m.forks {
+				if f.Fork.ID != msg.forkID || !f.Fork.IsRelated() || (msg.witness != nil && *f.Fork.Relationship != *msg.witness) {
+					continue
+				}
+				m.invalidateRelated(i, msg.t2)
+				m.recomputeShortlist()
+				break
+			}
+		}
 		// Only the most recent fetch may clear the loading flag or apply a
 		// body: an older request (same fork or not) resolving after a newer
 		// one must not hide the newer request's loading state or overwrite
@@ -542,14 +555,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cursor < 0 || m.cursor >= len(m.forks) || m.forks[m.cursor].Fork.ID != msg.forkID {
 			return m, nil
 		}
+		if current := m.forks[m.cursor].Fork.Relationship; msg.witness != nil && (current == nil || *current != *msg.witness) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.patchBody = "Patch fetch failed: " + msg.err.Error()
 		} else if m.forks[m.cursor].Fork.IsRelated() && !msg.t2.Performed {
 			m.patchBody = "Patch unavailable: " + msg.t2.UnavailableReason
-			if msg.t2.RelationshipInvalidated {
-				m.invalidateRelated(m.cursor, msg.t2)
-				m.recomputeShortlist()
-			}
 		} else {
 			m.patchBody = renderPatch(m.themeContext(), msg.t2, m.pathFilter, maxPatchChars)
 		}

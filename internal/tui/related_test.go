@@ -267,3 +267,21 @@ func TestRelatedPatchRecheckUnavailable(t *testing.T) {
 		}
 	}
 }
+
+func TestRelatedLatePatchOnlyInvalidatesRequestedWitness(t *testing.T) {
+	for _, refreshed := range []bool{false, true} {
+		m := movementModel(2)
+		m.cursor, m.patchSeq, m.patchBody, m.patchLoading = 1, 2, "selected", true
+		proof := forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "old"}
+		current := proof
+		if refreshed {
+			current.CandidateHeadSHA = "new"
+		}
+		m.forks[0] = ScoredFork{Fork: forge.T1Data{ID: "other/copy", Relationship: &current}, T2: &forge.T2Data{Performed: true, AheadCount: 1}}
+		out, _ := m.Update(patchResultMsg{seq: 1, forkID: "other/copy", witness: &proof, t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now(), UnavailableReason: "witness_heads_changed"}})
+		got := out.(Model)
+		if got.forks[0].RelationshipInvalidated == refreshed || (got.forks[0].T2 != nil) != refreshed || got.patchBody != "selected" || !got.patchLoading {
+			t.Fatalf("refreshed=%v invalidation=%v patch=%q loading=%v", refreshed, got.forks[0].RelationshipInvalidated, got.patchBody, got.patchLoading)
+		}
+	}
+}

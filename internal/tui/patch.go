@@ -41,7 +41,7 @@ func (m *Model) fetchPatchCmd() tea.Cmd {
 	return func() tea.Msg {
 		// Live call on purpose: cached compares carry no patch text.
 		t2, err := provider.Compare(ctx, fork, fork.DefaultBranch)
-		return patchResultMsg{seq: seq, forkID: fork.ID, t2: t2, err: err}
+		return patchResultMsg{seq: seq, forkID: fork.ID, witness: fork.Relationship, t2: t2, err: err}
 	}
 }
 

@@ -407,3 +407,18 @@ func TestRelatedShutdownWaitsForScratchRemoval(t *testing.T) {
 		t.Fatalf("shutdown failed to cancel Git and remove its scratch directory, files=%v err=%v context=%v", files, err, ctx.Err())
 	}
 }
+
+func TestRelatedAdmissionDoesNotRequireThirdBaseline(t *testing.T) {
+	upstream := relatedFixtureRepo(t)
+	req, opts := relatedFixtureRequest(upstream, relatedFixtureClone(t, upstream))
+	req.Baseline = "third/missing"
+	req.Compare = false
+	admitted := inspectRelatedWith(t.Context(), req, opts)
+	if admitted.Status != "verified" || admitted.Evidence == nil || admitted.T2 != nil {
+		t.Fatalf("unavailable baseline prevented admission: %+v", admitted)
+	}
+	req.Expected, req.Compare = admitted.Evidence, true
+	if result := inspectRelatedWith(t.Context(), req, opts); result.Invalidated || result.T2 != nil || result.Reason != "missing fixture repository" {
+		t.Fatalf("missing baseline should only block comparison: %+v", result)
+	}
+}

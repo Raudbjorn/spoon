@@ -74,11 +74,9 @@ func inspectRelatedWith(ctx context.Context, req relatedGitRequest, opts related
 		result.Reason = "local_git_platform_unsupported"
 		return
 	}
-	for _, name := range []string{req.Upstream, req.Candidate, req.Baseline} {
-		if !validRelatedFullName(name) {
-			result.Reason = "invalid repository identity"
-			return
-		}
+	if !validRelatedFullName(req.Upstream) || !validRelatedFullName(req.Candidate) || (req.Compare && !validRelatedFullName(req.Baseline)) {
+		result.Reason = "invalid repository identity"
+		return
 	}
 	if req.Budget <= 0 {
 		req.Budget = relatedGitBudget
@@ -128,7 +126,7 @@ func inspectRelatedWith(ctx context.Context, req relatedGitRequest, opts related
 		{name: req.Upstream, remote: "upstream", preferred: upstreamDefault},
 		{name: req.Candidate, remote: "candidate", preferred: req.CandidateDefault},
 	}
-	if req.Baseline != req.Upstream {
+	if req.Compare && req.Baseline != req.Upstream {
 		repos = append(repos, &relatedGitRepo{name: req.Baseline, remote: "baseline", preferred: req.BaselineBranch, onlyBranch: req.BaselineBranch})
 	}
 	for _, repo := range repos {
