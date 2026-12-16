@@ -45,16 +45,25 @@ func (p *Provider) Compare(ctx context.Context, fork forge.T1Data, branch string
 	}
 
 	// 4. Convert glDiff -> forge.FileDiff with parsed line counts.
+	// GitLab diff caps are not detected; FilesTruncated stays false.
 	diffs := make([]forge.FileDiff, 0, len(cmp.Diffs))
 	var totalAdd, totalDel int
 	for _, d := range cmp.Diffs {
 		add, del := d.parseDiffStats()
 		totalAdd += add
 		totalDel += del
+		status := "modified"
+		if d.OldPath != d.NewPath {
+			status = "renamed"
+		}
 		diffs = append(diffs, forge.FileDiff{
-			Path:      d.NewPath,
-			Additions: add,
-			Deletions: del,
+			Path:         d.NewPath,
+			PreviousPath: d.OldPath,
+			Status:       status,
+			Additions:    add,
+			Deletions:    del,
+			Patch:        d.Diff,
+			PatchSource:  "compare_rest",
 		})
 	}
 
@@ -76,6 +85,7 @@ func (p *Provider) Compare(ctx context.Context, fork forge.T1Data, branch string
 	fcr := featureCommitRatio(aheadCommits)
 
 	t2 := forge.T2Data{
+		Performed:          true,
 		AheadCount:         len(aheadCommits),
 		BehindCount:        behindCount,
 		MNA:                mna,

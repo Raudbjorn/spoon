@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"sort"
 	"time"
@@ -25,43 +26,70 @@ import (
 // the `spoon --json/--csv` and TUI paths) and internal/forksops (used by
 // `spn forks list`).
 type PipelineOptions struct {
-	Enabled         bool   // false → skip clustering entirely
-	TopN            int    // max forks to embed
-	Endpoint        string // embedder URL; "" → default resolution
-	ModelOverride   string // explicit model
-	LabelerEndpoint string // optional LLM labeler endpoint (informational; CLI uses Labeler directly)
-	Epsilon         float64
-	MinClusterSize  int
-	AutoPull        bool
-	NoPrompt        bool
-	NonInteractive  bool // true for --json / --csv / spn runs; false for TUI calls
-	Refresh         bool // true → skip LoadCache, force a fresh clustering pass
+	Enabled           bool // false → skip clustering entirely
+	TopN              int  // max forks to embed
+	Epsilon           float64
+	EpsilonSet        bool // distinguish an explicit zero cutoff from the default
+	MinClusterSize    int
+	MinimumCandidates int  // default 10 if zero
+	Refresh           bool // true → skip LoadCache, force a fresh clustering pass
 
-	// Labeler, when non-nil, is invoked after heuristic labeling to polish
-	// each non-noise cluster's label. Errors fall back silently to the
-	// heuristic. Construction is the CLI's responsibility; the pipeline only
-	// consumes the interface.
-	Labeler Labeler
+	// Embedder, when non-nil, replaces the built-in lexical embedder (used
+	// by tests; production leaves it nil so the lexical engine runs, or the
+	// CLI installs fastembed).
+	Embedder embed.Embedder
 
-	// EmbedderForTest, when non-nil, skips the SelectEmbedder bootstrap and
-	// uses the provided Embedder directly. Reserved for tests of the
-	// orchestration logic; not exposed via CLI flags.
-	EmbedderForTest embed.Embedder
+	// EmbedderID identifies the embedder for cluster-cache keying. Must be
+	// set whenever Embedder is; empty means the built-in lexical embedder.
+	EmbedderID string
+
+	// Categorize enables zero-shot category assignment (ClassifyForks) for
+	// the embedded candidates. Callers gate this on a semantic embedder —
+	// the lexical backend makes anchor matching meaningless.
+	Categorize bool
 
 	// CentralityBackend chooses the ChangeImpact computation. "" or
 	// "directory" → the cheap directory-centrality proxy. "mdg" → the full
-	// Module Dependency Graph (requires a local clone; falls back silently to
+	// Module Dependency Graph (requires local sources; falls back silently to
 	// the directory proxy when unavailable).
 	CentralityBackend string
 
 	// CentralityRepoPath, when non-empty and CentralityBackend == "mdg", is
 	// the on-disk path to a clone of the upstream. When empty, the pipeline
-	// performs a shallow clone to a tempdir.
+	// downloads a source snapshot to a tempdir.
 	CentralityRepoPath string
 
 	// CentralityHeadSHA, when non-empty, is the upstream default-branch SHA;
 	// used by the MDG cache to invalidate stale entries.
 	CentralityHeadSHA string
+
+	// SiblingSimEnabled turns on P2 distant-relation discovery. When
+	// true, the pipeline runs one /search/repositories + ~50 README
+	// fetches + one batched embed, and assigns the resulting max
+	// cosine to every fork in the run as Heat.SiblingSim.
+	SiblingSimEnabled bool
+
+	// SiblingSimMode selects the source of P2 distant-relation similarity.
+	// Empty keeps the existing upstream-readme behavior.
+	SiblingSimMode SiblingSimMode
+
+	// SiblingSearcher is the active SiblingSearcher for P2 distant-
+	// relation discovery. When non-nil, RunPipeline calls it after
+	// the cluster pass and folds the resulting max cosine into
+	// Heat.SiblingSim for every fork. When nil, no P2 work is
+	// attempted and the cluster pipeline degrades to "no signal"
+	// without surfacing a warning. The CLI wires in a real
+	// GHSiblingSearcher when --sibling-sim is set.
+	SiblingSearcher SiblingSearcher
+
+	// StrictMDG, when true, makes LoadOrComputeCentrality return an error
+	// to the caller on MDG build/cache failure instead of silently falling
+	// back to the directory proxy. The error is surfaced as a ClusterSkip
+	// with code "mdg_unavailable" so callers can decide whether to treat
+	// it as fatal. Off by default — the silent fallback is the right
+	// behavior for ordinary `--full-mdg` runs that just want *some*
+	// ChangeImpact signal.
+	StrictMDG bool
 }
 
 // EnrichedFork pairs a fork's T1+T2 data with its HeatResult so the pipeline
@@ -98,18 +126,12 @@ type PipelineInputs struct {
 	CommitSource  repo.CommitSource
 	ReadmeFetcher ReadmeFetcher
 
-	// Optional upstream-side context for the LLM labeler. UpstreamDesc and
-	// UpstreamReadme are typically pre-populated by the caller; the pipeline
-	// will additionally fetch the README via ReadmeFetcher (if available) when
-	// Labeler is set and UpstreamReadme is empty. UpstreamCoreDirs is sourced
-	// from the centrality pass below when not pre-set.
-	UpstreamDesc     string
-	UpstreamReadme   string
-	UpstreamCoreDirs []string
+	// ArchiveLink resolves a GitHub snapshot using the active provider credentials.
+	ArchiveLink func(context.Context, string, string, string) (*url.URL, error)
 }
 
 // SkipReason is returned by RunPipeline when clustering was skipped for a
-// non-fatal reason (e.g., embedder unreachable, missing model). Callers that
+// non-fatal reason (e.g., no eligible forks). Callers that
 // want to surface a structured warning to the user can inspect Code/Endpoint/
 // Model. When the pipeline ran to completion SkipReason is nil.
 type SkipReason struct {
@@ -137,8 +159,23 @@ type SkipReason struct {
 //
 //nolint:revive // function is large by design — it's the integration layer.
 func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInputs, logger io.Writer) (*SkipReason, error) {
+	if logger == nil {
+		logger = io.Discard
+	}
 	if !opts.Enabled {
 		return &SkipReason{Code: "disabled", Message: "clustering disabled"}, nil
+	}
+	// Zero-value options mean "use the default" so programmatic callers
+	// that predate a field (or leave it unset) keep working instead of
+	// tripping the config validation below.
+	if opts.MinimumCandidates == 0 {
+		opts.MinimumCandidates = 10
+	}
+	if opts.Epsilon == 0 && !opts.EpsilonSet {
+		opts.Epsilon = defaultEpsilon
+	}
+	if opts.MinClusterSize == 0 {
+		opts.MinClusterSize = 3
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -149,11 +186,81 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		provider = "github"
 	}
 
-	// 0. Cache fast-path. Try to satisfy this pipeline from a previous run's
+	modelName := opts.EmbedderID
+	if modelName == "" {
+		modelName = embed.BuiltinModelName
+	}
+
+	siblingMode := opts.SiblingSimMode
+	if siblingMode == "" {
+		siblingMode = SiblingSimModeUpstreamReadme
+	}
+
+	// 0. No embedder bootstrap is needed: both backends run in-process and
+	//    were constructed before the pipeline started.
+	var embedder embed.Embedder = embed.LocalEmbedder{}
+	if opts.Embedder != nil {
+		embedder = opts.Embedder
+	}
+
+	// 1. Gate top-N forks for embedding before consulting the cache. Tiny
+	//    candidate sets do not carry enough evidence for meaningful novelty.
+	candidates := SelectClusterCandidates(inputs.Forks, opts.TopN)
+	if len(candidates) == 0 {
+		fmt.Fprintln(logger, "[cluster] no eligible forks after filtering")
+		return &SkipReason{Code: "no_eligible_forks", Message: "no eligible forks"}, nil
+	}
+	if len(candidates) < opts.MinimumCandidates {
+		fmt.Fprintf(logger, "[cluster] insufficient candidates (%d < %d)\n", len(candidates), opts.MinimumCandidates)
+		return &SkipReason{
+			Code:    "insufficient_candidates",
+			Message: fmt.Sprintf("only %d eligible forks (minimum %d)", len(candidates), opts.MinimumCandidates),
+		}, nil
+	}
+
+	// TopN <= 0 means "uncapped" in SelectClusterCandidates. Pin the
+	// effective cap to the selected candidate count when it is uncapped or
+	// when the cap exceeds the candidates actually available, so the config
+	// fingerprint is concrete and tracks the real clustered set. Without the
+	// second condition a cap of 50 over 30 candidates fingerprints the same
+	// as that cap over 35, and the 5 new forks would silently inherit a
+	// stale cache entry that has no assignment for them.
+	if opts.TopN <= 0 || opts.TopN > len(candidates) {
+		opts.TopN = len(candidates)
+	}
+
+	cfg := Config{
+		EmbedderID:        modelName,
+		PreprocessID:      "v1",
+		Weights:           [4]float32{0.3, 0.3, 0.2, 0.2},
+		WeakSignalsID:     "v1",
+		Epsilon:           opts.Epsilon,
+		MinClusterSize:    opts.MinClusterSize,
+		TopN:              opts.TopN,
+		MinimumCandidates: opts.MinimumCandidates,
+	}
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintf(logger, "[cluster] invalid config: %v\n", err)
+		return &SkipReason{
+			Code:    "invalid_config",
+			Message: err.Error(),
+		}, nil
+	}
+	fingerprint, err := cfg.Fingerprint()
+	if err != nil {
+		fmt.Fprintf(logger, "[cluster] cannot fingerprint config: %v\n", err)
+		return &SkipReason{
+			Code:    "invalid_config",
+			Message: err.Error(),
+		}, nil
+	}
+
+	// 2. Cache fast-path. Try to satisfy this pipeline from a previous run's
 	//    saved clusters before doing any expensive work.
-	if !opts.Refresh {
+	skipClusterCache := opts.SiblingSimEnabled && siblingMode == SiblingSimModeForkIntent
+	if !opts.Refresh && !skipClusterCache {
 		if cached, ok := LoadCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo,
-			opts.Endpoint, opts.ModelOverride); ok {
+			"", modelName, fingerprint); ok {
 			applyAssignmentsToForks(cached.Clusters, cached.Assignments, inputs.Forks)
 			fmt.Fprintf(logger, "[cluster] cache hit: %d clusters, %d assignments (skipping embed)\n",
 				len(cached.Clusters), len(cached.Assignments))
@@ -161,68 +268,13 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		}
 	}
 
-	// 1. Bootstrap embedder.
-	var embedder embed.Embedder
-	var modelName string
-	if opts.EmbedderForTest != nil {
-		embedder = opts.EmbedderForTest
-		modelName = opts.ModelOverride
-	} else {
-		var prompter embed.Prompter
-		if !opts.NonInteractive {
-			prompter = embed.NewStdinPrompter()
-		}
-		e, m, skip := embed.SelectEmbedder(ctx, embed.SelectOptions{
-			Endpoint:       opts.Endpoint,
-			ExplicitModel:  opts.ModelOverride,
-			AutoPull:       opts.AutoPull,
-			NoPrompt:       opts.NoPrompt,
-			NonInteractive: opts.NonInteractive,
-		}, prompter)
-		if skip != nil {
-			fmt.Fprintf(logger, "[cluster] skipping: %s\n", skip.Message)
-			return &SkipReason{
-				Code:     skip.Code,
-				Message:  skip.Message,
-				Endpoint: skip.Endpoint,
-				Model:    skip.Model,
-			}, nil
-		}
-		embedder = e
-		modelName = m
-	}
-
-	// 2. Compute (or load) centrality (directory proxy or MDG, per opts).
-	c, cOK := loadOrComputeCentrality(ctx, opts, inputs, logger)
-
-	// 2a. Fetch upstream README for the labeler when one is configured and
-	// the caller did not pre-populate it. Failures are non-fatal — the labeler
-	// just gets an empty README in that case.
-	if opts.Labeler != nil && inputs.UpstreamReadme == "" && inputs.ReadmeFetcher != nil &&
-		inputs.UpstreamOwner != "" && inputs.UpstreamRepo != "" {
-		if r, err := inputs.ReadmeFetcher.FetchReadme(ctx, inputs.UpstreamOwner, inputs.UpstreamRepo); err == nil {
-			if len(r) > readmeMaxBytes {
-				r = r[:readmeMaxBytes]
-			}
-			inputs.UpstreamReadme = r
-		} else {
-			fmt.Fprintf(logger, "[cluster] upstream README fetch failed: %v (continuing)\n", err)
-		}
-	}
-	// Fall back to ParentData.Description and centrality CoreDirs when the
-	// caller hasn't set them.
-	if inputs.UpstreamDesc == "" {
-		inputs.UpstreamDesc = inputs.Upstream.Description
-	}
-	if len(inputs.UpstreamCoreDirs) == 0 && cOK {
-		inputs.UpstreamCoreDirs = c.Core()
-	}
-
-	// 3. Gate top-N forks for embedding.
-	candidates := SelectClusterCandidates(inputs.Forks, opts.TopN)
-	if len(candidates) == 0 {
-		fmt.Fprintln(logger, "[cluster] no eligible forks after filtering")
-		return &SkipReason{Code: "no_eligible_forks", Message: "no eligible forks"}, nil
+	// 3. Compute (or load) centrality (directory proxy or MDG, per opts).
+	c, cOK, err := LoadOrComputeCentrality(ctx, opts, inputs, logger)
+	if err != nil {
+		// StrictMDG: surface MDG failure as a non-fatal skip so callers
+		// can render the policy_violation envelope.
+		fmt.Fprintf(logger, "[cluster] strict mode: %v\n", err)
+		return &SkipReason{Code: "mdg_unavailable", Message: err.Error()}, nil
 	}
 
 	// 4. Build per-fork ForkFeatures (with optional README fetch).
@@ -242,11 +294,27 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	}
 
 	// 5. Multi-modal embed.
-	vecs, err := embed.MultiModalEmbed(ctx, embedder, modelName, features)
+	vecs, err := embed.MultiModalEmbed(ctx, embedder, features)
+	if err != nil && ctx.Err() == nil {
+		// Falling back rather than skipping: the documented contract is that an
+		// unavailable embedder degrades to lexical with a warning, and that has
+		// to hold for a failure *after* init (corrupt ONNX file, allocation
+		// failure) as much as for one during it. Dropping clustering entirely
+		// here was the only path that broke the promise.
+		//
+		// A cancelled context is not degradation — it is the caller leaving, so
+		// re-running the whole embed lexically would be wasted work.
+		if _, isLexical := embedder.(embed.LocalEmbedder); !isLexical {
+			fmt.Fprintf(logger, "[cluster] embedder failed: %v; falling back to lexical\n", err)
+			embedder = embed.LocalEmbedder{}
+			modelName = embed.BuiltinModelName
+			vecs, err = embed.MultiModalEmbed(ctx, embedder, features)
+		}
+	}
 	if err != nil {
 		msg := fmt.Sprintf("embedder failed: %v", err)
 		fmt.Fprintf(logger, "[cluster] embedder failed: %v; skipping clustering\n", err)
-		return &SkipReason{Code: "embedder_failed", Message: msg, Endpoint: opts.Endpoint, Model: modelName}, nil
+		return &SkipReason{Code: "embedder_failed", Message: msg, Model: modelName}, nil
 	}
 	if len(vecs) != len(candidates) {
 		msg := fmt.Sprintf("embedder returned %d vecs for %d forks", len(vecs), len(candidates))
@@ -285,11 +353,40 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		})
 	}
 
+	// 5a. Zero-shot categories (advisory). Failures degrade silently to
+	//     uncategorized output.
+	var categories []string
+	var categoryScores []float64
+	if opts.Categorize {
+		var cerr error
+		categories, categoryScores, cerr = ClassifyForks(ctx, embedder, features)
+		if cerr != nil {
+			fmt.Fprintf(logger, "[cluster] classification failed: %v (continuing uncategorized)\n", cerr)
+			categories, categoryScores = nil, nil
+		}
+	}
+
 	// 7. Run clustering.
 	clusters, assignments := Run(points, Options{
 		Epsilon:        opts.Epsilon,
+		EpsilonSet:     opts.EpsilonSet,
 		MinClusterSize: opts.MinClusterSize,
 	})
+
+	// 7a. Attach categories to assignments (by fork ID) so they ride the
+	//     cluster cache and the shared write-back path.
+	if categories != nil {
+		catByID := make(map[string]int, len(candidates))
+		for i, ef := range candidates {
+			catByID[ef.T1.ID] = i
+		}
+		for i := range assignments {
+			if idx, ok := catByID[assignments[i].ForkID]; ok && idx < len(categories) {
+				assignments[i].Category = categories[idx]
+				assignments[i].CategoryScore = categoryScores[idx]
+			}
+		}
+	}
 
 	// 8. Label each non-noise cluster.
 	idxByForkID := make(map[string]int, len(candidates))
@@ -304,52 +401,71 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		clusters[i].Label = labels[clusters[i].ID]
 	}
 
-	// 8a. Optional LLM polish over each non-noise cluster label. Errors fall
-	//     back silently to the heuristic.
-	if opts.Labeler != nil {
-		upstreamRepo := fmt.Sprintf("%s/%s", inputs.UpstreamOwner, inputs.UpstreamRepo)
-		for i := range clusters {
-			if clusters[i].ID == "noise" {
-				continue
+	// 9. Write back cluster metadata into each candidate's HeatResult.
+	// 8b. P2 distant-relation discovery (opt-in). Runs after the
+	// cluster pass so the embedder is already constructed; populates
+	// Heat.SiblingSim before applyAssignmentsToForks folds the score
+	// bonus into each fork.
+	if opts.SiblingSimEnabled {
+		switch siblingMode {
+		case SiblingSimModeUpstreamReadme:
+			sim, n, serr := SearchSiblings(ctx, opts.SiblingSearcher, inputs.Upstream, embedder, inputs.ReadmeFetcher, 50)
+			if serr != nil {
+				fmt.Fprintf(logger, "[sibling] search failed: %v\n", serr)
+			} else {
+				for i := range inputs.Forks {
+					if inputs.Forks[i].Heat != nil {
+						inputs.Forks[i].Heat.SiblingSim = sim
+					}
+				}
+				if sim > 0 {
+					fmt.Fprintf(logger, "[sibling] assigned sim=%.3f across %d forks (%d candidates checked)\n", sim, len(inputs.Forks), n)
+				}
 			}
-			members := membersForCluster(clusters[i], features, idxByForkID, 5)
-			polished, err := opts.Labeler.Polish(ctx, LabelerContext{
-				Heuristic:        clusters[i].Label,
-				Members:          members,
-				UpstreamRepo:     upstreamRepo,
-				UpstreamDesc:     inputs.UpstreamDesc,
-				UpstreamReadme:   inputs.UpstreamReadme,
-				UpstreamCoreDirs: inputs.UpstreamCoreDirs,
-			})
-			if err != nil {
-				fmt.Fprintf(logger, "[cluster] labeler polish failed for %s: %v (keeping heuristic)\n",
-					clusters[i].ID, err)
-				continue
+		case SiblingSimModeForkIntent:
+			forkInputs := make([]ForkIntentSiblingInput, 0, len(candidates))
+			for i := range candidates {
+				forkInputs = append(forkInputs, ForkIntentSiblingInput{
+					ForkID:   candidates[i].T1.ID,
+					Features: features[i],
+				})
 			}
-			if polished == "" {
-				continue
+			sims, n, serr := SearchForkIntentSiblings(ctx, opts.SiblingSearcher, inputs.Upstream, forkInputs, embedder, inputs.ReadmeFetcher, 50)
+			if serr != nil {
+				fmt.Fprintf(logger, "[sibling] fork-intent search failed: %v\n", serr)
+			} else if sims != nil {
+				assigned := 0
+				for i := range candidates {
+					sim := sims[candidates[i].T1.ID]
+					if sim > 0 && candidates[i].Heat != nil {
+						candidates[i].Heat.SiblingSim = sim
+						assigned++
+					}
+				}
+				if assigned > 0 {
+					fmt.Fprintf(logger, "[sibling] assigned fork-intent sims to %d forks (%d candidates checked)\n", assigned, n)
+				}
 			}
-			clusters[i].Label = polished
+		default:
+			fmt.Fprintf(logger, "[sibling] unknown sibling sim mode %q; skipping\n", siblingMode)
 		}
 	}
-
-	// 9. Write back cluster metadata into each candidate's HeatResult.
 	applyAssignmentsToForks(clusters, assignments, candidates)
-
 	// 10. Persist a cache entry. Failures are logged but non-fatal.
 	if err := SaveCache(ClusterCache{
-		SchemaVersion:    SchemaVersion,
-		ComputedAt:       time.Now().UTC(),
-		EmbedderModel:    modelName,
-		EmbedderEndpoint: opts.Endpoint,
-		Provider:         provider,
-		Owner:            inputs.UpstreamOwner,
-		Repo:             inputs.UpstreamRepo,
-		Epsilon:          opts.Epsilon,
-		MinClusterSize:   opts.MinClusterSize,
-		TopM:             opts.TopN,
-		Clusters:         clusters,
-		Assignments:      assignments,
+		SchemaVersion:     SchemaVersion,
+		ComputedAt:        time.Now().UTC(),
+		EmbedderModel:     modelName,
+		EmbedderEndpoint:  "",
+		ConfigFingerprint: fingerprint,
+		Provider:          provider,
+		Owner:             inputs.UpstreamOwner,
+		Repo:              inputs.UpstreamRepo,
+		Epsilon:           opts.Epsilon,
+		MinClusterSize:    opts.MinClusterSize,
+		TopM:              opts.TopN,
+		Clusters:          clusters,
+		Assignments:       assignments,
 	}); err != nil {
 		fmt.Fprintf(logger, "[cluster] cache save failed: %v (non-fatal)\n", err)
 	}
@@ -396,11 +512,27 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 		if hr == nil {
 			continue
 		}
-		hr.NoveltyScore = a.Novelty
-		// Apply the novelty bonus to every assigned fork — including noise
+		// Empty-fork demotion (R3): noise forks with no T2 data signal
+		// get a clamped novelty of 0.5 instead of the unconditional 1.0.
+		// This preserves the +5 bonus for genuinely novel forks while
+		// suppressing the false positive that an empty fork would
+		// otherwise receive. The 0.5 floor is the "interesting but
+		// unproven" zone and is pinned by the regression test
+		// TestApplyAssignmentsToForks_EmptyNoiseDemotion below.
+		novelty := a.Novelty
+		if (a.Cluster == "noise" || a.Cluster == "") && isEmptyNoiseFork(forks[i].T2) {
+			novelty = 0.5
+		}
+		hr.NoveltyScore = novelty
+		hr.Category = a.Category
+		hr.CategoryScore = a.CategoryScore
 		// points, which carry Novelty=1.0 by definition. The +5 max matches
 		// the v2 NoveltyComponent's Max so the score stays comparable.
 		heat.ApplyNoveltyToScore(hr)
+		// P2 sibling-similarity bonus: applied right after novelty so
+		// the combined cap (7.5) sees NoveltyScore. Both bonuses
+		// target the post-percentile heat score.
+		heat.ApplySiblingSimilarityToScore(hr)
 		if a.Cluster == "noise" || a.Cluster == "" {
 			hr.ClusterID = a.Cluster
 			hr.ClusterLabel = ""
@@ -413,23 +545,37 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 	}
 }
 
-// loadOrComputeCentrality returns the centrality backend. Dispatch is by
-// PipelineOptions.CentralityBackend with silent fallback to the directory
-// proxy when MDG cannot run.
-func loadOrComputeCentrality(
+// LoadOrComputeCentrality returns the centrality backend. Dispatch is by
+// PipelineOptions.CentralityBackend. When CentralityBackend == "mdg" and
+// StrictMDG is true, an MDG build/cache failure is propagated as an error
+// (caller surfaces it as a SkipReason with code "mdg_unavailable"). Otherwise
+// MDG failures fall back silently to the directory proxy.
+//
+// Exported so forksops can score --touching files with the same backend and
+// caches the cluster pass uses.
+func LoadOrComputeCentrality(
 	ctx context.Context,
 	opts PipelineOptions,
 	inputs PipelineInputs,
 	logger io.Writer,
-) (repo.Centrality, bool) {
+) (repo.Centrality, bool, error) {
 	if opts.CentralityBackend == "mdg" {
-		c, ok := loadOrComputeMDG(ctx, opts, inputs, logger)
+		c, ok, err := loadOrComputeMDG(ctx, opts, inputs, logger)
 		if ok {
-			return c, true
+			return c, true, nil
+		}
+		// Strict mode short-circuits BEFORE the fallback log: when
+		// StrictMDG is set, the directory proxy is never consulted,
+		// so the "falling back" message would be misleading. The
+		// error is propagated and the caller renders it as a
+		// ClusterSkip with code "mdg_unavailable".
+		if opts.StrictMDG {
+			return nil, false, err
 		}
 		fmt.Fprintln(logger, "[cluster] MDG centrality unavailable; falling back to directory proxy")
 	}
-	return loadOrComputeDirCentrality(ctx, inputs, logger)
+	dc, ok := loadOrComputeDirCentrality(ctx, inputs, logger)
+	return dc, ok, nil
 }
 
 // loadOrComputeDirCentrality is the existing directory-proxy path, extracted
@@ -462,8 +608,9 @@ func loadOrComputeDirCentrality(
 }
 
 // loadOrComputeMDG attempts to build and cache an MDG-backed centrality.
-// Returns (nil, false) on any failure; the dispatcher treats that as a signal
-// to fall back to the directory proxy.
+// Returns (nil, false, err) on any failure; the dispatcher treats that as a
+// signal to fall back to the directory proxy (or, under StrictMDG, to
+// propagate the error to the caller).
 //
 // When opts.CentralityHeadSHA is empty, the cache is neither consulted nor
 // populated — the computed result is returned without persistence.
@@ -472,7 +619,7 @@ func loadOrComputeMDG(
 	opts PipelineOptions,
 	inputs PipelineInputs,
 	logger io.Writer,
-) (repo.Centrality, bool) {
+) (repo.Centrality, bool, error) {
 	provider := inputs.Provider
 	if provider == "" {
 		provider = "github"
@@ -481,7 +628,7 @@ func loadOrComputeMDG(
 	// SHA at build time, and an empty SHA can't match.
 	if opts.CentralityHeadSHA != "" {
 		if cached, ok := mdg.LoadMDGCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo, opts.CentralityHeadSHA); ok {
-			return &mdgCachedAdapter{cache: cached}, true
+			return &mdgCachedAdapter{cache: cached}, true, nil
 		}
 	}
 	// We need a repo on disk.
@@ -491,13 +638,13 @@ func loadOrComputeMDG(
 		tmp, err := os.MkdirTemp("", "spoon-mdg-")
 		if err != nil {
 			fmt.Fprintf(logger, "[cluster] mdg tempdir: %v\n", err)
-			return nil, false
+			return nil, false, fmt.Errorf("mdg tempdir: %w", err)
 		}
 		cleanup = func() { _ = os.RemoveAll(tmp) }
-		if err := mdg.ShallowClone(ctx, provider, inputs.UpstreamOwner, inputs.UpstreamRepo, tmp); err != nil {
-			fmt.Fprintf(logger, "[cluster] mdg shallow clone failed: %v\n", err)
+		if err := mdg.FetchSource(ctx, provider, inputs.UpstreamOwner, inputs.UpstreamRepo, opts.CentralityHeadSHA, tmp, inputs.ArchiveLink); err != nil {
+			fmt.Fprintf(logger, "[cluster] mdg source download failed: %v\n", err)
 			cleanup()
-			return nil, false
+			return nil, false, fmt.Errorf("mdg source download: %w", err)
 		}
 		repoPath = tmp
 	}
@@ -507,7 +654,7 @@ func loadOrComputeMDG(
 		inputs.UpstreamOwner, inputs.UpstreamRepo, opts.CentralityHeadSHA, mdg.BuildOptions{})
 	if err != nil {
 		fmt.Fprintf(logger, "[cluster] mdg build failed: %v\n", err)
-		return nil, false
+		return nil, false, fmt.Errorf("mdg build: %w", err)
 	}
 	// Persist cache for next run. Skip persistence when HeadSHA is empty —
 	// without it, the next load() can never match.
@@ -524,7 +671,7 @@ func loadOrComputeMDG(
 			fmt.Fprintf(logger, "[cluster] mdg cache save failed: %v (non-fatal)\n", err)
 		}
 	}
-	return c, true
+	return c, true, nil
 }
 
 // mdgCachedAdapter wraps a cached MDGCache as a repo.Centrality. It serves
@@ -621,27 +768,6 @@ func SelectClusterCandidates(forks []EnrichedFork, topN int) []EnrichedFork {
 	return eligible
 }
 
-// membersForCluster returns up to `cap` member ForkFeatures for the given
-// cluster, looked up by ForkID via idxByForkID. Order follows the cluster's
-// Members list (which itself is deterministic — see cluster.Run).
-func membersForCluster(c Cluster, features []embed.ForkFeatures, idxByForkID map[string]int, cap int) []embed.ForkFeatures {
-	if cap <= 0 || len(c.Members) == 0 {
-		return nil
-	}
-	out := make([]embed.ForkFeatures, 0, cap)
-	for _, id := range c.Members {
-		if len(out) >= cap {
-			break
-		}
-		idx, ok := idxByForkID[id]
-		if !ok || idx < 0 || idx >= len(features) {
-			continue
-		}
-		out = append(out, features[idx])
-	}
-	return out
-}
-
 // labelClusters runs HeuristicLabel for each non-noise cluster.
 func labelClusters(clusters []Cluster, features []embed.ForkFeatures, idxByForkID map[string]int) map[string]string {
 	out := make(map[string]string, len(clusters))
@@ -711,3 +837,14 @@ func changeImpactFor(c repo.Centrality, ok bool, paths []string) float32 {
 	return float32(c.ScoreFork(paths))
 }
 
+// isEmptyNoiseFork reports whether a fork has no T2 divergence signal:
+// T2 is nil, or both MNA and AheadCount are zero. The condition is
+// intentionally permissive: false negatives (true novel forks demoted
+// to 0.5) are less costly than false positives (empty forks rewarded
+// as novel with the full +5).
+func isEmptyNoiseFork(t2 *forge.T2Data) bool {
+	if t2 == nil {
+		return true
+	}
+	return t2.MNA == 0 && t2.AheadCount == 0
+}

@@ -34,16 +34,26 @@ type Assignment struct {
 	ForkID  string
 	Cluster string
 	Novelty float64
+
+	// Category / CategoryScore carry the zero-shot classification (when the
+	// pipeline ran it) so cache hits restore it. Empty when unclassified.
+	Category      string  `json:"category,omitempty"`
+	CategoryScore float64 `json:"categoryScore,omitempty"`
 }
 
-// Options tunes the clustering. Zero-value fields fall back to defaults.
+// Options tunes the clustering. Unset zero-value fields fall back to defaults.
 type Options struct {
 	Epsilon        float64
+	EpsilonSet     bool // distinguish an explicit zero cutoff from the default
 	MinClusterSize int
 }
 
 const (
-	defaultEpsilon        = 0.35
+	// defaultEpsilon is tuned for the built-in lexical embedder, whose
+	// cosine similarities run lower than dense neural embeddings: same-intent
+	// fork pairs typically land at 0.45–0.7 cosine distance, unrelated pairs
+	// at ≥0.8.
+	defaultEpsilon        = 0.55
 	defaultMinClusterSize = 3
 	noiseID               = "noise"
 )
@@ -65,7 +75,7 @@ func Run(points []Point, opts Options) ([]Cluster, []Assignment) {
 	}
 
 	eps := opts.Epsilon
-	if eps <= 0 {
+	if eps < 0 || (eps == 0 && !opts.EpsilonSet) {
 		eps = defaultEpsilon
 	}
 	minSize := opts.MinClusterSize
@@ -186,7 +196,7 @@ func Run(points []Point, opts Options) ([]Cluster, []Assignment) {
 		var novelty float64
 		if cid == noiseID {
 			novelty = 1.0
-		} else {
+		} else if eps > 0 {
 			d := cosineDistance(points[idx].Vec, clusterCentroid[cid])
 			novelty = d / eps
 			if novelty < 0 {

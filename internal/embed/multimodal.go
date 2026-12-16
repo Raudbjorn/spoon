@@ -4,81 +4,48 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"strings"
 )
 
 var modalityWeights = [4]float32{0.3, 0.3, 0.2, 0.2}
 
-func isCodeAwareModel(name string) bool {
-	if name == "" {
-		return false
+// maxEmbedModalityChars caps each modality blob (paths/commits/readme/diff)
+// before it is embedded. Each modality is embedded as its OWN vector here (not a
+// shared document), so this path is distinct from the semantic index, whose
+// single-document budget lives in features.go/semantic.go. The built-in lexical
+// embedder — MultiModalEmbed's default — has no context window, so the cap only
+// bounds worst-case tokenization cost on pathological inputs (multi-megabyte
+// READMEs). When a windowed embedder (fastembed) runs this path instead, it
+// truncates each modality token-safely at 512 tokens internally; the excess is
+// simply unused, never corrupting a neighbouring section, so the larger cap is
+// intentional and safe.
+const maxEmbedModalityChars = 16000
+
+// truncateForEmbed caps s to maxEmbedModalityChars runes (rune-safe).
+func truncateForEmbed(s string) string {
+	if len(s) <= maxEmbedModalityChars {
+		return s // fast path: byte length already within cap
 	}
-	base := strings.ToLower(baseModelName(name))
-	for _, m := range PreferredEmbeddingModels {
-		if m.CodeAware && strings.ToLower(m.Name) == base {
-			return true
+	n := 0
+	for i := range s { // i is the byte offset of each rune start
+		if n >= maxEmbedModalityChars {
+			return s[:i]
 		}
+		n++
 	}
-	return false
+	return s
 }
 
 // MultiModalEmbed embeds each modality separately and returns a concatenated
 // vector weighted [paths 0.3, commits 0.3, readme 0.2, diff 0.2]. Missing
 // modalities (empty strings) contribute a zero block. The result is
 // L2-normalized.
-//
-// When embedderModel matches a CodeAware entry in PreferredEmbeddingModels,
-// the call switches to a single-call path: it joins the four modalities with
-// structural separators and embeds once per fork. Known limitation: the
-// CodeAware path does not escape HTML-like characters inside the modality
-// blobs, so a fork whose data legitimately contains the literal "</paths>"
-// (etc.) would produce ambiguous prompts. We accept this for the embedding
-// use case (small models don't parse the tags, just attend to them) and
-// trade away escaping cost.
-//
-// embedderModel is the resolved model name (e.g., "nomic-embed-text"). Required because the CodeAware fast path depends on the model, and Embedder has no model-introspection method. This deviates from the plan signature as a deliberate simplification.
-func MultiModalEmbed(ctx context.Context, e Embedder, embedderModel string, fs []ForkFeatures) ([]Vector, error) {
+func MultiModalEmbed(ctx context.Context, e Embedder, fs []ForkFeatures) ([]Vector, error) {
 	if e == nil {
 		return nil, fmt.Errorf("nil embedder")
 	}
 	if len(fs) == 0 {
 		return nil, nil
 	}
-	if isCodeAwareModel(embedderModel) {
-		return codeAwareEmbed(ctx, e, fs)
-	}
-	return modalityBlendEmbed(ctx, e, fs)
-}
-
-func codeAwareEmbed(ctx context.Context, e Embedder, fs []ForkFeatures) ([]Vector, error) {
-	prompts := make([]string, len(fs))
-	for i, f := range fs {
-		var b strings.Builder
-		b.WriteString("<paths>")
-		b.WriteString(f.Paths)
-		b.WriteString("</paths><commits>")
-		b.WriteString(f.Commits)
-		b.WriteString("</commits><readme>")
-		b.WriteString(f.ReadmeDoc)
-		b.WriteString("</readme><diff>")
-		b.WriteString(f.DiffChunk)
-		b.WriteString("</diff>")
-		prompts[i] = b.String()
-	}
-	vecs, err := e.Embed(ctx, prompts)
-	if err != nil {
-		return nil, err
-	}
-	if len(vecs) != len(prompts) {
-		return nil, fmt.Errorf("embedder returned %d vectors for %d prompts", len(vecs), len(prompts))
-	}
-	for i := range vecs {
-		l2Normalize(vecs[i])
-	}
-	return vecs, nil
-}
-
-func modalityBlendEmbed(ctx context.Context, e Embedder, fs []ForkFeatures) ([]Vector, error) {
 	const modalityCount = 4
 	prompts := make([]string, 0, len(fs)*modalityCount)
 	present := make([][modalityCount]bool, len(fs))
@@ -89,7 +56,7 @@ func modalityBlendEmbed(ctx context.Context, e Embedder, fs []ForkFeatures) ([]V
 				continue
 			}
 			present[i][j] = true
-			prompts = append(prompts, m)
+			prompts = append(prompts, truncateForEmbed(m))
 		}
 	}
 

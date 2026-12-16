@@ -1,0 +1,163 @@
+[
+  {
+    "name": "two_forks_clearly_separated",
+    "note": "Analytic. \u03a6(10/\u221a2) = \u03a6(7.07) \u2248 1: fork 0 certainly first. PScore = (n\u2212E)/(n\u22121); k=1. POTH for n=2 is NaN (gated n\u22653) \u2014 encoded as null.",
+    "mu": [
+      10,
+      0
+    ],
+    "sigma": [
+      1,
+      1
+    ],
+    "k": 1,
+    "rule": "expected",
+    "want": [
+      {
+        "expectedRank": 1,
+        "pScore": 1,
+        "pTopK": 1,
+        "pFirst": 1,
+        "lo": 1,
+        "hi": 1
+      },
+      {
+        "expectedRank": 2,
+        "pScore": 0,
+        "pTopK": 0,
+        "pFirst": 0,
+        "lo": 2,
+        "hi": 2
+      }
+    ],
+    "wantOrder": [
+      0
+    ],
+    "wantPoth": null
+  },
+  {
+    "name": "three_identical_forks",
+    "note": "Analytic. Identically distributed continuous utilities have uniform ranks by symmetry: P(rank=1)=1/3, P(rank<=2)=2/3, E=2, PScore=0.5, 95% interval [1,3]; POTH=0; expected rule breaks ties by index.",
+    "mu": [
+      5,
+      5,
+      5
+    ],
+    "sigma": [
+      1,
+      1,
+      1
+    ],
+    "k": 2,
+    "rule": "expected",
+    "want": [
+      {
+        "expectedRank": 2,
+        "pScore": 0.5,
+        "pTopK": 0.6666666666666666,
+        "pFirst": 0.3333333333333333,
+        "lo": 1,
+        "hi": 3
+      },
+      {
+        "expectedRank": 2,
+        "pScore": 0.5,
+        "pTopK": 0.6666666666666666,
+        "pFirst": 0.3333333333333333,
+        "lo": 1,
+        "hi": 3
+      },
+      {
+        "expectedRank": 2,
+        "pScore": 0.5,
+        "pTopK": 0.6666666666666666,
+        "pFirst": 0.3333333333333333,
+        "lo": 1,
+        "hi": 3
+      }
+    ],
+    "wantOrder": [
+      0,
+      1
+    ],
+    "wantPoth": 0
+  },
+  {
+    "name": "recorded_mixed_tiers_k3_membership",
+    "note": "Independent reference from SciPy quad_vec integration of conditional Gaussian rank probabilities (absolute and relative tolerance 1e-12). Orca-like pool: two confirmed leaders (sigma=1), a noisy tier-1 at 45 (sigma=7), a confirmed 30, a tier-2 29.5, a noisy 6.2. k=3 membership rule.",
+    "mu": [
+      53.9,
+      51.8,
+      45.0,
+      30.0,
+      29.5,
+      6.2
+    ],
+    "sigma": [
+      1,
+      1,
+      7,
+      1,
+      3,
+      7
+    ],
+    "k": 3,
+    "rule": "membership",
+    "want": [
+      {
+        "expectedRank": 1.1728603235553194,
+        "pScore": 0.9654279352889361,
+        "pTopK": 0.9999999999997395,
+        "pFirst": 0.8369184565418287,
+        "lo": 1,
+        "hi": 2
+      },
+      {
+        "expectedRank": 2.0993269517316167,
+        "pScore": 0.7801346096536766,
+        "pTopK": 0.9999999999884335,
+        "pFirst": 0.06030873422034569,
+        "lo": 1,
+        "hi": 3
+      },
+      {
+        "expectedRank": 2.765717414679208,
+        "pScore": 0.6468565170641585,
+        "pTopK": 0.9732950120230316,
+        "pFirst": 0.10277280923163701,
+        "lo": 1,
+        "hi": 4
+      },
+      {
+        "expectedRank": 4.420617674821637,
+        "pScore": 0.3158764650356726,
+        "pTopK": 0.010269845408080422,
+        "pFirst": 0.0,
+        "lo": 4,
+        "hi": 5
+      },
+      {
+        "expectedRank": 4.543012349046348,
+        "pScore": 0.29139753019073034,
+        "pTopK": 0.01642577994131008,
+        "pFirst": 2.5751578226282197e-15,
+        "lo": 4,
+        "hi": 5
+      },
+      {
+        "expectedRank": 5.998465286165872,
+        "pScore": 0.00030694276682563526,
+        "pTopK": 9.362639404959041e-06,
+        "pFirst": 6.185974517072229e-12,
+        "lo": 6,
+        "hi": 6
+      }
+    ],
+    "wantOrder": [
+      0,
+      1,
+      2
+    ],
+    "wantPoth": 0.9196785958038272
+  }
+]

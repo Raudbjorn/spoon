@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -10,50 +10,79 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/svnbjrn/spoon/internal/authops"
+	"github.com/svnbjrn/spoon/internal/config"
+	"github.com/svnbjrn/spoon/internal/embed"
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/gitea"
 	gh "github.com/svnbjrn/spoon/internal/github"
 	"github.com/svnbjrn/spoon/internal/gitlab"
+	"github.com/svnbjrn/spoon/internal/heat"
+	"github.com/svnbjrn/spoon/internal/setupcheck"
+	"github.com/svnbjrn/spoon/internal/store"
 	"github.com/svnbjrn/spoon/internal/tui"
+	"github.com/svnbjrn/spoon/internal/tui/settings"
+	"github.com/svnbjrn/spoon/internal/tui/theme"
 )
 
 var version = "0.3.0-dev"
 
 func main() {
-	// Subcommand dispatch: "spoon threads <pr-ref> ..."
-	if len(os.Args) >= 2 && os.Args[1] == "threads" {
-		os.Exit(runThreads(os.Args[2:]))
+	// Zero-configuration first run: make sure a documented default config
+	// exists before anything consults it. Never fatal — a bad or unwritable
+	// config degrades to built-in defaults with a warning.
+	bootstrap := config.Bootstrap
+	if len(os.Args) >= 3 && os.Args[1] == "auth" && os.Args[2] == "storage" {
+		if err := authops.ValidateStorageArgs("spoon", os.Args[3:]); err != nil {
+			os.Exit(err.Emit(os.Stderr))
+		}
+		// Storage commands must see the pre-migration config; see BootstrapSnapshot.
+		bootstrap = config.BootstrapSnapshot
+	}
+	boot := bootstrap(os.Stderr)
+	cfg := boot.Config
+	if boot.Warning != nil {
+		fmt.Fprintf(os.Stderr, "warning: ignoring config: %v\n", boot.Warning)
 	}
 
-	// Subcommand dispatch: "spoon embed <verb> ..."
-	if len(os.Args) >= 2 && os.Args[1] == "embed" {
-		os.Exit(runSpoonEmbed(os.Args[2:]))
+	// Subcommand dispatch: "spoon threads <pr-ref> ..."
+	if len(os.Args) >= 2 && os.Args[1] == "threads" {
+		effective := config.ResolveEffectiveConfig(cfg, nil, config.EnvironmentSnapshot())
+		os.Exit(runThreadsWithEffective(os.Args[2:], effective))
+	}
+
+	// Subcommand dispatch: "spoon auth login ..." (GitHub OAuth web flow)
+	if len(os.Args) >= 2 && os.Args[1] == "auth" {
+		os.Exit(authops.Run("spoon", os.Args[2:], os.Stdout, os.Stderr, boot, config.EnvironmentSnapshot()))
+	}
+
+	// Subcommand dispatch: "spoon setup ..."
+	if len(os.Args) >= 2 && os.Args[1] == "setup" {
+		os.Exit(runSetup(os.Args[2:]))
 	}
 
 	var repo string
 	noColor := false
 	refresh := false
-	concurrency := 0
 	forgeFlag := ""
 	forgeHost := ""
 
 	// Cluster pipeline flags (T9). Clustering is ON by default; --no-cluster
-	// turns it off. When enabled, the pipeline still degrades silently if the
-	// embedder is unreachable or no embedding model is installed.
+	// turns it off. Embedding runs in-process — no external services involved.
 	noCluster := false
+	var heatWeights map[string]float64
+	maxTier := 3
 	clusterTop := 50
-	embedderURL := ""
-	embedderModel := ""
-	labelerURL := ""
-	labelerModel := ""
-	clusterEpsilon := 0.35
+	clusterEpsilon := 0.0 // 0.55 (lexical) unless set explicitly
+	clusterEpsilonSet := false
 	clusterMinSize := 3
-	autoPull := os.Getenv("SPOON_AUTO_PULL") == "1"
-	noPrompt := false
 
 	// MDG centrality backend. Off by default; --full-mdg opts in. --no-mdg
 	// reverts to off (useful for users who set the env var elsewhere).
+	// --strict-mdg implies --full-mdg and turns the silent-fallback path
+	// into a hard skip surfaced as a ClusterSkip with code "mdg_unavailable".
 	fullMDG := false
-
+	strictMDG := false
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -74,8 +103,10 @@ func main() {
 			}
 			i++
 			forgeFlag = strings.ToLower(args[i])
-			if forgeFlag != "github" && forgeFlag != "gitlab" {
-				fmt.Fprintln(os.Stderr, "Error: --forge must be 'github' or 'gitlab'")
+			switch forgeFlag {
+			case "github", "gitlab", "gitea", "forgejo", "codeberg":
+			default:
+				fmt.Fprintln(os.Stderr, "Error: --forge must be 'github', 'gitlab', or 'gitea' (forgejo/codeberg)")
 				os.Exit(1)
 			}
 		case "--forge-host":
@@ -85,28 +116,30 @@ func main() {
 			}
 			i++
 			forgeHost = args[i]
-		case "--concurrency":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --concurrency requires a value")
-				os.Exit(1)
-			}
-			i++
-			n, err := strconv.Atoi(args[i])
-			if err != nil || n < 1 {
-				fmt.Fprintln(os.Stderr, "Error: --concurrency requires a positive integer")
-				os.Exit(1)
-			}
-			concurrency = n
 		case "--heat-weights":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --heat-weights requires a value")
 				os.Exit(1)
 			}
 			i++
-			if err := validateHeatWeights(args[i]); err != nil {
+			w, err := heat.LoadWeights(args[i])
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: --heat-weights: %v\n", err)
 				os.Exit(1)
 			}
+			heatWeights = w
+		case "--tier":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --tier requires a value")
+				os.Exit(1)
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 1 || n > 3 {
+				fmt.Fprintln(os.Stderr, "Error: --tier must be 1, 2, or 3")
+				os.Exit(1)
+			}
+			maxTier = n
 		case "--no-cluster":
 			noCluster = true
 		case "--cluster-top":
@@ -121,34 +154,6 @@ func main() {
 				os.Exit(1)
 			}
 			clusterTop = n
-		case "--embedder":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --embedder requires a value")
-				os.Exit(1)
-			}
-			i++
-			embedderURL = args[i]
-		case "--embedder-model":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --embedder-model requires a value")
-				os.Exit(1)
-			}
-			i++
-			embedderModel = args[i]
-		case "--labeler":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --labeler requires a value")
-				os.Exit(1)
-			}
-			i++
-			labelerURL = args[i]
-		case "--labeler-model":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --labeler-model requires a value")
-				os.Exit(1)
-			}
-			i++
-			labelerModel = args[i]
 		case "--cluster-epsilon":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --cluster-epsilon requires a value")
@@ -161,6 +166,7 @@ func main() {
 				os.Exit(1)
 			}
 			clusterEpsilon = f
+			clusterEpsilonSet = true
 		case "--cluster-min-size":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --cluster-min-size requires a value")
@@ -173,16 +179,15 @@ func main() {
 				os.Exit(1)
 			}
 			clusterMinSize = n
-		case "--auto-pull":
-			autoPull = true
-		case "--no-prompt":
-			noPrompt = true
 		case "--full-mdg":
 			fullMDG = true
 		case "--no-mdg":
 			fullMDG = false
+		case "--strict-mdg":
+			fullMDG = true
+			strictMDG = true
 		default:
-			if !strings.HasPrefix(args[i], "-") && strings.Contains(args[i], "/") {
+			if !strings.HasPrefix(args[i], "-") && (strings.Contains(args[i], "/") || strings.HasPrefix(args[i], "topic:")) {
 				repo = args[i]
 			} else {
 				fmt.Fprintf(os.Stderr, "Unknown flag: %s\n", args[i])
@@ -192,15 +197,37 @@ func main() {
 		}
 	}
 
+	settingsFlags := map[string]string{}
+	if forgeFlag != "" {
+		settingsFlags["forge.provider"] = forgeFlag
+	}
+	if forgeHost != "" {
+		settingsFlags["forge.host"] = forgeHost
+	}
 	if noColor {
-		os.Setenv("NO_COLOR", "1")
+		settingsFlags["ui.color"] = "no-color"
+	}
+	env := config.EnvironmentSnapshot()
+	effective := config.ResolveEffectiveConfig(cfg, settingsFlags, env)
+	forgeFlag, forgeHost = effective.Forge.Provider.Value, effective.Forge.Host.Value
+
+	tuiContext, err := resolveTUIContextWithNoColor(effective, noColor)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	theme.PinColorProfile(tuiContext)
+
+	ctx := context.Background()
+
+	// The interactive TUI clusters with the built-in lexical embedder
+	// (zero-setup, portable, no native runtime). Semantic search and
+	// persistence — the fastembed paths — live in the `spn` agent CLI.
+	if !clusterEpsilonSet {
+		clusterEpsilon = 0.55
 	}
 
-	_ = concurrency // TODO: pass to auth overrides
-
-	// Detect provider from repo URL and flags
-	ctx := context.Background()
-	provider, auth, repoArg, err := createProvider(ctx, repo, forgeFlag, forgeHost)
+	provider, auth, repoArg, err := createProvider(ctx, repo, forgeFlag, forgeHost, effective)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -209,24 +236,78 @@ func main() {
 	tuiClusterOpts := tui.ClusterOptions{
 		Enabled:           !noCluster,
 		TopN:              clusterTop,
-		Endpoint:          embedderURL,
-		ModelOverride:     embedderModel,
-		LabelerEndpoint:   labelerURL,
-		LabelerModel:      labelerModel,
 		Epsilon:           clusterEpsilon,
+		EpsilonSet:        clusterEpsilonSet,
 		MinClusterSize:    clusterMinSize,
-		AutoPull:          autoPull,
-		NoPrompt:          noPrompt,
 		Refresh:           refresh,
 		CentralityBackend: backendFor(fullMDG),
+		StrictMDG:         strictMDG,
 	}
-	m := tui.NewModelWithCluster(provider, auth, repoArg, refresh, tuiClusterOpts)
+	// The global store is mandatory: every run reads and writes it, and an
+	// unusable store means silently uncached, unpersisted sessions — fail
+	// loudly instead.
+	db, err := store.OpenDefault()
+	if err != nil && errors.Is(err, store.ErrSchemaNewerThanSupported) && store.SupportsDowngrade() {
+		if path, perr := store.DefaultPath(); perr == nil {
+			fmt.Fprintf(os.Stderr, "spoon store at %s is one schema step ahead of this binary; downgrading in place (newer columns preserved in repos_v4backup)...\n", path)
+			if raw, oerr := store.OpenForDowngrade(path); oerr == nil {
+				if derr := raw.Downgrade(context.Background()); derr == nil {
+					raw.Close()
+					db, err = store.OpenDefault()
+				} else {
+					raw.Close()
+					err = derr
+				}
+			} else {
+				err = oerr
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: cannot open spoon store: %v\n", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	settingsModel := settings.NewFromLayer(boot.Layer, db).
+		WithFlags(settingsFlags).
+		WithEnvironment(env).
+		WithEffective(effective).
+		WithActionDeps(settingsActionDeps(env))
+	m := tui.NewModelWithCluster(provider, auth, repoArg, refresh, tuiClusterOpts).
+		WithHeatWeights(heatWeights).WithMaxTier(maxTier).WithStore(db).
+		WithQueryScorer(tuiQueryScorer(db, effective, env)).WithTheme(tuiContext).WithSettings(settingsModel)
 	p := tea.NewProgram(m, tea.WithAltScreen())
 
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func settingsActionDeps(_ map[string]string) settings.ActionDeps {
+	return settings.ActionDeps{
+		Provider: setupcheck.LocalProviderProbe,
+		StoreOpen: func() (setupcheck.Store, error) {
+			opened, err := store.OpenDefault()
+			return opened, err
+		},
+		Clipboard: tui.CopyToClipboard,
+	}
+}
+
+// tuiQueryScorer returns the scorer the `R` intent ranking uses from the
+// startup-owned effective configuration result.
+func tuiQueryScorer(db *store.Store, effective config.EffectiveConfig, env map[string]string) embed.QueryScorer {
+	voyageCfg, active, err := embed.ResolveVoyageEffective(context.Background(), effective, false, db, env)
+	if err != nil || !active {
+		return nil
+	}
+	reranker, err := embed.NewVoyageReranker(voyageCfg)
+	if err != nil {
+		return nil
+	}
+	return reranker
 }
 
 // backendFor maps the --full-mdg flag to the cluster.PipelineOptions
@@ -241,18 +322,26 @@ func backendFor(fullMDG bool) string {
 // createProvider detects the forge provider from the repo URL and flags,
 // creates the appropriate Forge implementation, and returns it with auth info.
 // repoArg is returned as the owner/repo string to pass to TUI (without host prefix).
-func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (forge.Forge, forge.AuthInfo, string, error) {
-	// Determine provider
+func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string, effective config.EffectiveConfig) (forge.Forge, forge.AuthInfo, string, error) {
 	var forceProvider forge.Provider
 	switch forgeFlag {
 	case "gitlab":
 		forceProvider = forge.ProviderGitLab
 	case "github":
 		forceProvider = forge.ProviderGitHub
+	case "gitea", "forgejo", "codeberg":
+		forceProvider = forge.ProviderGitea
 	}
 
-	// If no repo given, default to GitHub provider for interactive mode
 	if repo == "" {
+		if forceProvider == forge.ProviderGitea {
+			host := forgeHost
+			if host == "" {
+				host = "codeberg.org"
+			}
+			auth, client := gitea.DetectAuth(ctx, host)
+			return gitea.NewProvider(client, auth, host), auth, "", nil
+		}
 		if forceProvider == forge.ProviderGitLab || forgeHost != "" {
 			host := forgeHost
 			if host == "" {
@@ -266,8 +355,7 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 			client := gitlab.NewClient(host, token)
 			return gitlab.NewProvider(client, auth), auth, "", nil
 		}
-		// Default: GitHub
-		client, status, err := gh.CheckAuth()
+		client, status, err := gh.CheckAuthWithEffective(effective)
 		if err != nil {
 			return nil, forge.AuthInfo{}, "", fmt.Errorf("GitHub auth: %w", err)
 		}
@@ -276,18 +364,13 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 		return provider, auth, "", nil
 	}
 
-	// Parse repo URL to detect provider
 	parsed, err := forge.Parse(forge.Config{
-		RepoURL:       repo,
-		ForceProvider: forceProvider,
-		ForgeHost:     forgeHost,
+		RepoURL: repo, ForceProvider: forceProvider, ForgeHost: forgeHost,
 	})
 	if err != nil {
 		return nil, forge.AuthInfo{}, "", err
 	}
-
 	repoArg := parsed.Owner + "/" + parsed.Repo
-
 	switch parsed.Provider {
 	case forge.ProviderGitLab:
 		auth, err := gitlab.DetectAuth(ctx, parsed.Host)
@@ -297,77 +380,49 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 		token := gitlab.TokenFromAuth(ctx, parsed.Host)
 		client := gitlab.NewClient(parsed.Host, token)
 		return gitlab.NewProvider(client, auth), auth, repoArg, nil
-
 	case forge.ProviderGitHub:
-		client, status, err := gh.CheckAuth()
+		client, status, err := gh.CheckAuthWithEffective(effective)
 		if err != nil {
 			return nil, forge.AuthInfo{}, "", fmt.Errorf("GitHub auth: %w", err)
 		}
 		provider := gh.NewGHProvider(client, status)
 		auth, _ := provider.Auth(ctx)
 		return provider, auth, repoArg, nil
-
+	case forge.ProviderGitea:
+		auth, client := gitea.DetectAuth(ctx, parsed.Host)
+		return gitea.NewProvider(client, auth, parsed.Host), auth, repoArg, nil
 	default:
 		return nil, forge.AuthInfo{}, "", forge.ErrUnsupportedProvider
 	}
-}
-
-var validHeatWeightKeys = map[string]bool{
-	"recency": true, "stars": true, "sub_forks": true, "releases": true,
-	"mna": true, "sync_ratio": true, "feature_ratio": true,
-	"lone_wolf": true, "span": true, "novelty": true,
-}
-
-func validateHeatWeights(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("reading file: %w", err)
-	}
-
-	var weights map[string]float64
-	if err := json.Unmarshal(data, &weights); err != nil {
-		return fmt.Errorf("parsing JSON: %w", err)
-	}
-
-	for key, val := range weights {
-		if !validHeatWeightKeys[key] {
-			return fmt.Errorf("unknown key %q", key)
-		}
-		if val < 0 || val > 2.0 {
-			return fmt.Errorf("value for %q must be in [0.0, 2.0], got %v", key, val)
-		}
-	}
-	return nil
 }
 
 func printHelp() {
 	fmt.Print(`spoon - find useful forks
 
 Usage:
-  spoon [flags] [owner/repo | https://gitlab.com/group/repo]
+  spoon [flags] [owner/repo | https://gitlab.com/group/repo | topic:NAME]
 
 Flags:
   --forge github|gitlab    Override provider detection
   --forge-host HOSTNAME    Self-hosted GitLab/GHES hostname
   --refresh, --no-cache    Bypass cache (re-fetch all data)
-  --concurrency N          Override worker pool size (default: 10 authed, 2 unauthed)
   --heat-weights path      Path to JSON weight override file
+  --tier N                 Max enrichment tier 1-3 (default 3). 1 fetches no
+                           compares at all; 2 skips lone-wolf scoring. Cycled
+                           at runtime with the t key.
   --no-cluster             Disable the embedding + clustering pass
   --cluster-top N          Max forks fed to the embedder (default 50)
-  --embedder URL           Embedding endpoint (default $SPOON_EMBEDDER_URL)
-  --embedder-model NAME    Explicit embedding model (default: auto-pick)
-  --labeler URL            Optional LLM polish endpoint (default: heuristic)
-  --labeler-model NAME     LLM polish model (default: llama3.2:3b)
-  --cluster-epsilon F      Cosine distance cutoff (default 0.35)
+  --cluster-epsilon F      Cosine distance cutoff (default 0.55)
   --cluster-min-size N     Minimum cluster size (default 3)
-  --auto-pull              Pull missing embedding model without prompting
-  --no-prompt              Skip pull prompt when no embedding model is installed
+                           (The interactive TUI clusters with the built-in
+                           lexical embedder — zero-setup, no native runtime.
+                           Semantic search + persistence live in the 'spn' CLI.)
   --full-mdg               Build a real Module Dependency Graph for the upstream
                            using personalized PageRank centrality. Phase A
                            supports Go repositories; other languages silently
-                           fall back to the directory-centrality proxy. Requires
-                           'git' (and 'gh' for GitHub) on PATH. Adds 10-60 s and
-                           up to ~1 GB peak disk on first run; cached for 24 h
+                           fall back to the directory-centrality proxy. Downloads
+                           a source archive. Adds 10-60 s and up to ~1 GB peak disk
+                           on first run; cached for 24 h
                            under ~/.cache/spoon/mdg/. Default: off.
   --no-mdg                 Force the directory-centrality proxy even if an
                            earlier flag enabled --full-mdg.
@@ -378,6 +433,9 @@ Flags:
 Examples:
   spoon                                          Interactive mode (GitHub)
   spoon golang/go                                Search forks of golang/go
+  spoon topic:terminal                           Pick from the best repos of a
+                                                 GitHub topic, then prospect the
+                                                 chosen repo's forks
   spoon gitlab.com/inkscape/inkscape             GitLab (auto-detected)
   spoon --forge gitlab group/repo                Force GitLab provider
   spoon --forge-host gitlab.example.com g/repo   Self-hosted GitLab
@@ -400,9 +458,26 @@ Keybindings (TUI mode):
   q             Quit
 
 Subcommands:
+  spoon setup              Check credentials + the FastEmbed embedder
+  spoon auth login         Authorize spoon with GitHub via OAuth (see README).
+                           Requires SPOON_OAUTH_CLIENT_ID and
+                           SPOON_OAUTH_CLIENT_SECRET in the environment.
   spoon threads <pr-ref>   Operate on PR review threads (see 'spoon threads --help')
-  spoon embed status       Human-readable Ollama embedder status
 
-Tip: Run 'gh auth login' (GitHub) or set GITLAB_TOKEN (GitLab) for higher rate limits.
+Concepts:
+  Provider (forge)   The Git host spoon queries for forks: GitHub or GitLab.
+                     It is auto-detected from the repo URL (e.g. a gitlab.com
+                     link forces GitLab); override detection with --forge and
+                     point at a self-hosted GitLab/GHES instance with
+                     --forge-host. Auth is per-provider: spoon auth login / a
+                     GitHub token, or the glab CLI / GITLAB_TOKEN.
+
+  Clustering         spoon turns each fork into a vector and groups similar
+                     forks using an in-process deterministic lexical embedder
+                     over paths/commits/README/diff. Zero setup, no external
+                     services. Tune with --cluster-epsilon / --cluster-min-size;
+                     disable with --no-cluster.
+
+Tip: Run 'spoon auth login' (GitHub) or set GITLAB_TOKEN (GitLab) for higher rate limits.
 `)
 }

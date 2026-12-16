@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	gh "github.com/svnbjrn/spoon/internal/github"
+	"github.com/svnbjrn/spoon/internal/tui/theme"
 )
 
 func samplePRs() []gh.PullRequest {
@@ -150,13 +151,13 @@ func TestPicker_View_HighlightsCursor(t *testing.T) {
 	if len(prLines) < 3 {
 		t.Fatalf("expected 3 PR lines, got %d", len(prLines))
 	}
-	// Strip ANSI / styling chars for prefix detection. The lipgloss-rendered
-	// line still begins with the textual "> " content we emit.
-	if !strings.Contains(prLines[1], "> ") {
-		t.Errorf("cursor line should contain '> ': %q", prLines[1])
+	// Strip ANSI / styling chars for prefix detection.
+	marker := theme.DefaultContext().Glyph(theme.Selected) + " "
+	if !strings.Contains(prLines[1], marker) {
+		t.Errorf("cursor line should contain %q: %q", marker, prLines[1])
 	}
-	if strings.Contains(prLines[0], "> ") {
-		t.Errorf("non-cursor line should not contain '> ': %q", prLines[0])
+	if strings.Contains(prLines[0], marker) {
+		t.Errorf("non-cursor line should not contain %q: %q", marker, prLines[0])
 	}
 	// And the two rendered lines must differ (styling-wise) so the user sees
 	// a visual difference.
@@ -177,5 +178,48 @@ func TestPicker_EnterOnEmptyList(t *testing.T) {
 	}
 	if cmd == nil {
 		t.Errorf("Enter on empty list should return tea.Quit cmd")
+	}
+}
+
+func TestPicker_MultiRepoRendering(t *testing.T) {
+	now := time.Now()
+	prs := []gh.PullRequest{
+		{Number: 42, Title: "Fix login", Author: "alice", RepoOwner: "acme", RepoName: "frontend", RepoDir: "./frontend", UpdatedAt: now.Add(-3 * time.Hour)},
+		{Number: 88, Title: "Add timeout", Author: "bob", RepoOwner: "acme", RepoName: "backend", RepoDir: "./backend", UpdatedAt: now.Add(-6 * time.Hour)},
+	}
+	m := NewPicker(prs)
+	view := m.View()
+	if !strings.Contains(view, "[acme/frontend in ./frontend]") {
+		t.Errorf("expected [acme/frontend in ./frontend] in multi-repo view, got:\n%s", view)
+	}
+	if !strings.Contains(view, "[acme/backend in ./backend]") {
+		t.Errorf("expected [acme/backend in ./backend] in multi-repo view, got:\n%s", view)
+	}
+}
+
+func TestPicker_SingleRepoRenderingSuppressesSuffix(t *testing.T) {
+	now := time.Now()
+	prs := []gh.PullRequest{
+		{Number: 42, Title: "Fix login", Author: "alice", RepoOwner: "acme", RepoName: "frontend", RepoDir: "./frontend", UpdatedAt: now.Add(-3 * time.Hour)},
+		{Number: 43, Title: "Fix logout", Author: "alice", RepoOwner: "acme", RepoName: "frontend", RepoDir: "./frontend", UpdatedAt: now.Add(-1 * time.Hour)},
+	}
+	m := NewPicker(prs)
+	view := m.View()
+	if strings.Contains(view, "[acme/frontend") {
+		t.Errorf("suffix should be suppressed when all PRs belong to the same repo, got:\n%s", view)
+	}
+}
+
+func TestPickerEscapesWorkspaceDirectory(t *testing.T) {
+	prs := []gh.PullRequest{
+		{Number: 1, RepoOwner: "acme", RepoName: "one", RepoDir: "./one\x1b]52;c;YQ==\a\nforged"},
+		{Number: 2, RepoOwner: "acme", RepoName: "two", RepoDir: "./two"},
+	}
+	view := NewPicker(prs).View()
+	if strings.Contains(view, "\x1b]52;") || strings.ContainsRune(view, '\a') {
+		t.Fatalf("active terminal controls: %q", view)
+	}
+	if !strings.Contains(view, `\x1b]52;`) {
+		t.Fatalf("escaped directory missing: %q", view)
 	}
 }
