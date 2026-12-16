@@ -23,14 +23,10 @@ type Classification struct {
 // candidates because even a workflow edit can change observable behavior.
 func ClassifyHunk(filename string, h unidiff.Hunk) Classification {
 	var old, next bytes.Buffer
-	changed, generated := false, false
+	changed := false
 	for _, line := range h.Lines {
 		if line.Kind == '+' || line.Kind == '-' {
 			changed = true
-		}
-		if line.NewLine == 1 {
-			text := strings.TrimSuffix(line.Text, "\r")
-			generated = strings.HasPrefix(text, "// Code generated ") && strings.HasSuffix(text, " DO NOT EDIT.")
 		}
 		if line.Kind != '+' {
 			old.WriteString(line.Text)
@@ -56,8 +52,8 @@ func ClassifyHunk(filename string, h unidiff.Hunk) Classification {
 		return Classification{"vendored", "Dependency directory"}
 	case strings.HasSuffix(base, ".lock"), base == "go.sum", base == "package-lock.json", base == "pnpm-lock.yaml":
 		return Classification{"lockfile", "Dependency lock or checksum file"}
-	case generated && path.Ext(base) == ".go":
-		return Classification{"generated", "Go generated-code marker in first line"}
+	case path.Ext(base) == ".go" && (generatedHeader(h.OldStart, old.Bytes()) || generatedHeader(h.NewStart, next.Bytes())):
+		return Classification{"generated", "Go generated-code marker in a file header"}
 	case category == heat.FileCategoryGenerated, category == heat.FileCategoryJunk:
 		return Classification{"generated", "Generated, minified or build output path"}
 	case strings.HasPrefix(name, ".github/workflows/"), name == ".gitlab-ci.yml", strings.HasPrefix(name, ".circleci/"):
@@ -86,6 +82,25 @@ func ClassifyHunk(filename string, h unidiff.Hunk) Classification {
 		return classifyGoWhitespace(old.Bytes(), next.Bytes())
 	}
 	return Classification{"source", "Changed source rows"}
+}
+
+// A diff may end before the package clause, or start inside a raw string.
+func generatedHeader(start int, src []byte) bool {
+	if start != 1 {
+		return false
+	}
+	var scan scanner.Scanner
+	file := token.NewFileSet().AddFile("", -1, len(src))
+	scan.Init(file, src, func(token.Position, string) {}, scanner.ScanComments)
+	for {
+		pos, tok, text := scan.Scan()
+		if tok != token.COMMENT || scan.ErrorCount != 0 {
+			return false
+		}
+		if file.PositionFor(pos, false).Column == 1 && strings.HasPrefix(text, "// Code generated ") && strings.HasSuffix(text, " DO NOT EDIT.") {
+			return true
+		}
+	}
 }
 
 func compact(s string) string {
