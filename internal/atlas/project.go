@@ -200,6 +200,11 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 		if h.Anchor != "" {
 			cu.UpstreamAnchors = append(cu.UpstreamAnchors, Anchor{Path: h.Path, Symbol: h.Anchor, Kind: "header"})
 		}
+		if strings.HasSuffix(h.Path, ".py") {
+			for _, name := range addedPythonNames(byPath[h.Path].Patch) {
+				cu.UpstreamAnchors = append(cu.UpstreamAnchors, Anchor{Path: h.Path, Symbol: name, Kind: "python"})
+			}
+		}
 		f := byPath[h.Path]
 		p := Materialize(f, PreviewLineCap)
 		if preview.Len() < PreviewLineCap*40 && p.Preview != "" {
