@@ -54,7 +54,7 @@ func TestBuildFeaturesDefaultDiffBudget(t *testing.T) {
 	for _, limit := range []int{0, -1} {
 		got := BuildFeatures(t2, "", limit)
 		if !got.DiffTruncated || len([]rune(got.DiffChunk)) != 2000 {
-			t.Fatalf("limit %d: got %d runes, truncated=%t", limit, len([]rune(got.DiffChunk)), got.DiffTruncated)
+			t.Errorf("limit %d: got %d runes, truncated=%t", limit, len([]rune(got.DiffChunk)), got.DiffTruncated)
 		}
 	}
 }
