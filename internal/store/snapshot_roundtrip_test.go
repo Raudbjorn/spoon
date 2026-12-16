@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -401,5 +402,54 @@ func TestCachedComparisonInvalidationPreservesEvidence(t *testing.T) {
 				t.Fatalf("invalidation lost evidence: %q, %q", patch, message)
 			}
 		})
+	}
+}
+
+func TestQueuedListCannotClearNewComparison(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "spoon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	repo := RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "stream"}
+	fork := forge.T1Data{ID: "a/s", DefaultBranch: "old", PushedAt: now}
+	stale := SnapshotFromForge(repo, fork, nil, 0, 1, now)
+
+	// Hold the only connection so the list has to wait behind the fresh comparison.
+	tx, err := beginImmediate(ctx, s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	waits := s.db.Stats().WaitCount
+	done := make(chan error, 1)
+	var superseded atomic.Bool
+	go func() {
+		done <- s.UpsertSnapshotsIfCurrent(ctx, []Snapshot{stale}, func() bool { return !superseded.Load() })
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for s.db.Stats().WaitCount == waits {
+		if time.Now().After(deadline) {
+			t.Fatal("list write did not queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	superseded.Store(true)
+	fork.DefaultBranch = "new"
+	t2 := forge.T2Data{HeadSHA: "tip", ComparedBranch: "new", AheadCount: 1}
+	if err := upsertSnapshotTx(ctx, tx, SnapshotFromForge(repo, fork, &t2, 0, 2, now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LoadRepoSnapshot(ctx, "github", "github.com", "up", "stream")
+	if err != nil || got == nil || got.ValidT2(fork) == nil || got.ValidT2(fork).HeadSHA != "tip" {
+		t.Fatalf("queued list lost the new comparison: %v", err)
 	}
 }

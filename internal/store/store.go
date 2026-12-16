@@ -949,6 +949,12 @@ func (s *Store) UpsertSnapshot(ctx context.Context, snap Snapshot) error {
 // a full fork listing is hundreds of rows, and one transaction beats one
 // write-lock acquisition per fork.
 func (s *Store) UpsertSnapshots(ctx context.Context, snaps []Snapshot) error {
+	return s.UpsertSnapshotsIfCurrent(ctx, snaps, nil)
+}
+
+// UpsertSnapshotsIfCurrent skips superseded lists after obtaining the write
+// lock. The optional predicate must not perform database operations.
+func (s *Store) UpsertSnapshotsIfCurrent(ctx context.Context, snaps []Snapshot, current func() bool) error {
 	if len(snaps) == 0 {
 		return nil
 	}
@@ -957,6 +963,9 @@ func (s *Store) UpsertSnapshots(ctx context.Context, snaps []Snapshot) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if current != nil && !current() {
+		return nil
+	}
 	for _, snap := range snaps {
 		if err := upsertSnapshotTx(ctx, tx, snap); err != nil {
 			return err

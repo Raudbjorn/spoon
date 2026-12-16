@@ -204,7 +204,7 @@ type Model struct {
 	enrichCancel context.CancelFunc
 	sweepCtx     context.Context
 	sweepCancel  context.CancelFunc
-	listWrites   *listWrites
+	listWrites   *sync.Map // store.RepoKey -> unique parent copy of the newest pending write
 
 	// tierCeiling is the user's maximum enrichment tier, cycled by `c`.
 	// It is a pointer to an atomic rather than a plain int because
@@ -1587,13 +1587,6 @@ func (m *Model) storeRepoRecord(withParent bool, syncedAt time.Time) (store.Repo
 	return rec, true
 }
 
-// Commands can run in any order. Keep the newest pending write per
-// database repository key, independently of the lifetime of a sweep.
-type listWrites struct {
-	pending sync.Map // store.RepoKey -> unique parent copy from storeRepoRecord
-	mu      sync.Mutex
-}
-
 // persistForkList writes the freshly fetched (and scored) fork list to the
 // store as a background command, stamping the parent and the sync time.
 func (m *Model) persistForkList() tea.Cmd {
@@ -1625,18 +1618,21 @@ func (m *Model) persistForkList() tea.Cmd {
 		return nil
 	}
 	if m.listWrites == nil {
-		m.listWrites = &listWrites{}
+		m.listWrites = &sync.Map{}
 	}
 	key := store.RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
 	writes, db, ctx := m.listWrites, m.db, m.lifecycleCtx
-	writes.pending.Store(key, repo.Parent)
+	writes.Store(key, repo.Parent)
 	return func() tea.Msg {
-		writes.mu.Lock()
-		defer writes.mu.Unlock()
-		if !writes.pending.CompareAndDelete(key, repo.Parent) || (ctx != nil && ctx.Err() != nil) {
+		defer writes.CompareAndDelete(key, repo.Parent)
+		current := func() bool {
+			parent, _ := writes.Load(key)
+			return parent == repo.Parent && (ctx == nil || ctx.Err() == nil)
+		}
+		if !current() {
 			return nil
 		}
-		if err := db.UpsertSnapshots(context.Background(), snaps); err != nil {
+		if err := db.UpsertSnapshotsIfCurrent(context.Background(), snaps, current); err != nil {
 			return errMsg{err: fmt.Errorf("persist fork list: %w", err)}
 		}
 		return nil
