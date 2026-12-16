@@ -70,6 +70,7 @@ func projectRows(rows []forksops.Result, gitRepo string) []atlas.Cluster {
 			proj := atlas.Project(view)
 			c.Units = proj.Units
 			c.Gaps = proj.Gaps
+			c.DiffSource = proj.DiffSource
 			c.Filtered = len(proj.Filtered)
 			c.FilteredPaths = proj.Filtered
 			c.Branch = view.Branch

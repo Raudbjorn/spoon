@@ -33,6 +33,9 @@ type Projection struct {
 	Units    []ChangeUnit
 	Gaps     []Gap
 	Filtered []string
+	// DiffSource names where the patches came from: "local_git_promisor"
+	// when the local cache filled missing compare patches.
+	DiffSource string
 }
 
 // Project slices one fork without aborting the rest of it when one file is
@@ -43,8 +46,12 @@ func Project(in ForkView) Projection {
 		if in.Remote != "" {
 			_ = FetchHeads(context.Background(), in.GitDir, in.Remote, []string{in.HeadSHA})
 		}
+		beforeMissing := hasMissingPatches(in.Diffs)
 		if filled, err := FillMissingPatches(context.Background(), in.GitDir, in.MergeBaseSHA, in.HeadSHA, in.Diffs); err == nil {
 			in.Diffs = filled
+			if beforeMissing && !hasMissingPatches(in.Diffs) {
+				out.DiffSource = "local_git_promisor"
+			}
 		}
 	}
 	if len(in.Diffs) == 0 {
@@ -129,6 +136,15 @@ func compareReason(in ForkView) string {
 
 func gap(in ForkView, path, reason, stage string, skipped int) Gap {
 	return Gap{Path: path, Reason: reason, SourceFork: in.ForkID, HeadSHA: in.HeadSHA, Stage: stage, SkippedFiles: skipped}
+}
+
+func hasMissingPatches(diffs []forge.FileDiff) bool {
+	for _, d := range diffs {
+		if d.Patch == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func junkPath(p string) bool {
