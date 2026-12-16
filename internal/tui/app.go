@@ -145,6 +145,8 @@ type Model struct {
 	authMsg  string
 
 	// Data
+	pendingParent *parentFetchedMsg // Installed only with the matching fork list.
+
 	parent      *forge.ParentData
 	forks       []ScoredFork
 	scorer      *heat.Scorer // v2 scorer, created in scoreForks and reused for T2 rescoring
@@ -771,18 +773,23 @@ func (m *Model) handleParentFetched(msg parentFetchedMsg) (tea.Model, tea.Cmd) {
 		m.view = viewInput
 		return m, nil
 	}
-	m.parent = &msg.parent
-	m.cached = msg.snap
-	m.loadMsg = fmt.Sprintf("Fetching forks of %s...", m.parent.FullName)
+	m.pendingParent = &msg
+	m.loadMsg = fmt.Sprintf("Fetching forks of %s...", msg.parent.FullName)
 	if relatedDiscoveryEnabled(m.provider) {
-		m.loadMsg = fmt.Sprintf("Fetching forks and discovering related repositories for %s...", m.parent.FullName)
+		m.loadMsg = fmt.Sprintf("Fetching forks and discovering related repositories for %s...", msg.parent.FullName)
 	}
 	return m, m.fetchForks()
 }
 
 func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 	m.loading = false
+	next := m.pendingParent
+	m.pendingParent = nil
 	if msg.err != nil {
+		// Parent() can switch the provider baseline before listing fails.
+		if next != nil && m.parent != nil {
+			restoreCompareBaseline(m.provider, m.parent, m.parent.FullName)
+		}
 		m.errMsg = fmt.Sprintf("Error fetching forks: %s", msg.err)
 		// The footer renders errMsg only while errMsgTime is within five
 		// seconds, so leaving the timestamp zero -- as this branch did, unlike
@@ -796,6 +803,9 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 		m.errMsgTime = time.Now()
 	}
 
+	if next != nil {
+		m.parent, m.cached = &next.parent, next.snap
+	}
 	// Store the terminal acquisition report if the provider supplied one.
 	m.acquisition = msg.Report
 	m.refresh = m.fetchRefresh
@@ -1459,24 +1469,7 @@ func (m *Model) fetchRepository(refresh bool) tea.Cmd {
 				m.auth.APIVersion, m.auth.AuthMode, m.auth.AuthScopeID)
 		}
 		if !relatedReposEnabled(provider) && snap != nil && snap.Parent != nil && len(snap.Forks) > 0 && time.Since(snap.ForksSyncedAt) < forkListTTL {
-			// This path returns without calling provider.Parent, which is
-			// what normally latches the upstream baseline onto the provider.
-			// Restore it from the snapshot, or every Compare below is issued
-			// against an empty upstream and 404s. The ok-guard only tolerates
-			// test doubles — the real providers implement the setter.
-			baseOwner, baseName := owner, name
-			baseBranch := snap.Parent.DefaultBranch
-			if src := snap.Parent.SourceFullPath; src != "" {
-				if o, n, ok := splitFullName(src); ok {
-					baseOwner, baseName = o, n
-					if snap.Parent.SourceDefaultBranch != "" {
-						baseBranch = snap.Parent.SourceDefaultBranch
-					}
-				}
-			}
-			if setter, ok := provider.(forge.CompareBaselineSetter); ok {
-				setter.SetCompareBaseline(baseOwner, baseName, baseBranch)
-			}
+			restoreCompareBaseline(provider, snap.Parent, owner+"/"+name)
 			forks := make([]forge.T1Data, 0, len(snap.Forks))
 			for _, cf := range snap.Forks {
 				if !cf.T1.IsRelated() {
@@ -1492,6 +1485,25 @@ func (m *Model) fetchRepository(refresh bool) tea.Cmd {
 
 		parent, err := provider.Parent(context.Background(), owner, name)
 		return parentFetchedMsg{parent: parent, err: err, snap: snap}
+	}
+}
+
+// Restore the same network root for cached lists and failed refreshes.
+func restoreCompareBaseline(provider forge.Forge, parent *forge.ParentData, requested string) {
+	setter, ok := provider.(forge.CompareBaselineSetter)
+	if !ok {
+		return
+	}
+	owner, repo, valid := splitFullName(requested)
+	branch := parent.DefaultBranch
+	if o, n, ok := splitFullName(parent.SourceFullPath); ok {
+		owner, repo, valid = o, n, true
+		if parent.SourceDefaultBranch != "" {
+			branch = parent.SourceDefaultBranch
+		}
+	}
+	if valid {
+		setter.SetCompareBaseline(owner, repo, branch)
 	}
 }
 
@@ -1611,6 +1623,9 @@ func (m *Model) persistCompare(i int, cached *forge.T2Data) {
 func (m *Model) fetchForks() tea.Cmd {
 	provider := m.provider
 	parent := m.parent
+	if m.pendingParent != nil {
+		parent = &m.pendingParent.parent
+	}
 	db := m.db
 	storeProvider, storeHost := m.storeIdentity()
 	ctx := m.lifecycleCtx
@@ -1952,6 +1967,9 @@ func (m *Model) cancelEnrichment() {
 // changes immediately is scoring (the T3 lone-wolf component) and what future
 // compares are allowed to spend.
 func (m *Model) cycleMaxTier() tea.Cmd {
+	if m.loading {
+		return nil // A retry would compare the retained rows against the pending parent.
+	}
 	next := m.maxTier() - 1
 	if next < 1 {
 		next = 3

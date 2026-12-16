@@ -1,6 +1,9 @@
 package gitea
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/svnbjrn/spoon/internal/forge"
@@ -122,5 +125,27 @@ func TestIsMergeOrSync(t *testing.T) {
 	}
 	if isMergeOrSync("Add real feature") {
 		t.Error("feature commit misclassified as merge/sync")
+	}
+}
+
+func TestRestoreCompareBaselineDropsPendingTip(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/repos/original/base/branches/stable" {
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"commit":{"id":"restored"}}`))
+	}))
+	defer server.Close()
+	client := NewClient(strings.TrimPrefix(server.URL, "http://"), "")
+	client.scheme = "http"
+	p := &Provider{client: client, sourceOwner: "other", sourceRepo: "base", sourceDefault: "dev", sourceTip: "pending"}
+	setter, ok := any(p).(forge.CompareBaselineSetter)
+	if !ok {
+		t.Fatal("cannot restore the displayed list's comparison baseline")
+	}
+	setter.SetCompareBaseline("original", "base", "stable")
+	owner, repo, tip, err := p.upstreamTip(t.Context())
+	if err != nil || owner != "original" || repo != "base" || tip != "restored" {
+		t.Fatalf("baseline %s/%s at %s: %v", owner, repo, tip, err)
 	}
 }

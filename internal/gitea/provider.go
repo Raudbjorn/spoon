@@ -24,7 +24,6 @@ type Provider struct {
 	mu            sync.Mutex
 	sourceOwner   string
 	sourceRepo    string
-	sourceFull    string
 	sourceDefault string
 	sourceTip     string // upstream default-branch tip SHA, resolved lazily
 }
@@ -43,6 +42,19 @@ func (p *Provider) Auth(_ context.Context) (forge.AuthInfo, error) { return p.au
 // headers, so headroom is unknown — report full (the auto-budget reserve then
 // never throttles a Gitea scan, which is appropriate for its looser limits).
 func (p *Provider) Headroom() float64 { return 1.0 }
+
+// SetCompareBaseline restores cached or retained rows. Resolve the branch
+// tip lazily so the replacement repository's SHA cannot leak across loads.
+func (p *Provider) SetCompareBaseline(owner, repo, branch string) {
+	p.setCompareBaseline(owner, repo, branch, "")
+}
+
+func (p *Provider) setCompareBaseline(owner, repo, branch, tip string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sourceOwner, p.sourceRepo = owner, repo
+	p.sourceDefault, p.sourceTip = branch, tip
+}
 
 // Parent implements forge.Forge and caches the upstream identity for Compare.
 func (p *Provider) Parent(ctx context.Context, owner, repo string) (forge.ParentData, error) {
@@ -64,15 +76,7 @@ func (p *Provider) Parent(ctx context.Context, owner, repo string) (forge.Parent
 		}
 	}
 
-	p.mu.Lock()
-	p.sourceOwner, p.sourceRepo = owner, repo
-	p.sourceFull = r.FullName
-	p.sourceDefault = r.DefaultBranch
-	p.sourceTip = headSHA // re-use the SHA we just resolved; the lazy path
-	// can still refresh it later, but pinning it here means a Parent call
-	// is sufficient on its own — the lazy fallback was only there to amortize
-	// the cost when Parent is never called.
-	p.mu.Unlock()
+	p.setCompareBaseline(owner, repo, r.DefaultBranch, headSHA)
 
 	return forge.ParentData{
 		FullName:      r.FullName,

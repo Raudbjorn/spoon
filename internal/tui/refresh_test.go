@@ -207,3 +207,34 @@ func TestRefreshBlocksAnotherRepositoryAndClearsBusyRows(t *testing.T) {
 		t.Error("preserved rows still marked busy after cancelled pass")
 	}
 }
+
+func TestRefreshInstallsParentWithMatchingRows(t *testing.T) {
+	m := refreshModel(t)
+	provider := &restoreFakeForge{}
+	m.provider = provider
+	m.parent.SourceFullPath, m.parent.SourceDefaultBranch = "original/base", "stable"
+	old := m.parent
+	updated := *old
+	updated.DefaultBranch, updated.SourceFullPath, updated.SourceDefaultBranch = "next", "other/base", "dev"
+	m.doRefresh()
+	// Parent has already moved the provider baseline. The displayed rows and
+	// their export URLs still belong to the last successful acquisition.
+	provider.SetCompareBaseline("other", "base", "dev")
+	m.handleParentFetched(parentFetchedMsg{parent: updated})
+	m.cycleMaxTier()
+	if m.parent != old || m.fetchPatchCmd() != nil || m.maxTier() != 3 {
+		t.Error("a pending parent changed retained evidence or allowed a mixed comparison")
+	}
+	m.handleForksFetched(forksFetchedMsg{err: errors.New("offline")})
+	if m.parent != old || provider.owner != "original" || provider.repo != "base" || provider.branch != "stable" {
+		t.Error("failed refresh left the displayed rows on the replacement baseline")
+	}
+	m.doRefresh()
+	provider.SetCompareBaseline("other", "base", "dev")
+	m.handleParentFetched(parentFetchedMsg{parent: updated})
+	m.handleForksFetched(forksFetchedMsg{forks: []forge.T1Data{{ID: "fresh/tool", PushedAt: time.Now()}}})
+	defer m.cancelEnrichment()
+	if m.parent.DefaultBranch != "next" || len(m.forks) != 1 || m.forks[0].Fork.ID != "fresh/tool" || provider.branch != "dev" {
+		t.Fatal("successful refresh did not install the replacement list and parent together")
+	}
+}

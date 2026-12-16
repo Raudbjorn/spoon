@@ -34,7 +34,7 @@ func (m *Model) showInvalidatedPatch(reason string) {
 // omits patch text to keep the snapshot small), the patch view needs the
 // actual diff hunks, so it always goes to the network rather than the store.
 func (m *Model) fetchPatchCmd() tea.Cmd {
-	if m.cursor < 0 || m.cursor >= len(m.forks) || m.provider == nil {
+	if m.loading || m.cursor < 0 || m.cursor >= len(m.forks) || m.provider == nil {
 		return nil
 	}
 	fork := m.forks[m.cursor].Fork
