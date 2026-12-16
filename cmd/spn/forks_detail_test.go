@@ -78,11 +78,14 @@ func TestChangeUnitsOutput(t *testing.T) {
 	}
 	check(true, 0)
 	r.T2.AheadCount = 1
+	check(true, 0) // An empty commit can be ahead without any changed files.
 	r.T2.Diffs = []forge.FileDiff{{Path: "a.go", Patch: "@@ -1 +1 @@ func Count() {\n-a\n+b\n@@ -8 +8 @@ func Run() {\n-c\n+d\n"}}
 	check(true, 2)
 	r.T2.FilesTruncated = true
 	check(false, 2)
 	r.T2.FilesTruncated = false
+	r.T2.Diffs[0].Additions = 3
+	check(false, 0)
 	r.T2.Diffs[0].Patch = ""
 	check(false, 0)
 	r.T2FilesUnfetched = true
