@@ -63,9 +63,12 @@ path below before running the offline replay.
 
 ```sh
 upstreams=/path/to/prepared/repositories
-test -d "$upstreams/go-github" && test -d "$upstreams/hyparquet" || exit 1
 python3 -m unittest test_drift test_hotspots test_prevalence
-python3 drift.py "$upstreams" --budget 24
+if test -d "$upstreams/go-github" && test -d "$upstreams/hyparquet"; then
+    python3 drift.py "$upstreams" --budget 24
+else
+    echo "Set upstreams to the directory containing both repositories" >&2
+fi
 ```
 
 Output columns are manifest ID, upstream, base SHA, target SHA, original
