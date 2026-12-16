@@ -54,6 +54,7 @@ func (t *gqlTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	observeRateLimit(req.Context(), resp.Header)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGraphQLResponseBytes+1))
 	if err != nil {
 		return nil, err

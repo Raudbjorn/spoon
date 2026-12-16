@@ -66,22 +66,22 @@ func runRepoWith(args []string, stdout, stderr io.Writer) int {
 	return runRepoWithEffective(args, stdout, stderr, config.ResolveEffectiveConfig(nil, nil, config.EnvironmentSnapshot()))
 }
 
-func runRepoWithEffective(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func dispatchRepo(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	if len(args) == 0 {
 		return agentio.NewError(agentio.CodeBadInput, "missing verb (centrality|search)", agentio.RemediationBadInput("repo", "")).Emit(stderr)
 	}
 	verb, rest := args[0], args[1:]
 	switch verb {
 	case "centrality":
-		return doRepoCentrality(rest, stdout, stderr, effective)
+		return doRepoCentrality(ctx, rest, stdout, stderr, effective)
 	case "search":
-		return doRepoSearch(rest, stdout, stderr, effective)
+		return doRepoSearch(ctx, rest, stdout, stderr, effective)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("repo", "")).Emit(stderr)
 	}
 }
 
-func doRepoCentrality(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doRepoCentrality(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var repoArg, forgeFlag string
 	var fullMDG bool
 	for i := 0; i < len(args); i++ {
@@ -122,8 +122,8 @@ func doRepoCentrality(args []string, stdout, stderr io.Writer, effective config.
 		return agentio.NewError(agentio.CodeBadInput, "invalid repo format: use owner/repo", agentio.RemediationBadInput("repo", "centrality")).Emit(stderr)
 	}
 
-	ctx := context.Background()
-
+	// Use the same command context for archive lookups and directory
+	// centrality so the trailer reflects whichever backend ran.
 	if fullMDG {
 		c, err := repoMDGCentralityFn(ctx, "github", owner, repoName, effective)
 		if err != nil {
@@ -152,4 +152,10 @@ func doRepoCentrality(args []string, stdout, stderr io.Writer, effective config.
 		return agentio.NewError(agentio.CodeInternal, "encode output: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
 	}
 	return 0
+}
+
+func runRepoWithEffective(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+	return withRateLimitTrailer(stderr, func(ctx context.Context) int {
+		return dispatchRepo(ctx, args, stdout, stderr, effective)
+	})
 }
