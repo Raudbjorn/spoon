@@ -9,28 +9,51 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/svnbjrn/spoon/internal/tui/keymap"
+	"github.com/svnbjrn/spoon/internal/tui/theme"
+	"github.com/svnbjrn/spoon/internal/tui/ui"
 )
 
 func (m Model) viewTable() string {
+	ctx, styles := m.themeContext(), m.styles()
 	if m.parent == nil || len(m.forks) == 0 {
-		return "\n  No forks found.\n"
+		return m.viewTableWithoutRows()
 	}
+
+	// Absolute indices of the rows the active filter admits. Everything below
+	// -- the window, the cluster-header lookback, the gutter colouring, the
+	// counters -- works in this space; m.forks itself is never resliced.
+	vis := m.visibleIdx()
 
 	var b strings.Builder
 
-	b.WriteString(m.renderStatusBar())
-	b.WriteString("\n")
+	if !m.fullscreen {
+		b.WriteString(m.renderStatusBar())
+		b.WriteString("\n")
+	}
 
 	// Column header
 	sortInd := func(col string) string {
-		if col == m.sortCol {
-			if m.sortAsc {
-				return "▲"
-			}
-			return "▼"
+		if col != m.sortCol {
+			return " "
 		}
-		return " "
+		if m.sortAsc {
+			return ctx.Glyph(theme.SortUp)
+		}
+		return ctx.Glyph(theme.SortDown)
 	}
+
+	// Colour duplicate groups by order of appearance so two groups that end up
+	// adjacent never share a colour. Computed over the visible forks: two
+	// groups the filter brings next to each other must still differ, and a
+	// group filtered out entirely should not consume a colour.
+	visForks := make([]ScoredFork, 0, len(vis))
+	for _, i := range vis {
+		visForks = append(visForks, m.forks[i])
+	}
+	gutterOrd := gutterOrdinals(visForks)
 
 	hasCompare := false
 	for _, f := range m.forks {
@@ -40,45 +63,96 @@ func (m Model) viewTable() string {
 		}
 	}
 
-	if hasCompare {
-		header := fmt.Sprintf(" %-4s %3s  %-28s  %5s %6s %7s  %-10s  %s",
-			"HEAT", sortInd("heat"), "REPOSITORY",
-			"★"+sortInd("stars"), "AHEAD"+sortInd("ahead"), "BEHIND",
-			"PUSHED"+sortInd("pushed"), "STATUS")
-		b.WriteString(headerStyle.Render(header))
-	} else {
-		header := fmt.Sprintf(" %-4s %3s  %-30s %5s %5s  %-12s",
-			"HEAT", sortInd("heat"), "REPOSITORY",
-			"★"+sortInd("stars"), "⑂"+sortInd("forks"),
-			"PUSHED"+sortInd("pushed"))
-		b.WriteString(headerStyle.Render(header))
+	// Header field widths mirror the row cell layout exactly: rows lead with
+	// gutter(1) + cursor prefix(2) + heat bar(4) + score(2) = 9 cells, matched
+	// here by " %-4s %3s"; the name field is %-26s / %-30s in the rows, so the
+	// same width is used for REPOSITORY. Any width changed on one side must
+	// change on the other, or every column right of it drifts — asserted by
+	// TestViewTable_HeaderAndRowsAlign.
+	//
+	// The glyph labels (★, ⑂) go through padLeftCells rather than a %Ns verb:
+	// fmt pads by rune count, but lipgloss measures ★ at two cells, so a
+	// rune-padded field is one cell wider on screen than the number columns
+	// under it.
+	padLeftCells := func(s string, w int) string {
+		if n := w - lipgloss.Width(s); n > 0 {
+			return strings.Repeat(" ", n) + s
+		}
+		return s
 	}
+	// headerStyle carries Padding(0,1), so its left pad is the header's first
+	// cell; the format strings therefore start one cell earlier than the rows.
+	// The EMB field is one 4-cell run -- a leading separator space plus 3 cells
+	// of content -- carried as a single string on BOTH sides rather than as a
+	// width verb with literal spaces around it. Written the latter way the
+	// spaces survive when the field is empty and the header gains a cell the
+	// rows do not, which is precisely the drift TestViewTable_HeaderAndRowsAlign
+	// exists to catch. Empty on both sides when neither provider is configured,
+	// so a host that will never embed anything does not pay a column for it.
+	embHeader := ""
+	if m.embedColumnShown() {
+		embHeader = " EMB"
+	}
+
+	// Linear-history cell: ✓ when the boolean is true (or "~" for the
+	// truncated variant), ✗ when false, "-" when unknown. The header
+	// carries the same content on both sides of the conditional to keep
+	// header/row alignment under TestViewTable_HeaderAndRowsAlign — see
+	// the parallel `embHeader` note above.
+	linHeader := " LIN"
+	if hasCompare {
+		header := fmt.Sprintf("%-4s %3s %3s  %-26s  %s%s %6s %7s %7s%s %-10s  %s",
+			"HEAT", sortInd("heat"), "P"+sortInd(pscoreSortCol), "REPOSITORY",
+			padLeftCells(ctx.Glyph(theme.Star)+sortInd("stars"), 5),
+			embHeader,
+			"AHEAD"+sortInd("ahead"), "BEHIND",
+			"BRANCH"+sortInd("branches"),
+			linHeader,
+			"PUSHED"+sortInd("pushed"), "STATUS")
+		b.WriteString(ui.TableHeader(ctx, " "+header, 0))
+	} else {
+		header := fmt.Sprintf("%-4s %3s %3s  %-30s %s %s%s %7s%s %-12s",
+			"HEAT", sortInd("heat"), "P"+sortInd(pscoreSortCol), "REPOSITORY",
+			padLeftCells(ctx.Glyph(theme.Star)+sortInd("stars"), 5),
+			padLeftCells(ctx.Glyph(theme.Fork)+sortInd("forks"), 5),
+			embHeader,
+			"BRANCH"+sortInd("branches"),
+			linHeader,
+			"PUSHED"+sortInd("pushed"))
+		b.WriteString(ui.TableHeader(ctx, " "+header, 0))
+	}
+
 	b.WriteString("\n")
 
-	// Rows
-	visibleRows := m.height - 4
-	if visibleRows < 1 {
-		visibleRows = 10
+	// A filter matching nothing is not the same as having no forks: the
+	// early return above only covers len(m.forks) == 0, so without this the
+	// frame renders a header, zero rows and no way out.
+	if len(vis) == 0 {
+		b.WriteString("\n  " + styles.subtitle.Render(fmt.Sprintf("No forks match %q", m.filter)) + "\n")
+		b.WriteString(styles.help.Render("  Esc clear filter  /  edit filter  ? help  q quit"))
+		return b.String()
 	}
 
-	start := 0
-	if m.cursor >= visibleRows {
-		start = m.cursor - visibleRows + 1
+	// Rows. The window is computed over VISIBLE positions, not raw fork
+	// indices, so a filter that hides rows does not leave gaps in the frame.
+	cursorPos := visiblePos(m.cursor, vis)
+	if cursorPos < 0 {
+		cursorPos = 0
 	}
-	end := start + visibleRows
-	if end > len(m.forks) {
-		end = len(m.forks)
-	}
+	start, end := rowWindow(cursorPos, m.pageSize(), len(vis))
 
 	prevClusterID := ""
 	if m.groupByCluster && start > 0 {
 		// Track the cluster that the row immediately above `start` belongs
 		// to, so the first header is emitted only when the visible window
-		// actually starts a new group.
-		prevClusterID = m.forks[start-1].Heat.ClusterID
+		// actually starts a new group. Must read the previous VISIBLE row:
+		// reading m.forks[start-1] under a filter would compare against a
+		// hidden fork and swallow the header.
+		prevClusterID = m.forks[vis[start-1]].Heat.ClusterID
 	}
 
-	for i := start; i < end; i++ {
+	for p := start; p < end; p++ {
+		i := vis[p]
 		sf := m.forks[i]
 
 		// Emit a cluster header before the first row of each group when
@@ -87,7 +161,10 @@ func (m Model) viewTable() string {
 		// scrolled-past) row.
 		if m.groupByCluster {
 			curID := sf.Heat.ClusterID
-			if (start == 0 && i == start) || curID != prevClusterID {
+			// p, not i: start is a position in visible space, so comparing it
+			// against an absolute fork index would emit the first header at
+			// the wrong row whenever a filter is active.
+			if (start == 0 && p == start) || curID != prevClusterID {
 				b.WriteString(m.renderClusterHeader(curID))
 				b.WriteString("\n")
 			}
@@ -98,7 +175,7 @@ func (m Model) viewTable() string {
 
 		prefix := " "
 		if isSelected {
-			prefix = "▸"
+			prefix = ctx.Glyph(theme.Selected)
 		} else if sf.Marked {
 			prefix = "*"
 		}
@@ -109,16 +186,52 @@ func (m Model) viewTable() string {
 			scorePrefix = "~"
 		}
 
-		heatBar := RenderHeatBar(sf.Heat.Score)
+		heatBar := m.renderHeatBar(sf.Heat.Score)
 		score := fmt.Sprintf("%2.0f", sf.Heat.Score)
-		scoreColor := HeatColor(sf.Heat.Score)
-		scoreStyled := lipgloss.NewStyle().Foreground(scoreColor).Render(score)
+		scoreStyled := lipgloss.NewStyle().Foreground(m.heatColor(sf.Heat.Score)).Render(score)
+
+		// P column: 3 cells, the P-score as a whole percentage, "-" when the
+		// row has not been ranked. Header carries "P" under the same width.
+		pscore := pscoreCell(sf)
 
 		name := sf.Fork.ID
 		pushed := relativeTimeSince(sf.Fork.PushedAt)
+		badges := m.renderBadges(sf)
 
-		// Badges
-		badges := renderBadges(sf)
+		// Branches carrying commits upstream lacks. Nil means never counted
+		// (non-GitHub provider, or the sweep has not landed yet) and renders
+		// "-", distinct from a counted 0.
+		branches := "      -"
+		if n := sf.Fork.DivergentBranches; n != nil {
+			branches = fmt.Sprintf("%7d", *n)
+		}
+
+		gutter := m.duplicateGutter(sf, gutterOrd)
+
+		// The same 4-cell run as " EMB" above: separator, two glyph cells, and
+		// one trailing pad so the field width matches the header's word.
+		emb := ""
+		if embHeader != "" {
+			emb = " " + m.embedCellFor(sf) + " "
+		}
+
+		// Linear-history cell mirrors the header's " LIN" four-cell run. The
+		// glyph comes from the theme table (theme.Check / theme.Cross) so the
+		// ASCII profile degrades cleanly to "+" / "x" rather than baking a
+		// literal unicode value into the render. "~" tags a truncated history;
+		// "?" is the render when the boolean has not been computed yet.
+		linGlyph := "-"
+		if sf.Fork.LinearHistory != nil {
+			if *sf.Fork.LinearHistory {
+				linGlyph = ctx.Glyph(theme.Check)
+			} else {
+				linGlyph = ctx.Glyph(theme.Cross)
+			}
+		}
+		if sf.Fork.MergeCommitTruncated {
+			linGlyph += "~"
+		}
+		lin := " " + padLeftCells(linGlyph, 2) + " "
 
 		var row string
 		if hasCompare {
@@ -134,78 +247,79 @@ func (m Model) viewTable() string {
 				ahead = "   ~"
 				behind = "    ~"
 			}
-			row = fmt.Sprintf("%s%s%s%s  %-26s  %5d %6s %7s  %-10s  %s",
-				prefix, scorePrefix, heatBar, scoreStyled, name, sf.Fork.Stars, ahead, behind, pushed, badges)
+			row = fmt.Sprintf("%s%s%s%s%s %s  %-26s  %5d%s %6s %7s %7s%s %-10s  %s",
+				gutter, prefix, scorePrefix, heatBar, scoreStyled, pscore, name, sf.Fork.Stars, emb, ahead, behind, branches, lin, pushed, badges)
 		} else {
 			if len(name) > 30 {
 				name = name[:27] + "..."
 			}
-			row = fmt.Sprintf("%s%s%s%s  %-30s %5d %5d  %-12s",
-				prefix, scorePrefix, heatBar, scoreStyled, name, sf.Fork.Stars, sf.Fork.SubForkCount, pushed)
+			row = fmt.Sprintf("%s%s%s%s%s %s  %-30s %5d %5d%s %7s%s %-12s",
+				gutter, prefix, scorePrefix, heatBar, scoreStyled, pscore, name, sf.Fork.Stars, sf.Fork.SubForkCount, emb, branches, lin, pushed)
 		}
 
-		if isSelected {
-			row = selectedStyle.Render(row)
-		}
+		row = ui.TableRow(ctx, row, isSelected, 0)
 
 		b.WriteString(row)
 		b.WriteString("\n")
 	}
 
-	// Feedback messages (export, clipboard)
-	if m.clipMsg != "" && time.Since(m.clipMsgTime) < 5*time.Second {
-		b.WriteString(" " + subtitleStyle.Render(m.clipMsg) + "\n")
-	} else if m.errMsg != "" && time.Since(m.errMsgTime) < 5*time.Second {
-		b.WriteString(" " + subtitleStyle.Render(m.errMsg) + "\n")
-	} else if cs := m.clusterFooter(); cs != "" {
-		b.WriteString(" " + subtitleStyle.Render(cs) + "\n")
-	} else {
-		b.WriteString("\n")
+	if !m.fullscreen {
+		if m.clipMsg != "" && time.Since(m.clipMsgTime) < 5*time.Second {
+			b.WriteString(" " + styles.subtitle.Render(m.clipMsg) + "\n")
+		} else if m.errMsg != "" && time.Since(m.errMsgTime) < 5*time.Second {
+			b.WriteString(" " + styles.subtitle.Render(m.errMsg) + "\n")
+		} else if rs := m.rankFooter(); rs != "" {
+			b.WriteString(" " + styles.subtitle.Render(rs) + "\n")
+		} else if cs := m.clusterFooter(); cs != "" {
+			b.WriteString(" " + styles.subtitle.Render(cs) + "\n")
+		} else {
+			b.WriteString("\n")
+		}
+		if legend := m.tableLegends(); legend != "" {
+			b.WriteString(styles.help.Render(" "+legend) + "\n")
+		}
+		b.WriteString(m.tableKeyLegend())
 	}
-	if legend := m.badgeLegend(); legend != "" {
-		b.WriteString(helpStyle.Render(" "+legend) + "\n")
-	}
-	b.WriteString(helpStyle.Render(" ↑↓ navigate  Enter detail  Space mark  e export marked  E export all  o open  y yank  s sort  g cluster  ? help  q quit"))
-
 	return b.String()
 }
 
-func renderBadges(sf ScoredFork) string {
+func (m Model) renderBadges(sf ScoredFork) string {
 	var badges []string
-
-	// Lone wolf badge (v2)
 	if sf.Heat.LoneWolfV2 != nil && sf.Heat.LoneWolfV2.Detected {
-		badges = append(badges, lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Render("🐺"))
+		badges = append(badges, lipgloss.NewStyle().Foreground(m.themeContext().Palette.AccentRust).Render("WOLF"))
 	}
-
-	// Open PR badge
 	if sf.Fork.OpenPRCount > 0 {
-		badges = append(badges, "📬")
+		badges = append(badges, "PR")
 	}
-
-	// Fork of fork badge
 	if sf.Fork.SubForkCount > 0 {
-		badges = append(badges, "⛓")
+		badges = append(badges, "SUB")
 	}
-
-	// Side branch badge
 	if sf.T2 != nil && sf.T2.IsBranchWork && sf.T2.ActiveBranch != sf.Fork.DefaultBranch {
-		badges = append(badges, "🌱")
+		badges = append(badges, "BRANCH")
 	}
-
-	// Releases badge
 	if sf.Fork.ReleaseCount > 0 {
-		badges = append(badges, "🏷️")
+		badges = append(badges, "REL")
 	}
-
+	if sf.SiblingCount > 1 {
+		badges = append(badges, fmt.Sprintf("DUP%d", sf.SiblingCount))
+	}
+	// TIE: statistically indistinguishable from the neighbouring row in the
+	// shortlist order — the order between tied rows is not evidence.
+	if sf.Rank != nil && sf.Rank.TieBand {
+		badges = append(badges, "TIE")
+	}
 	return strings.Join(badges, " ")
 }
 
 // badgeLegend returns a one-line legend for badges visible in the current fork list.
 // Only includes badges that actually appear, so the legend stays compact.
 func (m Model) badgeLegend() string {
-	var hasWolf, hasPR, hasSubFork, hasBranch, hasRelease bool
-	for _, sf := range m.forks {
+	var hasWolf, hasPR, hasSubFork, hasBranch, hasRelease, hasDupe bool
+	// Over the visible forks only: the legend explains glyphs on screen, so
+	// advertising one no rendered row carries is noise -- and it would also
+	// cost a frame row that pageSize has budgeted away.
+	for _, i := range m.visibleIdx() {
+		sf := m.forks[i]
 		if sf.Heat.LoneWolfV2 != nil && sf.Heat.LoneWolfV2.Detected {
 			hasWolf = true
 		}
@@ -221,89 +335,343 @@ func (m Model) badgeLegend() string {
 		if sf.Fork.ReleaseCount > 0 {
 			hasRelease = true
 		}
+		if sf.SiblingCount > 1 {
+			hasDupe = true
+		}
 	}
 
 	var parts []string
 	if hasWolf {
-		parts = append(parts, "🐺 lone wolf")
+		parts = append(parts, "WOLF lone wolf")
 	}
 	if hasPR {
-		parts = append(parts, "📬 open PR")
+		parts = append(parts, "PR open PR")
 	}
 	if hasSubFork {
-		parts = append(parts, "⛓ has sub-forks")
+		parts = append(parts, "SUB has sub-forks")
 	}
 	if hasBranch {
-		parts = append(parts, "🌱 branch work")
+		parts = append(parts, "BRANCH branch work")
 	}
 	if hasRelease {
-		parts = append(parts, "🏷️ releases")
+		parts = append(parts, "REL releases")
 	}
-	if len(parts) == 0 {
-		return ""
+	if hasDupe {
+		parts = append(parts, "DUP duplicate work (same line = same group)")
+	}
+	return strings.Join(parts, "  ")
+}
+
+// viewTableWithoutRows renders the table frame when there are no rows to draw:
+// a fetch is still in flight, or one settled with nothing in it.
+//
+// Both used to collapse to the bare string "No forks found.". That was wrong in
+// two directions at once. Pressing `r` nils the fork list to re-fetch it, so the
+// very next frame told the user their 113 forks were gone; and a fetch that came
+// back empty because it was rate-limited said the same thing as a repository
+// that genuinely has no forks, because this branch returned before the feedback
+// line further down was ever written.
+func (m Model) viewTableWithoutRows() string {
+	ctx, styles := m.themeContext(), m.styles()
+	width := ui.ContentWidth(m.width) - 2
+
+	var b strings.Builder
+	if !m.fullscreen {
+		b.WriteString(m.renderStatusBar())
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+
+	switch {
+	case m.loading:
+		msg := m.loadMsg
+		if msg == "" {
+			msg = "Loading..."
+		}
+		b.WriteString("  " + ui.Alert(ctx, ui.AlertInfo, msg, width))
+	case m.errMsg != "":
+		// Deliberately not gated on errMsgTime the way the footer is: an empty
+		// table has nothing else to say, so the reason it is empty should not
+		// time out and leave the user with a bare "No forks found."
+		b.WriteString("  " + ui.TitledAlert(ctx, ui.AlertError, "Forks", m.errMsg, width))
+	default:
+		b.WriteString("  " + ui.Text(ctx, ui.TextMuted, "No forks found.", width))
+	}
+	b.WriteString("\n")
+
+	if !m.fullscreen {
+		b.WriteString(styles.help.Render("  r refresh  n new repository  ? help  q quit"))
+	}
+	return b.String()
+}
+
+// tableLegendActions are the bindings that earn a permanent slot in the fork
+// table's footer. The scope holds 28 of them, which ui.KeyLegend wraps to nine
+// lines at the 80-column floor -- more of a 24-line terminal than the fork rows
+// were getting. These are the ones a reader needs at hand; `?` reaches the rest,
+// and every omitted key still works.
+var tableLegendActions = []keymap.Action{
+	keymap.OpenDetail,
+	keymap.Filter,
+	keymap.CycleSort,
+	keymap.ToggleMark,
+	keymap.ExportMarked,
+	keymap.EmbedMarked,
+	keymap.Refresh,
+	keymap.OpenSettings,
+	keymap.ToggleHelp,
+	keymap.Quit,
+}
+
+// tableKeyLegend renders the table footer. chromeHeight measures this exact
+// string, so the two cannot disagree about how many lines the footer costs.
+func (m Model) tableKeyLegend() string {
+	return ui.KeyLegendActions(m.themeContext(), ui.ContentWidth(m.width), keymap.MainTable, tableLegendActions...)
+}
+
+// tableLegends is the single legend line beneath the rows: badges, then the EMB
+// column key.
+//
+// One line, not two, and routed through chromeHeight like everything else --
+// the badge legend was already budgeted separately, and adding a second
+// hardcoded row for the embed key is how a frame quietly grows past the
+// terminal again.
+func (m Model) tableLegends() string {
+	parts := make([]string, 0, 2)
+	if badges := m.badgeLegend(); badges != "" {
+		parts = append(parts, badges)
+	}
+	if emb := m.embedLegend(); emb != "" {
+		parts = append(parts, emb)
 	}
 	return strings.Join(parts, "  ")
 }
 
 func (m Model) renderStatusBar() string {
-	parts := []string{"spoon"}
+	type statusSegment struct {
+		text     string
+		priority int
+	}
+
+	ctx, styles := m.themeContext(), m.styles()
+	separator := " " + ctx.Glyph(theme.BoxVertical) + " "
+	var variable []string
+	tail := make([]statusSegment, 0, 6)
+	appendTail := func(priority int, text string) {
+		tail = append(tail, statusSegment{text: text, priority: priority})
+	}
+
+	// Refreshing: the user pressed `r` and the existing fork slice stays
+	// visible during the network round-trip (startFetch gates the wipe on
+	// !m.refresh). Without this segment the user sees the same fork count
+	// and cannot tell whether a refresh is in flight or the network is
+	// hung. Priority 0 puts it ahead of the fork-count segment so the
+	// way around.
+	if m.loading && m.refresh {
+		appendTail(0, "Refreshing...")
+	}
 
 	if m.parent != nil {
-		parts = append(parts, m.parent.FullName)
-		parts = append(parts, fmt.Sprintf("%d forks", len(m.forks)))
+		variable = append(variable, m.parent.FullName)
+		if m.filter != "" {
+			// Both numbers, so a filter can never quietly shrink the fork
+			// count into looking like the repo has fewer forks than it does.
+			appendTail(1, fmt.Sprintf("%d/%d forks", m.visibleCount(), len(m.forks)))
+			variable = append(variable, fmt.Sprintf("filter: %q", m.filter))
+		} else if a := m.acquisition; a != nil && a.ExpectedRows > len(m.forks)+m.unreachable {
+			// Say when the list itself is short: forks missing from it can
+			// never be ranked, and nothing else on screen would show it.
+			// Rows dropped as gone were listed, so they do not count as
+			// missing (they get their own "gone" figure below).
+			appendTail(1, fmt.Sprintf("%d of %d forks listed", len(m.forks)+m.unreachable, a.ExpectedRows))
+		} else {
+			appendTail(1, fmt.Sprintf("%d forks", len(m.forks)))
+		}
+		if m.unreachable > 0 {
+			appendTail(1, fmt.Sprintf("%d gone", m.unreachable))
+		}
 	}
 
 	if m.enriching {
-		parts = append(parts, fmt.Sprintf("T2: %d/%d", m.enrichDone, m.enrichTotal))
+		appendTail(2, fmt.Sprintf("T2: %d/%d", m.enrichDone, m.enrichTotal))
+	}
+	if m.batchResolving {
+		// Chunks resolve with no per-fork progress of their own: show the
+		// chunk count, or a long network reads as a hang.
+		appendTail(2, fmt.Sprintf("divergence batch %d/%d", m.batchChunksDone, m.batchChunksTotal))
 	}
 
+	// Enrichment ceiling. Shown only when it is actually capping something --
+	// and with the skipped count, because lowering 2→1 changes nothing visible
+	// for forks that are already enriched, which reads as "t does nothing".
+	if ceiling := m.maxTier(); ceiling < defaultMaxTier {
+		skipped := 0
+		for i := range m.forks {
+			if m.forks[i].TierSkipped {
+				skipped++
+			}
+		}
+		seg := fmt.Sprintf("T<=%d", ceiling)
+		if skipped > 0 {
+			seg += fmt.Sprintf(" (%d skipped)", skipped)
+		}
+		appendTail(3, seg)
+	}
+	// Below the fork count but above the API budget: it answers a question the
+	// user cannot otherwise answer from inside the session, but it is static,
+	// so it yields to anything actionable when the terminal is narrow.
+	// A run in progress outranks the static provider summary and replaces it:
+	// while work is happening, what it is doing matters more than what is
+	// configured, and both would not fit.
+	if running := m.embedRunFooter(); running != "" {
+		appendTail(2, running)
+	} else if line := m.embedStatusLine(); line != "" {
+		appendTail(2, line)
+	}
+	// Hierarchy precision is informational: it yields to everything
+	// actionable, like the fork count it sits beside.
+	if seg := m.shortlistStatus(); seg != "" {
+		appendTail(1, seg)
+	}
 	if m.auth.RateLimit > 0 {
 		headroom := m.provider.Headroom()
 		remaining := int(headroom * float64(m.auth.RateLimit))
-		parts = append(parts, fmt.Sprintf("API: %d/%d", remaining, m.auth.RateLimit))
+		appendTail(4, fmt.Sprintf("API: %d/%d", remaining, m.auth.RateLimit))
 	}
 	if !m.auth.Authenticated() {
-		parts = append(parts, warnStyle.Render("⚠ Unauthenticated"))
+		// Keep the authentication warning in the fixed tail: long repository
+		// names and filters are informative, but this warning is actionable.
+		appendTail(6, styles.warn.Render(ctx.Glyph(theme.Warning)+" Unauthenticated"))
+	} else if source := m.auth.CredentialSource(); source != "" {
+		appendTail(6, "Auth: "+source)
 	}
-
 	marked := 0
-	for _, f := range m.forks {
-		if f.Marked {
+	for _, fork := range m.forks {
+		if fork.Marked {
 			marked++
 		}
 	}
 	if marked > 0 {
-		parts = append(parts, fmt.Sprintf("%d marked", marked))
+		appendTail(5, fmt.Sprintf("%d marked", marked))
 	}
 
-	bar := strings.Join(parts, " │ ")
-	return statusBarStyle.Width(m.width).Render(bar)
+	contentWidth := ui.ContentWidth(m.width)
+	if contentWidth <= 0 {
+		return ""
+	}
+	contentLimit := contentWidth - 2 // statusBar supplies one cell of padding on either side.
+	if contentLimit < 0 {
+		contentLimit = 0
+	}
+
+	render := func(prefix []string, selected []bool) string {
+		parts := append([]string(nil), prefix...)
+		for i, segment := range tail {
+			if selected[i] {
+				parts = append(parts, segment.text)
+			}
+		}
+		return strings.Join(parts, separator)
+	}
+
+	prefix := []string{"spoon"}
+	if len(variable) > 0 {
+		// Reserve a visible omission marker before allocating status fields.
+		// At narrow widths the parent/filter give way to actionable state.
+		prefix = []string{ctx.Glyph(theme.EmDash)}
+	}
+	// Keep status fields in this documented priority order when the terminal is
+	// narrow: authentication warning, marked-work count, API budget, requested
+	// tier ceiling, enrichment progress, then the informational fork count.
+	// Rendering still preserves their normal left-to-right order below.
+	selected := make([]bool, len(tail))
+	for priority := 6; priority >= 1; priority-- {
+		for i, segment := range tail {
+			if segment.priority != priority {
+				continue
+			}
+			selected[i] = true
+			if lipgloss.Width(render(prefix, selected)) > contentLimit {
+				selected[i] = false
+			}
+		}
+	}
+
+	if len(variable) > 0 {
+		selectedContent := render(prefix, selected)
+		available := contentLimit - lipgloss.Width(selectedContent) - lipgloss.Width(separator)
+		if available > 0 {
+			elided := ansi.Truncate(strings.Join(variable, separator), available, ctx.Glyph(theme.EmDash))
+			candidatePrefix := []string{"spoon", elided}
+			if lipgloss.Width(render(candidatePrefix, selected)) <= contentLimit {
+				prefix = candidatePrefix
+			}
+		}
+	}
+	content := render(prefix, selected)
+	return ui.NavBar(ctx, content, contentWidth)
 }
 
 func (m *Model) cycleSortColumn() {
-	cols := []string{"heat", "stars", "ahead", "forks", "pushed"}
+	cols := []string{"heat", pscoreSortCol, "stars", "ahead", "branches", "forks", "pushed", "linear"}
 	for i, c := range cols {
 		if c == m.sortCol {
 			m.sortCol = cols[(i+1)%len(cols)]
 			m.sortAsc = false
-			m.sortForks()
+			m.reapplySort()
 			return
 		}
 	}
 	m.sortCol = "heat"
-	m.sortForks()
+	m.reapplySort()
 }
 
 func (m *Model) sortForks() {
-	sort.SliceStable(m.forks, func(i, j int) bool {
-		var less bool
+	sort.SliceStable(m.forks, m.forkLess())
+	// Duplicates share a score, so they usually land adjacent — but ties are
+	// not ordered by group, so an unrelated fork with identical stats could
+	// sort between two members and fall inside their gutter line. Gather makes
+	// the grouping exact rather than incidental.
+	m.gatherDuplicateGroups(0, len(m.forks))
+	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
+}
+
+// forkLess returns the row comparator for the active sort column. Extracted so
+// the strict-weak-ordering property can be asserted directly rather than
+// inferred from sorted output.
+func (m *Model) forkLess() func(i, j int) bool {
+	return func(i, j int) bool {
+		var less, equal bool
 		switch m.sortCol {
+		case "linear":
+			// nil sorts below known: the user pressed `s` to see linear forks
+			// first, and a row that hasn't been measured yet shouldn't jump
+			// ahead of one that was.
+			ki, kj := -1, -1
+			if b := m.forks[i].Fork.LinearHistory; b != nil {
+				if *b {
+					ki = 2
+				} else {
+					ki = 1
+				}
+			}
+			if b := m.forks[j].Fork.LinearHistory; b != nil {
+				if *b {
+					kj = 2
+				} else {
+					kj = 1
+				}
+			}
+			less, equal = ki < kj, ki == kj
 		case "heat":
-			less = m.forks[i].Heat.Score < m.forks[j].Heat.Score
+			a, b := m.forks[i].Heat.Score, m.forks[j].Heat.Score
+			less, equal = a < b, a == b
 		case "stars":
-			less = m.forks[i].Fork.Stars < m.forks[j].Fork.Stars
+			a, b := m.forks[i].Fork.Stars, m.forks[j].Fork.Stars
+			less, equal = a < b, a == b
 		case "forks":
-			less = m.forks[i].Fork.SubForkCount < m.forks[j].Fork.SubForkCount
+			a, b := m.forks[i].Fork.SubForkCount, m.forks[j].Fork.SubForkCount
+			less, equal = a < b, a == b
 		case "ahead":
 			ai, aj := 0, 0
 			if m.forks[i].T2 != nil {
@@ -312,36 +680,52 @@ func (m *Model) sortForks() {
 			if m.forks[j].T2 != nil {
 				aj = m.forks[j].T2.AheadCount
 			}
-			less = ai < aj
+			less, equal = ai < aj, ai == aj
+		case "branches":
+			// Unknown (nil) sorts as -1 so it lands below a genuine 0 rather
+			// than tying with it.
+			bi, bj := -1, -1
+			if n := m.forks[i].Fork.DivergentBranches; n != nil {
+				bi = *n
+			}
+			if n := m.forks[j].Fork.DivergentBranches; n != nil {
+				bj = *n
+			}
+			less, equal = bi < bj, bi == bj
 		case "pushed":
-			less = m.forks[i].Fork.PushedAt.Before(m.forks[j].Fork.PushedAt)
+			a, b := m.forks[i].Fork.PushedAt, m.forks[j].Fork.PushedAt
+			less, equal = a.Before(b), a.Equal(b)
+		case relevanceSortCol:
+			a, b := m.relevanceScore(i), m.relevanceScore(j)
+			less, equal = a < b, a == b
+		case pscoreSortCol:
+			// Unranked rows (nil Rank) take −1 so they sit below every real
+			// P-score in the default descending order.
+			a, b := -1.0, -1.0
+			if r := m.forks[i].Rank; r != nil {
+				a = r.PScore
+			}
+			if r := m.forks[j].Rank; r != nil {
+				b = r.PScore
+			}
+			less, equal = a < b, a == b
 		default:
-			less = m.forks[i].Heat.Score < m.forks[j].Heat.Score
+			a, b := m.forks[i].Heat.Score, m.forks[j].Heat.Score
+			less, equal = a < b, a == b
+		}
+		if equal {
+			return false
 		}
 		if m.sortAsc {
 			return less
 		}
 		return !less
-	})
-	if m.cursor >= len(m.forks) {
-		m.cursor = len(m.forks) - 1
-	}
-	if m.cursor < 0 {
-		m.cursor = 0
 	}
 }
 
-// renderClusterHeader returns a one-line styled header for a cluster
-// group. The label and member-count are pulled from any fork in the
-// group that has them populated (cluster fields are written uniformly
-// per-cluster by the pipeline, so any member's copy suffices).
-//
-// Empty ClusterID renders as "(ungrouped)"; "noise" renders as "noise"
-// with no label. Real clusters render as "── <id>: <label> (N members) ──"
-// in the dim help-text style so they don't visually compete with rows.
+// renderClusterHeader returns a one-line styled header for a cluster group.
 func (m Model) renderClusterHeader(clusterID string) string {
 	label, count := m.clusterLabelAndCount(clusterID)
-
 	var inner string
 	switch clusterID {
 	case "":
@@ -355,8 +739,9 @@ func (m Model) renderClusterHeader(clusterID string) string {
 			inner = fmt.Sprintf("%s: %s (%d members)", clusterID, label, count)
 		}
 	}
-	line := "── " + inner + " ──"
-	return helpStyle.Render(" " + line)
+	ctx := m.themeContext()
+	line := strings.Repeat(ctx.Glyph(theme.BoxHorizontal), 2) + " " + inner + " " + strings.Repeat(ctx.Glyph(theme.BoxHorizontal), 2)
+	return m.styles().help.Render(" " + line)
 }
 
 // clusterLabelAndCount returns the label and member-count for a cluster
@@ -366,7 +751,9 @@ func (m Model) renderClusterHeader(clusterID string) string {
 func (m Model) clusterLabelAndCount(clusterID string) (string, int) {
 	label := ""
 	count := 0
-	for i := range m.forks {
+	// Counted over the visible forks: with a filter active, a header claiming
+	// "(12 members)" above two rendered rows is simply wrong.
+	for _, i := range m.visibleIdx() {
 		if m.forks[i].Heat.ClusterID != clusterID {
 			continue
 		}
@@ -410,11 +797,18 @@ func clusterNumericKey(id string) int {
 	return math.MaxInt
 }
 
-// sortForksByCluster orders forks by cluster, then by heat descending
-// within each group. Cluster order: real clusters first (sorted by
-// numeric suffix asc so "c10" follows "c2"), then the ungrouped bucket,
+// sortForksByCluster orders forks by cluster, then by the active sort column
+// and direction within each group. Cluster order: real clusters first (sorted
+// by numeric suffix asc so "c10" follows "c2"), then the ungrouped bucket,
 // then "noise" last.
+//
+// Within-cluster ordering delegates to forkLess rather than hard-coding heat
+// descending: the header renders ▲/▼ from sortCol/sortAsc regardless of
+// grouping, so an ordering that ignored them would make the indicator claim a
+// sort the rows do not have, and the s/S keys would silently do nothing in
+// grouped mode. The default (heat, descending) is unchanged.
 func (m *Model) sortForksByCluster() {
+	less := m.forkLess()
 	sort.SliceStable(m.forks, func(i, j int) bool {
 		ri, ni, ki := clusterGroupRank(m.forks[i].Heat.ClusterID)
 		rj, nj, kj := clusterGroupRank(m.forks[j].Heat.ClusterID)
@@ -427,13 +821,18 @@ func (m *Model) sortForksByCluster() {
 		if ki != kj {
 			return ki < kj
 		}
-		// Within a cluster, higher heat first.
-		return m.forks[i].Heat.Score > m.forks[j].Heat.Score
+		return less(i, j)
 	})
-	if m.cursor >= len(m.forks) {
-		m.cursor = len(m.forks) - 1
+	// Gather inside each cluster block so cluster grouping stays the outer
+	// structure; a duplicate group spanning two clusters is left split rather
+	// than breaking the cluster headers.
+	for lo := 0; lo < len(m.forks); {
+		hi := lo + 1
+		for hi < len(m.forks) && m.forks[hi].Heat.ClusterID == m.forks[lo].Heat.ClusterID {
+			hi++
+		}
+		m.gatherDuplicateGroups(lo, hi)
+		lo = hi
 	}
-	if m.cursor < 0 {
-		m.cursor = 0
-	}
+	m.cursor = clampCursorVisible(m.cursor, m.visibleIdx())
 }
