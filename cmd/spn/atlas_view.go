@@ -8,41 +8,98 @@ import (
 	"github.com/svnbjrn/spoon/internal/forksops"
 )
 
-func writeAtlasView(w io.Writer, rows []forksops.Result) error {
-	var unknown []atlas.Gap
-	var units []atlas.ChangeUnit
-	if len(rows) == 0 {
-		unknown = append(unknown, atlas.Gap{Reason: "no survivors"})
+func writeAtlasView(w io.Writer, rows []forksops.Result, format string) error {
+	clusters := projectRows(rows)
+	if format == "digest" {
+		_, err := io.WriteString(w, atlas.Digest(clusters))
+		return err
 	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	if format == "json" {
+		return enc.Encode(documentFrom(clusters))
+	}
+	if err := enc.Encode(map[string]any{"type": "meta", "schema_version": "atlas.v1", "heads": len(clusters)}); err != nil {
+		return err
+	}
+	for _, c := range clusters {
+		if err := enc.Encode(map[string]any{"type": "fork_cluster", "head_sha": c.HeadSHA, "forks": c.Forks, "filtered": c.Filtered}); err != nil {
+			return err
+		}
+		for _, u := range c.Units {
+			if err := enc.Encode(map[string]any{"type": "unit", "unit": u}); err != nil {
+				return err
+			}
+		}
+		for _, g := range c.Gaps {
+			if err := enc.Encode(map[string]any{"type": "gap", "gap": g}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func projectRows(rows []forksops.Result) []atlas.Cluster {
+	order := []string{}
+	byHead := map[string]*atlas.Cluster{}
 	for _, r := range rows {
-		if r.T2 == nil || len(r.T2.Diffs) == 0 {
-			unknown = append(unknown, atlas.Gap{Reason: "comparison unavailable"})
+		head := ""
+		if r.T2 != nil && r.T2.HeadSHA != "" {
+			head = r.T2.HeadSHA
+		} else if r.Fork.DefaultTipSHA != "" {
+			head = r.Fork.DefaultTipSHA
+		}
+		key := head
+		if key == "" {
+			key = "fork:" + r.Fork.ID
+		}
+		c := byHead[key]
+		if c == nil {
+			c = &atlas.Cluster{HeadSHA: head, Forks: []string{r.Fork.ID}}
+			byHead[key] = c
+			order = append(order, key)
+			view := atlas.ForkView{ForkID: r.Fork.ID, HeadSHA: head, Branch: r.Fork.DefaultBranch}
+			if r.T2 != nil {
+				view.MergeBaseSHA = r.T2.BaseSHA
+				view.Ahead = r.T2.AheadCount
+				view.Behind = r.T2.BehindCount
+				view.Unavailable = r.T2.UnavailableReason
+				view.Diffs = r.T2.Diffs
+				if r.T2.ComparedBranch != "" {
+					view.Branch = r.T2.ComparedBranch
+				}
+				if view.HeadSHA == "" {
+					view.HeadSHA = r.Fork.DefaultTipSHA
+				}
+			} else {
+				view.Unavailable = "not_compared"
+			}
+			proj := atlas.Project(view)
+			c.Units = proj.Units
+			c.Gaps = proj.Gaps
+			c.Filtered = len(proj.Filtered)
 			continue
 		}
-		sliced := atlas.Slice(r.T2.Diffs)
-		unknown = append(unknown, sliced.Unknown...)
-		for _, u := range sliced.Units {
-			if len(u.Hunks) == 0 {
-				continue
-			}
-			units = append(units, atlas.ChangeUnit{
-				UnitID: atlas.UnitID(atlas.IDInput{
-					SlicerVersion: "atlas.slicer.v0",
-					ForkID:        r.Fork.ID,
-					HeadSHA:       r.T2.HeadSHA,
-					FileOps:       []atlas.FileOp{{Op: atlas.OpModify, HeadPath: u.Hunks[0].Path}},
-				}),
-				SourceFork:  r.Fork.ID,
-				HeadSHA:     r.T2.HeadSHA,
-				Granularity: atlas.GranularityHeader,
-			})
-		}
+		c.Forks = append(c.Forks, r.Fork.ID)
+	}
+	out := make([]atlas.Cluster, 0, len(order))
+	for _, key := range order {
+		out = append(out, *byHead[key])
+	}
+	return out
+}
+
+func documentFrom(clusters []atlas.Cluster) atlas.Document {
+	var unknown []atlas.Gap
+	var units []atlas.ChangeUnit
+	for _, c := range clusters {
+		unknown = append(unknown, c.Gaps...)
+		units = append(units, c.Units...)
 	}
 	doc := atlas.NewDocument(unknown)
 	if len(units) > 0 {
 		doc.Units = &units
 	}
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	return enc.Encode(doc)
+	return doc
 }

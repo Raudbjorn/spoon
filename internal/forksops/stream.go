@@ -147,6 +147,10 @@ type Options struct {
 	// count against the cap.
 	OwnerProfileCap int
 
+	// SkipSocial omits contributor and owner-profile calls. The atlas view
+	// does not use them. --enrich=social turns this off.
+	SkipSocial bool
+
 	// OwnerCacheTTL overrides the owner-profile on-disk cache TTL.
 	// 0 disables cache reads (always fetch live). Set to a negative
 	// value to force a fresh fetch (the test/refresh path). The CLI
@@ -651,6 +655,9 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		if tier == 0 {
 			tier = 3
 		}
+		if opts.SkipSocial && tier > 2 {
+			tier = 2
+		}
 
 		auth, _ := provider.Auth(ctx)
 		cachedT2 := make(map[string]*forge.T2Data)
@@ -862,7 +869,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 					// Fork.OwnerProfile == nil (no penalty). The live fetch is
 					// gated on the same headroom floor as compare/contributors;
 					// the cap is the hard bound, headroom is the courtesy floor.
-					if s.fork.Owner != "" {
+					if s.fork.Owner != "" && !opts.SkipSocial {
 						ownerCap := opts.OwnerProfileCap
 						if ownerCap <= 0 {
 							ownerCap = ownerProfileDefaultCap

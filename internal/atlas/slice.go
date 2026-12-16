@@ -40,6 +40,13 @@ type Gap struct {
 	Path         string `json:"path,omitempty"`
 	Reason       string `json:"reason"`
 	SkippedFiles int    `json:"skippedFiles,omitempty"`
+	SourceFork   string `json:"source_fork,omitempty"`
+	HeadSHA      string `json:"head_sha,omitempty"`
+	Stage        string `json:"stage,omitempty"`
+	Additions    int    `json:"additions,omitempty"`
+	Deletions    int    `json:"deletions,omitempty"`
+	PatchBytes   int    `json:"patch_bytes,omitempty"`
+	HunkCount    int    `json:"hunk_count,omitempty"`
 }
 
 type Result struct {

@@ -1,0 +1,300 @@
+package atlas
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"path"
+	"strings"
+
+	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/unidiff"
+)
+
+const SlicerVersion = "atlas.slicer.v1"
+
+// ForkView is one compared fork. HeadSHA falls back to the listing tip when
+// the compare withheld it.
+type ForkView struct {
+	ForkID       string
+	HeadSHA      string
+	MergeBaseSHA string
+	Branch       string
+	Ahead        int
+	Behind       int
+	Unavailable  string
+	Diffs        []forge.FileDiff
+}
+
+// Projection is the units and gaps for one unique head.
+type Projection struct {
+	Units    []ChangeUnit
+	Gaps     []Gap
+	Filtered []string
+}
+
+// Project slices one fork without aborting the rest of it when one file is
+// junk or oversized. Identical heads are the caller's job to dedupe.
+func Project(in ForkView) Projection {
+	var out Projection
+	if len(in.Diffs) == 0 {
+		out.Gaps = append(out.Gaps, gap(in, "", compareReason(in), "compare", 0))
+		return out
+	}
+	var kept []forge.FileDiff
+	for _, f := range in.Diffs {
+		if junkPath(f.Path) {
+			out.Filtered = append(out.Filtered, f.Path)
+			continue
+		}
+		kept = append(kept, f)
+	}
+	orderSourceFirst(kept)
+	var rest []forge.FileDiff
+	for _, f := range kept {
+		if f.Patch == "" {
+			g := gap(in, f.Path, "missing patch", "slice", 0)
+			g.Additions, g.Deletions = f.Additions, f.Deletions
+			out.Gaps = append(out.Gaps, g)
+			continue
+		}
+		if len(f.Patch) > maxPatchBytes {
+			out.Units = append(out.Units, fileUnit(in, f, GranularityFile))
+			continue
+		}
+		rest = append(rest, f)
+	}
+	for len(rest) > 0 {
+		sliced := Slice(rest)
+		for _, u := range sliced.Units {
+			out.Units = append(out.Units, fromSlice(in, u, rest))
+		}
+		next := 0
+		stopped := false
+		for _, g := range sliced.Unknown {
+			g.SourceFork = in.ForkID
+			g.HeadSHA = in.HeadSHA
+			g.Stage = "slice"
+			out.Gaps = append(out.Gaps, g)
+			if g.Reason == "hunk limit reached" || g.Reason == "comparison limit reached" {
+				stopped = true
+				for i, f := range rest {
+					if f.Path == g.Path {
+						out.Units = append(out.Units, fileUnit(in, f, GranularityFile))
+						next = i + 1
+						break
+					}
+				}
+			}
+		}
+		if !stopped {
+			break
+		}
+		if next == 0 || next >= len(rest) {
+			break
+		}
+		rest = rest[next:]
+	}
+	return out
+}
+
+func compareReason(in ForkView) string {
+	switch {
+	case strings.Contains(in.Unavailable, "ancestor"):
+		return "no_common_ancestor"
+	case strings.Contains(strings.ToLower(in.Unavailable), "private"), strings.Contains(strings.ToLower(in.Unavailable), "not found"):
+		return "fork_inaccessible"
+	case in.Unavailable == "not_compared":
+		return "not_compared"
+	case in.Unavailable != "":
+		return "api_error"
+	case in.Ahead == 0 && in.Behind == 0:
+		return "identical_to_parent"
+	case in.Ahead == 0 && in.Behind > 0:
+		return "behind_only"
+	default:
+		return "comparison unavailable"
+	}
+}
+
+func gap(in ForkView, path, reason, stage string, skipped int) Gap {
+	return Gap{Path: path, Reason: reason, SourceFork: in.ForkID, HeadSHA: in.HeadSHA, Stage: stage, SkippedFiles: skipped}
+}
+
+func junkPath(p string) bool {
+	base := path.Base(p)
+	lower := strings.ToLower(p)
+	switch base {
+	case "package-lock.json", "cargo.lock", "yarn.lock", "pnpm-lock.yaml", "a.out":
+		return true
+	}
+	for _, ext := range []string{".dylib", ".so", ".dll", ".a", ".o", ".zip", ".png", ".jpg", ".jpeg", ".pdf", ".trace.gz"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	for _, part := range strings.Split(lower, "/") {
+		if part == "build" || part == "dist" || part == "target" || part == ".claude" || strings.HasPrefix(part, "cmake-build") || part == ".cat-first" {
+			return true
+		}
+	}
+	return strings.Contains(lower, "/sessions/") && strings.HasSuffix(lower, ".html")
+}
+
+func orderSourceFirst(files []forge.FileDiff) {
+	rank := func(p string) int {
+		switch {
+		case strings.HasPrefix(p, "ggml/"), strings.HasPrefix(p, "src/"), strings.HasPrefix(p, "include/"), strings.HasPrefix(p, "common/"), strings.HasPrefix(p, "tests/"), path.Base(p) == "CMakeLists.txt":
+			return 0
+		case strings.HasPrefix(p, "docs/"), strings.HasPrefix(p, "scripts/"):
+			return 2
+		default:
+			return 1
+		}
+	}
+	for i := 1; i < len(files); i++ {
+		j := i
+		for j > 0 && rank(files[j].Path) < rank(files[j-1].Path) {
+			files[j], files[j-1] = files[j-1], files[j]
+			j--
+		}
+	}
+}
+
+func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
+	byPath := map[string]forge.FileDiff{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	ops, spans := opsAndSpans(u)
+	cu := ChangeUnit{
+		UnitID:           UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: ops, Spans: spans}),
+		SourceFork:       in.ForkID,
+		HeadSHA:          in.HeadSHA,
+		MergeBaseSHA:     in.MergeBaseSHA,
+		Branch:           in.Branch,
+		Granularity:      granularity(u),
+		FileOps:          ops,
+		FileSpans:        spans,
+		SliceContainment: ContainmentExact,
+	}
+	if cu.Granularity == GranularityFile {
+		cu.SliceContainment = ContainmentClean
+	}
+	var class string
+	var preview strings.Builder
+	for _, h := range u.Hunks {
+		if class == "" {
+			class = h.Kind
+		}
+		if h.Anchor != "" {
+			cu.UpstreamAnchors = append(cu.UpstreamAnchors, Anchor{Path: h.Path, Symbol: h.Anchor, Kind: "header"})
+		}
+		f := byPath[h.Path]
+		p := Materialize(f, PreviewLineCap)
+		if preview.Len() < PreviewLineCap*40 && p.Preview != "" {
+			preview.WriteString(p.Preview)
+		}
+		if p.Lines > 0 {
+			n := p.Lines
+			cu.PatchLines = &n
+			cu.PatchTruncated = &p.Truncated
+		}
+		if h.Kind == "test" {
+			yes := true
+			cu.HasTests = &yes
+		}
+	}
+	if class != "" {
+		cu.Classification = class
+	}
+	cu.PatchPreview = preview.String()
+	cu.PatchOID = patchOID(preview.String())
+	return cu
+}
+
+func fileUnit(in ForkView, f forge.FileDiff, gran string) ChangeUnit {
+	op := fileOp(f)
+	span := FileSpan{Path: f.Path}
+	cu := ChangeUnit{
+		SourceFork:       in.ForkID,
+		HeadSHA:          in.HeadSHA,
+		MergeBaseSHA:     in.MergeBaseSHA,
+		Branch:           in.Branch,
+		Granularity:      gran,
+		FileOps:          []FileOp{op},
+		FileSpans:        []FileSpan{span},
+		SliceContainment: ContainmentClean,
+		Classification:   "source",
+	}
+	p := Materialize(f, PreviewLineCap)
+	cu.PatchPreview = p.Preview
+	if p.Lines > 0 {
+		n := p.Lines
+		cu.PatchLines = &n
+	}
+	trunc := p.Truncated || len(f.Patch) > maxPatchBytes
+	cu.PatchTruncated = &trunc
+	cu.PatchOID = patchOID(f.Patch)
+	cu.UnitID = UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: cu.FileOps, Spans: cu.FileSpans})
+	return cu
+}
+
+func opsAndSpans(u Unit) ([]FileOp, []FileSpan) {
+	var ops []FileOp
+	var spans []FileSpan
+	seen := map[string]bool{}
+	for _, h := range u.Hunks {
+		if !seen[h.Path] {
+			seen[h.Path] = true
+			op := FileOp{Op: OpModify, HeadPath: h.Path, BasePath: h.Path}
+			if h.OldStart == 0 {
+				op.Op = OpAdd
+				op.BasePath = ""
+			}
+			if h.PreviousPath != "" && h.PreviousPath != h.Path {
+				op.Op = OpRename
+				op.BasePath = h.PreviousPath
+			}
+			ops = append(ops, op)
+		}
+		start, end := h.NewStart, h.NewStart
+		if end < 1 {
+			end = 1
+		}
+		spans = append(spans, FileSpan{Path: h.Path, HeadStart: &start, HeadEnd: &end, BaseStart: intPtr(h.OldStart)})
+	}
+	return ops, spans
+}
+
+func fileOp(f forge.FileDiff) FileOp {
+	op := FileOp{Op: OpModify, HeadPath: f.Path, BasePath: f.Path}
+	switch f.Status {
+	case "added":
+		op.Op = OpAdd
+		op.BasePath = ""
+	case "removed", "deleted":
+		op.Op = OpDelete
+		op.HeadPath = ""
+		op.BasePath = f.Path
+	case "renamed":
+		op.Op = OpRename
+		op.BasePath = f.PreviousPath
+	}
+	return op
+}
+
+func patchOID(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func intPtr(n int) *int { return &n }
+
+// Parse status names used by tests that print hunk counts.
+func HunkCount(patch string) int {
+	hunks, err := unidiff.ParseHunks(patch, maxPatchBytes)
+	if err != nil {
+		return 0
+	}
+	return len(hunks)
+}

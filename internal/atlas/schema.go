@@ -97,6 +97,8 @@ type FileSpan struct {
 	Path      string `json:"path"`
 	BaseStart *int   `json:"base_start,omitempty"`
 	BaseEnd   *int   `json:"base_end,omitempty"`
+	HeadStart *int   `json:"head_start,omitempty"`
+	HeadEnd   *int   `json:"head_end,omitempty"`
 }
 
 // Anchor is a Git hunk header unless Kind is a symbol kind. A header is not a symbol.

@@ -542,7 +542,7 @@ func (p *GHProvider) finishT2(ctx context.Context, sourceOwner, sourceRepo, pare
 	t2 := compareToT2(scan.Compare)
 	t2.ComparedBranch = scan.Branch
 
-	if t2.FilesTruncated {
+	if t2.FilesTruncated || patchesMissing(t2.Diffs) {
 		p.fillTruncatedFiles(ctx, sourceOwner, sourceRepo, parentBranch, scan, fork, &t2)
 	}
 
@@ -649,6 +649,15 @@ func applyWebDiffPatches(t2 *forge.T2Data, patches map[string]string, truncated 
 // runs afterward and can top up any file — from the original 300 or from the
 // newly recovered ones — that still lacks a patch (binary files, oversize
 // patches).
+func patchesMissing(diffs []forge.FileDiff) bool {
+	for _, d := range diffs {
+		if d.Patch == "" && d.Additions+d.Deletions > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *GHProvider) fillTruncatedFiles(ctx context.Context, sourceOwner, sourceRepo, parentBranch string, scan BranchScan, fork forge.T1Data, t2 *forge.T2Data) {
 	forkBranch := scan.Branch
 	if forkBranch == "" {

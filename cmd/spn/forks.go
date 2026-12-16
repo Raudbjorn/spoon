@@ -132,12 +132,14 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 }
 
 type detailOptions struct {
-	changeUnits bool
-	atlasView   bool
-	seed        string
-	files       bool
-	commits     bool
-	commitFiles bool
+	changeUnits  bool
+	atlasView    bool
+	atlasFormat  string
+	enrichSocial bool
+	seed         string
+	files        bool
+	commits      bool
+	commitFiles  bool
 }
 
 func doForksList(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string) int {
@@ -241,6 +243,14 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		case "--view=atlas":
 			details.atlasView = true
 			noEmbed = true
+		case "--view=digest":
+			details.atlasView = true
+			details.atlasFormat = "digest"
+			noEmbed = true
+		case "--format=json":
+			details.atlasFormat = "json"
+		case "--enrich=social":
+			details.enrichSocial = true
 		case "--files":
 			details.files = true
 		case "--commits":
@@ -621,6 +631,12 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 	}
 	if details.atlasView && csvMode {
 		return agentio.NewError(agentio.CodeBadInput, "--view=atlas requires JSON output", "Drop --csv.").Emit(stderr)
+	}
+	if details.atlasView && !details.enrichSocial {
+		opts.SkipSocial = true
+		if opts.Tier == 0 || opts.Tier > 2 {
+			opts.Tier = 2
+		}
 	}
 	if botList != "" {
 		opts.BotAllowlist = map[string]bool{}
@@ -1067,7 +1083,7 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2269,7 +2285,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
