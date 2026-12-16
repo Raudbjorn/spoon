@@ -11,7 +11,7 @@ import (
 )
 
 type restoreFakeForge struct {
-	owner, repo, branch string
+	owner, repo, branch, tip string
 }
 
 func (f *restoreFakeForge) Auth(context.Context) (forge.AuthInfo, error) {
@@ -35,8 +35,8 @@ func (f *restoreFakeForge) Contributors(context.Context, forge.T1Data) (forge.T3
 	return forge.T3Data{}, nil
 }
 func (f *restoreFakeForge) Headroom() float64 { return 1 }
-func (f *restoreFakeForge) SetCompareBaseline(owner, repo, defaultBranch string) {
-	f.owner, f.repo, f.branch = owner, repo, defaultBranch
+func (f *restoreFakeForge) SetCompareBaseline(owner, repo, defaultBranch, tip string) {
+	f.owner, f.repo, f.branch, f.tip = owner, repo, defaultBranch, tip
 }
 
 func TestStartFetchRestoresSourceBaseline(t *testing.T) {

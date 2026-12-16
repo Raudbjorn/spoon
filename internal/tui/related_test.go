@@ -31,14 +31,17 @@ func TestRelatedCacheMembershipIsPerInvocation(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	now := time.Now().UTC()
 	parent := &forge.ParentData{FullName: "up/repo", DefaultBranch: "main"}
+	// One completed listing contains both rows. Separate writes would replace membership.
+	var listing []store.Snapshot
 	for _, t1 := range []forge.T1Data{
 		{ID: "native/fork", Owner: "native", Name: "fork"},
 		{ID: "other/copy", Owner: "other", Name: "copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}},
 	} {
 		snapshot := store.SnapshotFromForge(store.RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "repo", FirstSeen: now, LastSeen: now, Parent: parent, ForksSyncedAt: now}, t1, nil, 0, 1, now)
-		if err := db.UpsertSnapshot(context.Background(), snapshot); err != nil {
-			t.Fatal(err)
-		}
+		listing = append(listing, snapshot)
+	}
+	if err := db.UpsertSnapshots(t.Context(), listing); err != nil {
+		t.Fatal(err)
 	}
 	for _, provider := range []*relatedRestoreForge{{}, {enabled: true}, {explicit: true}} {
 		m := &Model{provider: provider, db: db, auth: forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}, input: "up/repo"}
@@ -107,7 +110,8 @@ func TestRelatedDiscoveryLoadingAndRefreshAreVisible(t *testing.T) {
 		if strings.Contains(m.loadMsg, "discovering related") != enabled {
 			t.Fatalf("discovery=%v load=%s", enabled, m.loadMsg)
 		}
-		m.loading, m.refresh = true, true
+		// The loading indicator describes the pending fetch, independent of the displayed list.
+		m.loading, m.fetchRefresh = true, true
 		status := m.renderStatusBar()
 		if !strings.Contains(status, "Refreshing") || strings.Contains(status, "related discovery") != enabled {
 			t.Fatalf("discovery=%v refresh=%s", enabled, status)
@@ -250,7 +254,9 @@ func TestRelatedInvalidationDropsExistingRank(t *testing.T) {
 	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
 	m.pendingUpdates = []tier2ResultMsg{{forkID: m.forks[0].Fork.ID, t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now().UTC(), UnavailableReason: "witness_changed"}}}
 	m.processPendingUpdates()
-	if m.shortlistPoolSize() != 3 || m.forks[0].Rank != nil {
+	// Invalidating the row may move it when the active sort is restored.
+	m.restoreCursorByID("alice/tool")
+	if m.shortlistPoolSize() != 3 || m.forks[m.cursor].Fork.ID != "alice/tool" || m.forks[m.cursor].Rank != nil {
 		t.Fatal("invalidated relationship still counted in the shortlist")
 	}
 }
@@ -280,8 +286,14 @@ func TestRelatedLatePatchOnlyInvalidatesRequestedWitness(t *testing.T) {
 		m.forks[0] = ScoredFork{Fork: forge.T1Data{ID: "other/copy", Relationship: &current}, T2: &forge.T2Data{Performed: true, AheadCount: 1}}
 		out, _ := m.Update(patchResultMsg{seq: 1, forkID: "other/copy", witness: &proof, t2: forge.T2Data{RelationshipInvalidated: true, RelationshipCheckedAt: time.Now(), UnavailableReason: "witness_heads_changed"}})
 		got := out.(Model)
-		if got.forks[0].RelationshipInvalidated == refreshed || (got.forks[0].T2 != nil) != refreshed || got.patchBody != "selected" || !got.patchLoading {
-			t.Fatalf("refreshed=%v invalidation=%v patch=%q loading=%v", refreshed, got.forks[0].RelationshipInvalidated, got.patchBody, got.patchLoading)
+		// A re-sort can move both rows. The obsolete patch must leave the current selection intact.
+		if got.forks[got.cursor].Fork.ID != "b/repo" || got.patchBody != "selected" || !got.patchLoading {
+			t.Fatal("late patch disturbed the active request")
+		}
+		got.restoreCursorByID("other/copy")
+		row := got.forks[got.cursor]
+		if row.Fork.ID != "other/copy" || row.RelationshipInvalidated == refreshed || (row.T2 != nil) != refreshed {
+			t.Fatalf("refreshed=%v invalidation=%v", refreshed, row.RelationshipInvalidated)
 		}
 	}
 }
@@ -314,5 +326,231 @@ func TestRelatedStatusSeparatesNativeForkTotals(t *testing.T) {
 				t.Fatalf("want %q and separate verification status, got %q", tc.want, bar)
 			}
 		})
+	}
+}
+
+func TestRelatedLateCompareCannotInvalidateRefresh(t *testing.T) {
+	m := queueTestModel(&orderFakeForge{tierFakeForge: tierFakeForge{headroom: 1}})
+	m.enrichCtx, m.enrichCancel = context.WithCancel(t.Context())
+	fork := forge.T1Data{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "old"}}
+	msg := m.dispatchQueued([]enrichEntry{{fork: fork}})[0]().(tier2ResultMsg)
+	msg.t2 = forge.T2Data{RelationshipInvalidated: true, UnavailableReason: "witness_changed"}
+	m.cancelEnrichment()
+	fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "new"}
+	m.forks = []ScoredFork{{Fork: fork, Enriching: true}}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: fork.ID, Status: "verified"}}}
+	m.enrichCtx, m.enrichCancel = context.WithCancel(t.Context())
+	t.Cleanup(m.cancelEnrichment)
+	updated, _ := m.Update(msg)
+	got := updated.(Model)
+	got.processPendingUpdates()
+	if got.enrichDone != 0 || !got.forks[0].Enriching || got.forks[0].RelationshipInvalidated || got.acquisition.Related[0].Status != "verified" {
+		t.Fatal("an earlier pass consumed the refreshed compare or invalidated its witness")
+	}
+}
+
+func TestRelatedExportCapturesOutcomes(t *testing.T) {
+	m := movementModel(1)
+	m.parent = &forge.ParentData{FullName: "up/repo"}
+	m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "other/copy", Status: "verified"}}}
+	path := filepath.Join(t.TempDir(), "export.json")
+	write := m.doExport(m.forks, path)
+	m.acquisition.MarkRelatedChanged("other/copy", "witness_changed", time.Now())
+	if msg := write().(exportDoneMsg); msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data ExportData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Listing == nil || len(data.Listing.Related) != 1 || data.Listing.Related[0].Status != "verified" {
+		t.Fatal("late witness check rewrote a captured export")
+	}
+}
+
+func TestRelatedPatchDropsClusterEvidence(t *testing.T) {
+	m := movementModel(1)
+	m.parent = &forge.ParentData{FullName: "up/repo"}
+	proof := &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	m.scoreForks([]forge.T1Data{{ID: "other/copy", Relationship: proof}})
+	f := &m.forks[0]
+	f.T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+	f.Heat.ClusterID, f.Heat.ClusterLabel, f.Heat.ClusterMemberCount = "c", "prior", 2
+	f.Heat.Category, f.Heat.CategoryScore = "old", 0.7
+	f.Heat.NoveltyScore, f.Heat.SiblingSim, f.Heat.ChangeImpact = 0.9, 0.8, 3
+	out, _ := m.Update(patchResultMsg{seq: 1, forkID: f.Fork.ID, witness: proof, t2: forge.T2Data{RelationshipInvalidated: true}})
+	got := out.(Model).forks[0]
+	h := got.Heat
+	if !got.RelationshipInvalidated || h.ClusterID != "" || h.ClusterLabel != "" || h.ClusterMemberCount != 0 || h.NoveltyScore != 0 || h.SiblingSim != 0 || h.ChangeImpact != 0 || h.Category != "" || h.CategoryScore != 0 {
+		t.Fatalf("invalidated membership kept prior cluster evidence: %+v", h)
+	}
+}
+
+func TestRelatedClusterResultHonorsCurrentComparisons(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := movementModel(10)
+	m.clusterOpts = ClusterOptions{Enabled: true, DisableCache: true}
+	for i := range m.forks {
+		m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 2, Diffs: []forge.FileDiff{{Path: "work/feature.go", Additions: 5}}}
+	}
+	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	start := m.maybeStartClusterPipeline()
+	// Invalidate one witness, replace another comparison and reorder while the command is outstanding.
+	m.invalidateRelated(0, forge.T2Data{RelationshipInvalidated: true})
+	m.forks[1].T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+	m.forks[0], m.forks[2] = m.forks[2], m.forks[0]
+	start()
+	var result clusterResultMsg
+	select {
+	case msg := <-m.clusterMsgs:
+		result = msg.(clusterResultMsg)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing cluster result")
+	}
+	if result.Skip != nil || result.Err != nil {
+		t.Fatalf("cluster: %+v %v", result.Skip, result.Err)
+	}
+	for _, f := range m.forks {
+		if f.Heat.ClusterID != "" {
+			t.Fatalf("worker mutated live row %s", f.Fork.ID)
+		}
+	}
+	m.handleClusterResult(result)
+	for _, f := range m.forks {
+		// Cluster sizes and novelty depend on the whole input, including the discarded row.
+		if f.Heat.ClusterID != "" || f.Heat.ClusterMemberCount != 0 || f.Heat.NoveltyScore != 0 {
+			t.Fatalf("%s received stale peer statistics", f.Fork.ID)
+		}
+	}
+	m.scoreForks([]forge.T1Data{{ID: "a/repo", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}})
+	if _, pump := m.handleClusterResult(result); pump == nil || m.clusterStatus == "done" || m.forks[0].Heat.ClusterID != "" {
+		t.Fatal("stale result affected a refreshed list or stopped the pump")
+	}
+	if m.maybeStartClusterPipeline() == nil {
+		t.Fatal("fresh list still latched to previous clustering run")
+	}
+}
+
+func TestRelatedReplacementDropsBufferedCompare(t *testing.T) {
+	m := queueTestModel(&orderFakeForge{tierFakeForge: tierFakeForge{headroom: 1}})
+	m.input = "owner/repo"
+	m.doRefresh()
+	if m.doRefresh() != nil {
+		t.Error("started overlapping refresh")
+	}
+	row := forge.T1Data{ID: "other/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "a"}}
+	m.handleForksFetched(forksFetchedMsg{forks: []forge.T1Data{row}})
+	defer m.enrichCancel()
+	first := m.enrichCtx
+	m.pendingUpdates = []tier2ResultMsg{{forkID: row.ID, t2: forge.T2Data{RelationshipInvalidated: true}}}
+	row.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CandidateHeadSHA: "b"}
+	m.handleForksFetched(forksFetchedMsg{forks: []forge.T1Data{row}})
+	defer m.cancelEnrichment()
+	m.processPendingUpdates()
+	if first.Err() == nil || m.enrichDone != 0 || m.forks[0].RelationshipInvalidated {
+		t.Fatal("old work crossed into new list")
+	}
+}
+
+func TestRelatedExportUsesSubmissionEvidence(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		m := movementModel(2)
+		f := &m.forks[0]
+		f.Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+		f.Marked, f.Enriched = true, true
+		f.T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+		m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: f.Fork.ID, Status: "verified"}}}
+		if marked {
+			m.promptExportMarked()
+		} else {
+			m.promptExportAll()
+		}
+		m.invalidateRelated(0, forge.T2Data{RelationshipInvalidated: true})
+		m.exportPath = filepath.Join(t.TempDir(), "out.json")
+		_, cmd := m.handleExportPathKey("enter", "")
+		if msg := cmd().(exportDoneMsg); msg.err != nil {
+			t.Fatal(msg.err)
+		}
+		raw, err := os.ReadFile(m.exportPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data ExportData
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		if len(data.Forks) == 0 || marked != (len(data.Forks) == 1) || data.Listing.Related[0].Status != "changed" || !data.Forks[0].RelationshipInvalidated || data.Forks[0].Enriched || data.Forks[0].Divergence != nil {
+			t.Fatalf("inconsistent submitted export, marked=%t", marked)
+		}
+	}
+}
+
+func TestRelatedInvalidationClearsPublishedPeerBonuses(t *testing.T) {
+	m := movementModel(2)
+	m.clusterOpts = ClusterOptions{Enabled: true, DisableCache: true}
+	m.forks[0].Fork.Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+	m.forks[1].Heat.Score = 99
+	for i := range m.forks {
+		m.forks[i].T2 = &forge.T2Data{Performed: true, AheadCount: 1}
+	}
+	m.maybeStartClusterPipeline()()
+	// A two-row fixture is below the real clustering threshold. Supply an assignment
+	// that saturates the score, so subtracting a nominal bonus would give a wrong result.
+	msg := (<-m.clusterMsgs).(clusterResultMsg)
+	msg.Skip = nil
+	for _, r := range msg.forks {
+		r.Heat.ClusterID, r.Heat.ClusterMemberCount = "c", 2
+		r.Heat.NoveltyScore, r.Heat.SiblingSim, r.Heat.ChangeImpact = 1, 1, 3
+	}
+	m.handleClusterResult(msg)
+	for i := range m.forks {
+		if m.forks[i].Heat.ClusterID != "c" || m.forks[i].Heat.Score != 100 {
+			t.Fatal("fixture did not apply cluster bonus")
+		}
+	}
+	for i := range m.forks {
+		if m.forks[i].Fork.IsRelated() {
+			m.invalidateRelated(i, forge.T2Data{RelationshipInvalidated: true})
+		}
+	}
+	for _, f := range m.forks {
+		if f.Fork.IsRelated() {
+			continue
+		}
+		h := f.Heat
+		if h.ClusterID != "" || h.ClusterMemberCount != 0 || h.NoveltyScore != 0 || h.SiblingSim != 0 || h.ChangeImpact != 0 || h.Score != 99 {
+			t.Fatalf("stale peer retained cluster %q, size %d, score %v", h.ClusterID, h.ClusterMemberCount, h.Score)
+		}
+	}
+}
+
+func TestRelatedEnrichmentRetiresOpenPatch(t *testing.T) {
+	for _, loading := range []bool{false, true} {
+		m := movementModel(2)
+		proof := &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+		m.forks[0].Fork.Relationship = proof
+		m.provider = &relatedRestoreForge{enabled: true}
+		m.view, m.patchBody, m.patchLoading = viewPatch, "old patch", loading
+		m.patchSeq, m.patchOffset = 5, 7
+		late := patchResultMsg{seq: m.patchSeq, forkID: "a/repo", witness: proof, t2: forge.T2Data{Performed: true, Diffs: []forge.FileDiff{{Path: "obsolete.go"}}}}
+		m.pendingUpdates = []tier2ResultMsg{{forkID: late.forkID, t2: forge.T2Data{RelationshipInvalidated: true, UnavailableReason: "witness_changed"}}}
+		m.processPendingUpdates()
+		const want = "Patch unavailable: witness_changed"
+		if m.patchBody != want || m.patchLoading || m.patchOffset != 0 {
+			t.Errorf("loading=%t: old patch was not retired", loading)
+		}
+		next, _ := m.Update(late)
+		got := modelValue(t, next)
+		if got.patchBody != want || got.patchLoading {
+			t.Error("late response restored an invalidated patch")
+		}
+		got.handlePatchKey("esc")
+		if _, cmd := got.handleDetailKey("p"); cmd != nil || got.view != viewPatch || got.patchBody != want {
+			t.Error("reopening an invalidated patch must keep its reason without another comparison")
+		}
 	}
 }

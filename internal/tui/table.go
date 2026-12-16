@@ -468,6 +468,16 @@ func (m Model) tableLegends() string {
 	return strings.Join(parts, "  ")
 }
 
+func (m Model) markedCount() int {
+	marked := 0
+	for _, fork := range m.forks {
+		if fork.Marked {
+			marked++
+		}
+	}
+	return marked
+}
+
 func (m Model) nativeForkCount() int {
 	n := len(m.forks)
 	for i := range m.forks {
@@ -492,13 +502,8 @@ func (m Model) renderStatusBar() string {
 		tail = append(tail, statusSegment{text: text, priority: priority})
 	}
 
-	// Refreshing: the user pressed `r` and the existing fork slice stays
-	// visible during the network round-trip (startFetch gates the wipe on
-	// !m.refresh). Without this segment the user sees the same fork count
-	// and cannot tell whether a refresh is in flight or the network is
-	// hung. Priority 3 keeps it ahead of fork counts and enrichment progress
-	// when the status bar cannot fit every segment.
-	if m.loading && m.refresh {
+	// The old list stays visible until the replacement arrives.
+	if m.loading && m.fetchRefresh {
 		if relatedDiscoveryEnabled(m.provider) {
 			appendTail(3, "Refreshing forks and related discovery...")
 		} else {
@@ -605,13 +610,7 @@ func (m Model) renderStatusBar() string {
 	} else if source := m.auth.CredentialSource(); source != "" {
 		appendTail(6, "Auth: "+source)
 	}
-	marked := 0
-	for _, fork := range m.forks {
-		if fork.Marked {
-			marked++
-		}
-	}
-	if marked > 0 {
+	if marked := m.markedCount(); marked > 0 {
 		appendTail(5, fmt.Sprintf("%d marked", marked))
 	}
 

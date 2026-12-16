@@ -117,13 +117,14 @@ func TestPatternCentralityRejectsLegacyCache(t *testing.T) {
 func TestPatternsLegacyCappedGiteaComparison(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	now := time.Now().UTC()
-	cache := &forge.T2Data{Performed: true, FilesTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
+	// Pin the same upstream so this exercises capped history on an eligible cache hit.
+	cache := &forge.T2Data{Performed: true, UpstreamHeadSHA: "tip", FilesTruncated: true, AheadCount: 3, Commits: []forge.AheadCommit{
 		{SHA: "a", Message: "one", Timestamp: now.AddDate(0, 0, -45)},
 		{SHA: "b", Message: "two", Timestamp: now.AddDate(0, 0, -44)},
 		{SHA: "c", Message: "three", Timestamp: now.AddDate(0, 0, -43)},
 	}}
 	for _, provider := range []forge.Provider{forge.ProviderGitea, forge.ProviderGitHub} {
-		prov := &patternForge{provider: provider, fakeForge: fakeForge{parent: forge.ParentData{DefaultBranch: "main"}, forks: []forge.T1Data{{ID: "fork/r", PushedAt: now}}}}
+		prov := &patternForge{provider: provider, fakeForge: fakeForge{parent: forge.ParentData{DefaultBranch: "main", HeadSHA: "tip"}, forks: []forge.T1Data{{ID: "fork/r", PushedAt: now}}}}
 		ch, err := Stream(t.Context(), prov, "o", "r", Options{Patterns: true, Tier: 2, CachedT2: func(forge.T1Data) *forge.T2Data { return cache }})
 		if err != nil {
 			t.Fatal(err)

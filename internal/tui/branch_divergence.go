@@ -27,6 +27,19 @@ func needsBranchSweep(f forge.T1Data) bool {
 	return count == nil || (*count > 0 && f.BranchFingerprint == "")
 }
 
+// Both sweeps can outlive a list, including when the replacement fails.
+// Cancel them before Parent can change the comparison baseline.
+func (m *Model) sweepContext() context.Context {
+	if m.sweepCtx == nil {
+		ctx := m.lifecycleCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		m.sweepCtx, m.sweepCancel = context.WithCancel(ctx)
+	}
+	return m.sweepCtx
+}
+
 // startBranchDivergenceSweep counts, for every loaded fork, how many of its
 // branches carry commits the upstream lacks.
 //
@@ -54,21 +67,18 @@ func (m *Model) startBranchDivergenceSweep() tea.Cmd {
 		return nil
 	}
 
-	ctx := m.lifecycleCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := m.sweepContext()
 
 	return func() tea.Msg {
 		counts, fps, truncated, err := prov.DivergentBranchCounts(ctx, pending)
-		return branchDivergenceMsg{counts: counts, fingerprints: fps, truncated: truncated, err: err}
+		return branchDivergenceMsg{ctx: ctx, counts: counts, fingerprints: fps, truncated: truncated, err: err}
 	}
 }
 
 // handleBranchDivergence applies sweep results and re-persists the fork list so
 // the counts survive into the next run.
 func (m *Model) handleBranchDivergence(msg branchDivergenceMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
+	if msg.ctx != m.sweepCtx || msg.err != nil {
 		// Non-fatal: the column renders "-" and everything else proceeds. The
 		// count is a convenience, not core data.
 		return m, nil
@@ -139,6 +149,7 @@ func needsLinearHistorySweep(f forge.T1Data) bool {
 
 // linearHistoryMsg is the result of a linear-history sweep.
 type linearHistoryMsg struct {
+	ctx       context.Context
 	histories map[string][]int
 	truncated []string
 	err       error
@@ -169,14 +180,11 @@ func (m *Model) startLinearHistorySweep() tea.Cmd {
 		return nil
 	}
 
-	ctx := m.lifecycleCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := m.sweepContext()
 
 	return func() tea.Msg {
 		histories, truncated, err := prov.MergeCommitHistory(ctx, pending)
-		return linearHistoryMsg{histories: histories, truncated: truncated, err: err}
+		return linearHistoryMsg{ctx: ctx, histories: histories, truncated: truncated, err: err}
 	}
 }
 
@@ -184,7 +192,7 @@ func (m *Model) startLinearHistorySweep() tea.Cmd {
 // LinearHistory per fork, and re-persists so the relational history table
 // and the forks-row columns survive into the next run.
 func (m *Model) handleLinearHistory(msg linearHistoryMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
+	if msg.ctx != m.sweepCtx || msg.err != nil {
 		// Non-fatal: the column renders "-" and everything else proceeds. The
 		// boolean is a convenience, not core data.
 		return m, nil

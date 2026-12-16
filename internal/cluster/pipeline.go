@@ -237,6 +237,8 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		PreprocessID:      "v1",
 		Weights:           [4]float32{0.3, 0.3, 0.2, 0.2},
 		WeakSignalsID:     "v1",
+		CentralityBackend: opts.CentralityBackend,
+		CentralityHeadSHA: opts.CentralityHeadSHA,
 		Epsilon:           opts.Epsilon,
 		MinClusterSize:    opts.MinClusterSize,
 		TopN:              opts.TopN,
@@ -260,10 +262,17 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 
 	// 2. Cache fast-path. Try to satisfy this pipeline from a previous run's
 	//    saved clusters before doing any expensive work.
+	if opts.CentralityBackend == "mdg" && opts.CentralityHeadSHA == "" {
+		opts.DisableCache = true
+	}
+	var comparisons string
+	if !opts.DisableCache {
+		comparisons = comparisonFingerprint(inputs.Host, candidates)
+	}
 	skipClusterCache := opts.SiblingSimEnabled && siblingMode == SiblingSimModeForkIntent
 	if !opts.DisableCache && !opts.Refresh && !skipClusterCache {
 		if cached, ok := LoadCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo,
-			"", modelName, fingerprint); ok && assignmentsMatchCandidates(cached.Assignments, candidates) {
+			"", modelName, fingerprint); ok && cached.ComparisonFingerprint == comparisons && assignmentsMatchCandidates(cached.Assignments, candidates) {
 			applyAssignmentsToForks(cached.Clusters, cached.Assignments, candidates)
 			fmt.Fprintf(logger, "[cluster] cache hit: %d clusters, %d assignments (skipping embed)\n",
 				len(cached.Clusters), len(cached.Assignments))
@@ -278,6 +287,15 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		// can render the policy_violation envelope.
 		fmt.Fprintf(logger, "[cluster] strict mode: %v\n", err)
 		return &SkipReason{Code: "mdg_unavailable", Message: err.Error()}, nil
+	}
+
+	// Never save a directory fallback under the pinned graph's identity.
+	if opts.CentralityBackend == "mdg" {
+		switch c.(type) {
+		case *mdg.Centrality, *mdgCachedAdapter:
+		default:
+			opts.DisableCache = true
+		}
 	}
 
 	// 4. Build per-fork ForkFeatures (with optional README fetch).
@@ -376,26 +394,26 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 		MinClusterSize: opts.MinClusterSize,
 	})
 
-	// 7a. Attach categories to assignments (by fork ID) so they ride the
-	//     cluster cache and the shared write-back path.
-	if categories != nil {
-		catByID := make(map[string]int, len(candidates))
-		for i, ef := range candidates {
-			catByID[ef.T1.ID] = i
-		}
-		for i := range assignments {
-			if idx, ok := catByID[assignments[i].ForkID]; ok && idx < len(categories) {
-				assignments[i].Category = categories[idx]
-				assignments[i].CategoryScore = categoryScores[idx]
-			}
-		}
-	}
-
-	// 8. Label each non-noise cluster.
+	// Run orders assignments by fork ID, independently of the input order.
 	idxByForkID := make(map[string]int, len(candidates))
 	for i, ef := range candidates {
 		idxByForkID[ef.T1.ID] = i
 	}
+	for i := range assignments {
+		idx, ok := idxByForkID[assignments[i].ForkID]
+		if !ok {
+			continue
+		}
+		if h := candidates[idx].Heat; h != nil {
+			assignments[i].ChangeImpact = h.ChangeImpact
+		}
+		if idx < len(categories) {
+			assignments[i].Category = categories[idx]
+			assignments[i].CategoryScore = categoryScores[idx]
+		}
+	}
+
+	// 8. Label each non-noise cluster.
 	labels := labelClusters(clusters, features, idxByForkID)
 	for i := range clusters {
 		if clusters[i].ID == "noise" {
@@ -457,19 +475,20 @@ func RunPipeline(ctx context.Context, opts PipelineOptions, inputs PipelineInput
 	// 10. Persist a cache entry. Failures are logged but non-fatal.
 	if !opts.DisableCache {
 		if err := SaveCache(ClusterCache{
-			SchemaVersion:     SchemaVersion,
-			ComputedAt:        time.Now().UTC(),
-			EmbedderModel:     modelName,
-			EmbedderEndpoint:  "",
-			ConfigFingerprint: fingerprint,
-			Provider:          provider,
-			Owner:             inputs.UpstreamOwner,
-			Repo:              inputs.UpstreamRepo,
-			Epsilon:           opts.Epsilon,
-			MinClusterSize:    opts.MinClusterSize,
-			TopM:              opts.TopN,
-			Clusters:          clusters,
-			Assignments:       assignments,
+			SchemaVersion:         SchemaVersion,
+			ComputedAt:            time.Now().UTC(),
+			EmbedderModel:         modelName,
+			EmbedderEndpoint:      "",
+			ComparisonFingerprint: comparisons,
+			ConfigFingerprint:     fingerprint,
+			Provider:              provider,
+			Owner:                 inputs.UpstreamOwner,
+			Repo:                  inputs.UpstreamRepo,
+			Epsilon:               opts.Epsilon,
+			MinClusterSize:        opts.MinClusterSize,
+			TopM:                  opts.TopN,
+			Clusters:              clusters,
+			Assignments:           assignments,
 		}); err != nil {
 			fmt.Fprintf(logger, "[cluster] cache save failed: %v (non-fatal)\n", err)
 		}
@@ -549,6 +568,7 @@ func applyAssignmentsToForks(clusters []Cluster, assignments []Assignment, forks
 			novelty = 0.5
 		}
 		hr.NoveltyScore = novelty
+		hr.ChangeImpact = a.ChangeImpact
 		hr.Category = a.Category
 		hr.CategoryScore = a.CategoryScore
 		// points, which carry Novelty=1.0 by definition. The +5 max matches

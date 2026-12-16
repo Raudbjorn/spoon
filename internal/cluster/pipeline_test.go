@@ -350,6 +350,33 @@ func TestPipeline_CentralityHeadSHACacheHit(t *testing.T) {
 		t.Fatalf("expected ChangeImpact > 0 from MDG cache, got %v (log: %s)",
 			fork.Heat.ChangeImpact, log.String())
 	}
+
+	// Cluster assignments may be reused only for the same graph.
+	for _, tc := range []struct {
+		backend, revision string
+		hit               bool
+	}{
+		{"mdg", sha, true},
+		{"directory", sha, false},
+		{"mdg", sha, false},
+		{"mdg", "next", false},
+		{"mdg", "next", false}, // directory fallback must not be stored as an MDG result
+	} {
+		log.Reset()
+		// Reusing the cold Heat would hide fields missing from the cache.
+		inputs.Forks[0].Heat = &heat.HeatResult{Score: 80}
+		opts.CentralityBackend, opts.CentralityHeadSHA = tc.backend, tc.revision
+		opts.CentralityRepoPath = tmp + "/missing"
+		if skip, err := RunPipeline(t.Context(), opts, inputs, &log); skip != nil || err != nil {
+			t.Fatalf("skip=%v err=%v", skip, err)
+		}
+		if tc.hit && inputs.Forks[0].Heat.ChangeImpact != fork.Heat.ChangeImpact {
+			t.Errorf("warm impact %v, cold %v", inputs.Forks[0].Heat.ChangeImpact, fork.Heat.ChangeImpact)
+		}
+		if strings.Contains(log.String(), "[cluster] cache hit") != tc.hit {
+			t.Errorf("%s at %s: want hit=%t, log=%s", tc.backend, tc.revision, tc.hit, log.String())
+		}
+	}
 }
 
 // TestApplyAssignmentsToForks_EmptyNoiseDemotion pins the R3 contract:
@@ -676,18 +703,19 @@ func TestRunPipeline_CacheBypassedByThreshold(t *testing.T) {
 		t.Fatalf("Fingerprint: %v", err)
 	}
 	if err := SaveCache(ClusterCache{
-		SchemaVersion:     SchemaVersion,
-		ComputedAt:        time.Now().UTC(),
-		EmbedderModel:     embed.BuiltinModelName,
-		ConfigFingerprint: fingerprint,
-		Provider:          "github",
-		Owner:             "up",
-		Repo:              "stream",
-		Epsilon:           0.6,
-		MinClusterSize:    3,
-		TopM:              10,
-		Clusters:          []Cluster{{ID: "cached", Members: members}},
-		Assignments:       assignments,
+		SchemaVersion:         SchemaVersion,
+		ComputedAt:            time.Now().UTC(),
+		EmbedderModel:         embed.BuiltinModelName,
+		ComparisonFingerprint: comparisonFingerprint("", forks),
+		ConfigFingerprint:     fingerprint,
+		Provider:              "github",
+		Owner:                 "up",
+		Repo:                  "stream",
+		Epsilon:               0.6,
+		MinClusterSize:        3,
+		TopM:                  10,
+		Clusters:              []Cluster{{ID: "cached", Members: members}},
+		Assignments:           assignments,
 	}); err != nil {
 		t.Fatalf("SaveCache: %v", err)
 	}

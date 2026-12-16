@@ -2074,3 +2074,21 @@ func TestTopicIDFBypassesDefaultClusterAssignments(t *testing.T) {
 		t.Fatalf("overwrote the default cluster membership: %v -> %v", baseline, got)
 	}
 }
+
+func TestStreamGiteaRejectsOldUpstreamTip(t *testing.T) {
+	fk := forge.T1Data{ID: "fork/r", DefaultBranch: "main", PushedAt: time.Now()}
+	p := &patternForge{provider: forge.ProviderGitea, fakeForge: fakeForge{
+		parent: forge.ParentData{DefaultBranch: "main", HeadSHA: "new"}, forks: []forge.T1Data{fk},
+		t2: map[string]forge.T2Data{fk.ID: {Performed: true, BehindCount: 4, UpstreamHeadSHA: "new"}},
+	}}
+	ch, err := Stream(t.Context(), p, "o", "r", Options{Tier: 2, CachedT2: func(forge.T1Data) *forge.T2Data {
+		return &forge.T2Data{Performed: true, BehindCount: 1, UpstreamHeadSHA: "old"}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := <-ch
+	if r.T2FromCache || r.T2 == nil || r.T2.BehindCount != 4 {
+		t.Fatalf("cached=%v comparison=%+v", r.T2FromCache, r.T2)
+	}
+}

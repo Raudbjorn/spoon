@@ -1,6 +1,9 @@
 package gitea
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/svnbjrn/spoon/internal/forge"
@@ -122,5 +125,57 @@ func TestIsMergeOrSync(t *testing.T) {
 	}
 	if isMergeOrSync("Add real feature") {
 		t.Error("feature commit misclassified as merge/sync")
+	}
+}
+
+func TestRestoreCompareBaselineDropsPendingTip(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/repos/original/base/branches/stable" {
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"commit":{"id":"restored"}}`))
+	}))
+	defer server.Close()
+	client := NewClient(strings.TrimPrefix(server.URL, "http://"), "")
+	client.scheme = "http"
+	p := &Provider{client: client, sourceOwner: "other", sourceRepo: "base", sourceDefault: "dev", sourceTip: "pending"}
+	setter, ok := any(p).(forge.CompareBaselineSetter)
+	if !ok {
+		t.Fatal("cannot restore the displayed list's comparison baseline")
+	}
+	// A failed refresh must keep comparing against the displayed revision even if the branch moved.
+	setter.SetCompareBaseline("original", "base", "stable", "retained")
+	if _, _, tip, err := p.upstreamTip(t.Context()); err != nil || tip != "retained" {
+		t.Errorf("retained tip = %q, err = %v", tip, err)
+	}
+	setter.SetCompareBaseline("original", "base", "stable", "")
+	owner, repo, tip, err := p.upstreamTip(t.Context())
+	if err != nil || owner != "original" || repo != "base" || tip != "restored" {
+		t.Fatalf("baseline %s/%s at %s: %v", owner, repo, tip, err)
+	}
+}
+
+func TestCompareRecordsUpstreamTip(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/fork/repo/commits":
+			_, _ = w.Write([]byte(`[{"sha":"base"}]`))
+		case "/api/v1/repos/up/repo/git/commits/base":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/repos/up/repo/compare/base...tip":
+			_, _ = w.Write([]byte(`{"total_commits":4}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(strings.TrimPrefix(server.URL, "http://"), "")
+	client.scheme = "http"
+	p := &Provider{client: client}
+	p.SetCompareBaseline("up", "repo", "main", "tip")
+	got, err := p.Compare(t.Context(), forge.T1Data{ID: "fork/repo", DefaultBranch: "main"}, "")
+	if err != nil || got.BehindCount != 4 || got.UpstreamHeadSHA != "tip" {
+		t.Fatalf("behind=%d upstream=%q err=%v", got.BehindCount, got.UpstreamHeadSHA, err)
 	}
 }

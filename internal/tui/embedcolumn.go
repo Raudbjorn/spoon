@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/svnbjrn/spoon/internal/embed"
+	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/store"
 	"github.com/svnbjrn/spoon/internal/tui/theme"
 )
@@ -26,8 +27,11 @@ type embedModels struct {
 	voyage    string
 }
 
+type forkListSavedMsg struct{ parent *forge.ParentData }
+
 // embedCoverageMsg carries a coverage snapshot back onto the update loop.
 type embedCoverageMsg struct {
+	seq      uint64
 	coverage map[string]store.ForkCoverage
 	err      error
 }
@@ -64,7 +68,8 @@ func (m *Model) loadEmbedCoverage() tea.Cmd {
 	if !ok {
 		return nil
 	}
-	db, models := m.db, m.embedModels
+	m.coverageSeq++
+	db, models, seq := m.db, m.embedModels, m.coverageSeq
 	wanted := make([]string, 0, 2)
 	if models.fastEmbed != "" {
 		wanted = append(wanted, models.fastEmbed)
@@ -74,7 +79,7 @@ func (m *Model) loadEmbedCoverage() tea.Cmd {
 	}
 	return func() tea.Msg {
 		coverage, err := db.EmbeddingCoverage(context.Background(), repoKey, wanted)
-		return embedCoverageMsg{coverage: coverage, err: err}
+		return embedCoverageMsg{seq: seq, coverage: coverage, err: err}
 	}
 }
 

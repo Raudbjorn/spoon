@@ -21,12 +21,20 @@ import (
 // terminal's scrollback.
 const maxPatchChars = 200_000
 
+func (m *Model) showInvalidatedPatch(reason string) {
+	m.patchSeq++ // A successful comparison already in flight can no longer supply the patch.
+	m.patchLoading = false
+	m.patchOffset = 0
+	m.patchBody = "Patch unavailable: " + reason
+	m.view = viewPatch
+}
+
 // fetchPatchCmd issues a live provider.Compare call for the selected fork.
 // Unlike the enrichment sweep's cached T2 (store.go:1195-1202 deliberately
 // omits patch text to keep the snapshot small), the patch view needs the
 // actual diff hunks, so it always goes to the network rather than the store.
 func (m *Model) fetchPatchCmd() tea.Cmd {
-	if m.cursor < 0 || m.cursor >= len(m.forks) || m.provider == nil {
+	if m.loading || m.cursor < 0 || m.cursor >= len(m.forks) || m.provider == nil {
 		return nil
 	}
 	fork := m.forks[m.cursor].Fork

@@ -657,7 +657,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		if tier >= 2 && opts.CachedT2 != nil {
 			for i, s := range all {
 				if eligible(s.fork.ID, i) && !s.fork.IsRelated() {
-					if t2 := opts.CachedT2(s.fork); t2 != nil {
+					if t2 := opts.CachedT2(s.fork); t2.CanReuseForParent(auth.Provider, &parent) {
 						copy := *t2
 						// Older Gitea rows marked a capped walk with a truncated
 						// diff and no merge base. A file cap alone on another

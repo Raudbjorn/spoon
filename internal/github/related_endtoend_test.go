@@ -43,7 +43,7 @@ func TestRelatedAcquisitionToLocalComparison(t *testing.T) {
 			if err := p.ConfigureRelatedRepos([]string{"owner/candidate"}); err != nil {
 				t.Fatal(err)
 			}
-			p.SetCompareBaseline("owner", "upstream", "main")
+			p.SetCompareBaseline("owner", "upstream", "main", "")
 			_, opts := relatedFixtureRequest(upstream, candidate)
 			p.relatedInspect = func(ctx context.Context, req relatedGitRequest) relatedGitResult {
 				return inspectRelatedWith(ctx, req, opts)

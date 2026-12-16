@@ -90,7 +90,7 @@ func mainStateFixtures(t *testing.T, ctx theme.Context) map[string]func() string
 			m := base()
 			m.view, m.exportPath = viewExportPath, "forks.json"
 			m.exportCursor = len([]rune(m.exportPath))
-			m.exportForks = []ScoredFork{{}}
+			m.forks = []ScoredFork{{}} // The prompt counts the current selection.
 			return m.View()
 		},
 		"topic-picker": func() string {

@@ -16,6 +16,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/embed"
 	"github.com/svnbjrn/spoon/internal/forge"
 	gh "github.com/svnbjrn/spoon/internal/github"
+	"github.com/svnbjrn/spoon/internal/heat"
 )
 
 // ClusterOptions mirrors forksops.ClusterOptions so callers
@@ -94,10 +95,8 @@ func waitForClusterMsg(ch <-chan tea.Msg, ctx context.Context) tea.Cmd {
 
 // maybeStartClusterPipeline returns a tea.Cmd that launches the cluster
 // pipeline in a background goroutine, or nil when clustering is disabled,
-// already run, or there is nothing to cluster. The returned Cmd performs
-// the pipeline-launch synchronously inside the Bubble Tea worker pool but
-// the heavy lifting happens in a spawned goroutine that pushes results
-// onto m.clusterMsgs.
+// already run, or there is nothing to cluster. The returned command runs in
+// Bubble Tea's worker and publishes to m.clusterMsgs.
 func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 	if m == nil {
 		return nil
@@ -114,9 +113,6 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 	m.clusterRan = true
 	m.clusterStatus = "running"
 
-	// Snapshot inputs the goroutine will need. The forks slice is captured
-	// by reference so cluster-result write-back lands on the live data;
-	// callers must not reslice m.forks during this window.
 	provider := m.provider
 	parent := *m.parent
 	owner, repoName := splitParentName(m.parent.FullName)
@@ -126,13 +122,53 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 		return nil
 	}
 	opts := m.clusterOpts
+	opts.Refresh = opts.Refresh || m.refresh
 	// A topic override can change which forks qualify for clustering.
 	opts.DisableCache = opts.DisableCache || m.topicIDF != nil
 	out := m.clusterMsgs
-	forksRef := m.forks
+	// Only Update owns live heat. The pipeline mutates private copies while
+	// the table can be sorted, rescored or invalidated by a witness check.
+	result := clusterResultMsg{listSeq: m.listSeq, forks: make([]cluster.EnrichedFork, 0, len(m.forks))}
+	for i := range m.forks {
+		f := &m.forks[i]
+		if f.RelationshipInvalidated {
+			continue
+		}
+		f.clusterOrder = len(result.forks)
+		h := f.Heat
+		result.forks = append(result.forks, cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: &h})
+	}
 
+	if opts.TopN > 0 && opts.TopN < len(result.forks) {
+		m.clusterPool = make(map[string]bool, opts.TopN)
+		for _, r := range cluster.SelectClusterCandidates(result.forks, opts.TopN) {
+			m.clusterPool[r.T1.ID] = true
+		}
+	}
+
+	ctx := m.lifecycleCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	m.clusterCancel = cancel
+	if m.clusterSlot == nil {
+		m.clusterSlot = make(chan struct{}, 1)
+	}
+	slot := m.clusterSlot
 	return func() tea.Msg {
-		go runTUIClusterPipeline(provider, parent, owner, repoName, opts, forksRef, out)
+		defer cancel()
+		// A provider can finish after cancellation. The previous writer must
+		// leave the cache before this worker reads or updates it.
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			result.Err = ctx.Err()
+			send(out, result)
+			return nil
+		}
+		runTUIClusterPipeline(ctx, provider, parent, owner, repoName, opts, result, out)
 		return nil
 	}
 }
@@ -142,36 +178,23 @@ func (m *Model) maybeStartClusterPipeline() tea.Cmd {
 // pushed onto `out` as a clusterResultMsg so the Update loop can apply
 // them.
 func runTUIClusterPipeline(
+	ctx context.Context,
 	provider forge.Forge,
 	parent forge.ParentData,
 	owner, repoName string,
 	opts ClusterOptions,
-	forks []ScoredFork,
+	result clusterResultMsg,
 	out chan<- tea.Msg,
 ) {
-	// Build EnrichedFork pointers over the model's live slice so the
-	// pipeline's in-place mutations land back on m.forks[i].Heat.
-	enriched := make([]cluster.EnrichedFork, 0, len(forks))
-	for i := range forks {
-		if forks[i].RelationshipInvalidated {
-			continue
-		}
-		enriched = append(enriched, cluster.EnrichedFork{
-			T1:   forks[i].Fork,
-			T2:   forks[i].T2,
-			Heat: &forks[i].Heat,
-		})
-	}
-
 	inputs := cluster.PipelineInputs{
 		Provider:      "github",
 		UpstreamOwner: owner,
 		UpstreamRepo:  repoName,
 		Upstream:      parent,
-		Forks:         enriched,
+		Forks:         result.forks,
 	}
 	if ghp, ok := provider.(*gh.GHProvider); ok {
-		auth, _ := ghp.Auth(context.Background())
+		auth, _ := ghp.Auth(ctx)
 		inputs.Host = auth.Host
 		if client := ghp.Client(); client != nil {
 			inputs.TreeSource = &gh.TreeSourceForRepo{Client: client, Ref: parent.DefaultBranch}
@@ -210,13 +233,8 @@ func runTUIClusterPipeline(
 		CentralityHeadSHA: pin,
 		StrictMDG:         opts.StrictMDG,
 	}
-	skip, err := cluster.RunPipeline(context.Background(), pipelineOpts, inputs, &silentWriter{})
-	send(out, clusterResultMsg{
-		Skip:        skip,
-		Err:         err,
-		Assignments: nil, // pipeline writes back via the Heat pointers; we don't ferry them
-		Clusters:    nil,
-	})
+	result.Skip, result.Err = cluster.RunPipeline(ctx, pipelineOpts, inputs, &silentWriter{})
+	send(out, result)
 }
 
 // send pushes msg onto out without blocking the producer. The channel is
@@ -241,10 +259,88 @@ func (silentWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 // --- Model handlers for cluster messages ---
 
-// handleClusterResult applies the cluster pipeline's outcome to the model.
-// Heat results have already been mutated in-place by the pipeline; this
-// handler only needs to update status text and re-sort for display.
+// Tier changes affect clustering only when they change the selected IDs.
+// Use pre-bonus scores and the worker's original tie order.
+func (m *Model) clusterPoolMatches() bool {
+	if m.clusterPool == nil {
+		return true
+	}
+	rows := make([]cluster.EnrichedFork, len(m.forks))
+	for i := range m.forks {
+		f := &m.forks[i]
+		if f.RelationshipInvalidated {
+			continue
+		}
+		h := &f.Heat
+		if m.clusterStatus == "done" {
+			h = &heat.HeatResult{Score: f.unclusteredScore}
+		}
+		rows[f.clusterOrder] = cluster.EnrichedFork{T1: f.Fork, T2: f.T2, Heat: h}
+	}
+	selected := cluster.SelectClusterCandidates(rows, m.clusterOpts.TopN)
+	if len(selected) != len(m.clusterPool) {
+		return false
+	}
+	for _, r := range selected {
+		if !m.clusterPool[r.T1.ID] {
+			return false
+		}
+	}
+	return true
+}
+
+// A comparison change can affect novelty throughout the pool.
+func (m *Model) applyClusterResults(rows []cluster.EnrichedFork) bool {
+	byID := make(map[string]*ScoredFork, len(m.forks))
+	for i := range m.forks {
+		f := &m.forks[i]
+		if !f.RelationshipInvalidated {
+			byID[f.Fork.ID] = f
+		}
+	}
+	if len(byID) != len(rows) {
+		return false
+	}
+	for _, r := range rows {
+		f := byID[r.T1.ID]
+		if f == nil || f.T2 != r.T2 {
+			return false
+		}
+	}
+	if !m.clusterPoolMatches() {
+		return false
+	}
+	for _, r := range rows {
+		f := byID[r.T1.ID]
+		f.unclusteredScore = f.Heat.Score
+		carryClusterFields(&f.Heat, *r.Heat)
+	}
+	return true
+}
+
+const clusterInputsChanged = "inputs changed, refresh to recompute"
+
+// Clear peer statistics together without repeating provider requests.
+func (m *Model) discardClusters() bool {
+	if m.clusterStatus != "done" {
+		return false
+	}
+	for i := range m.forks {
+		f := &m.forks[i]
+		if !f.RelationshipInvalidated {
+			f.Heat.Score = f.unclusteredScore
+			carryClusterFields(&f.Heat, heat.HeatResult{})
+		}
+	}
+	m.clusterStatus, m.clusterSkipReason = "skipped", clusterInputsChanged
+	return true
+}
+
+// Publish only results for the same list and still-current comparison.
 func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
+	if msg.listSeq != m.listSeq {
+		return m, waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)
+	}
 	switch {
 	case msg.Err != nil:
 		m.clusterStatus = "error"
@@ -258,12 +354,12 @@ func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 			m.clusterStatus = "skipped"
 			m.clusterSkipReason = msg.Skip.Message
 		}
+	case !m.applyClusterResults(msg.forks):
+		m.clusterStatus, m.clusterSkipReason = "skipped", clusterInputsChanged
 	default:
 		m.clusterStatus = "done"
 	}
-	// Re-sort so any score-influencing fields (none currently, but
-	// reserved) settle into a stable order.
-	m.reapplySort()
+	m.sortKeepingSelection()
 	// Re-arm the message pump so we continue to receive any later
 	// cluster-related messages.
 	return m, waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)

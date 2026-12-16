@@ -1034,7 +1034,7 @@ func TestGHProviderBatchCompare_SkipsInheritedBranches(t *testing.T) {
 	}},` + rl + `}}`
 	srv, docs := batchStub(t, phaseA, "")
 	p := NewGHProvider(newTestClientGQL(t, srv), AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 
 	created := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	fork := forge.T1Data{
@@ -1066,7 +1066,7 @@ func TestGHProviderBatchCompare_CachedBranchOnly(t *testing.T) {
 	}},` + rl + `}}`
 	srv, docs := batchStub(t, phaseA, phaseB)
 	p := NewGHProvider(newTestClientGQL(t, srv), AuthStatus{})
-	p.SetCompareBaseline("up", "stream", "main")
+	p.SetCompareBaseline("up", "stream", "main", "")
 	created := time.Now()
 	forks := []forge.T1Data{
 		{ID: "cached/repo", Owner: "cached", Name: "repo", DefaultBranch: "new-default", CreatedAt: created,

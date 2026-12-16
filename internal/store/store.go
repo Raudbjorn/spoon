@@ -73,11 +73,11 @@ type ForkRecord struct {
 	UpdatedAt                                        time.Time
 	// MergeCommits and MergeCommitTruncated mirror the corresponding
 	// derived T1 fields. Persisted on the forks row alongside the
-// relational merge_commit_history so the LIN column renders without a
-// recompute on the next run. LinearHistory itself is not stored here:
+	// relational merge_commit_history so the LIN column renders without a
+	// recompute on the next run. LinearHistory itself is not stored here:
 	// it is derived from MergeCommits (linear ⇔ MergeCommits == 0) on
-// read, and from the live provider sweep otherwise.
-	MergeCommits        int
+	// read, and from the live provider sweep otherwise.
+	MergeCommits         int
 	MergeCommitTruncated bool
 }
 
@@ -127,8 +127,15 @@ type Snapshot struct {
 	T2Invalidate *forge.T2Data
 }
 
+// Keep the last complete native listing separate from historical comparisons.
+type listingParent struct {
+	forge.ParentData
+	ListedForkIDs []string `json:"listedForkIDs"`
+}
+
 // RepoSnapshot is the read-side view of one upstream and its cached forks.
 type RepoSnapshot struct {
+	ListedForkIDs     []string
 	Parent            *forge.ParentData
 	ForksSyncedAt     time.Time
 	APIVersion        string
@@ -184,12 +191,7 @@ func (s *RepoSnapshot) ValidT2(t1 forge.T1Data) *forge.T2Data {
 		return nil
 	}
 	t2 := *cf.T2
-	if t2.ComparedBranch == "" {
-		t2.ComparedBranch = cf.T1.DefaultBranch
-		if t2.IsBranchWork {
-			t2.ComparedBranch = t2.ActiveBranch
-		}
-	}
+	t2.ComparedBranch = t2.EffectiveComparedBranch(cf.T1.DefaultBranch)
 	if !t2.IsBranchWork && t2.ComparedBranch != t1.DefaultBranch {
 		return nil
 	}
@@ -205,13 +207,13 @@ type CachedFork struct {
 	T2FetchedAt time.Time
 	Heat        float64
 
-	Tier        int
+	Tier int
 	// MergeCommits and MergeCommitTruncated are the linear-history
 	// scalars lifted from the forks row so the TUI can read the value
 	// with a column lookup rather than a t1_json unmarshal. Empty on
 	// a pre-v5 row; compare scripts that need an authoritative
 	// signal must read t1_json instead.
-	MergeCommits        int
+	MergeCommits         int
 	MergeCommitTruncated bool
 }
 
@@ -957,14 +959,63 @@ func (s *Store) UpsertSnapshots(ctx context.Context, snaps []Snapshot) error {
 	if len(snaps) == 0 {
 		return nil
 	}
+	repo := snaps[0].Repo
+	// A mixed batch has no single membership or parent to publish.
+	if repo.Parent != nil {
+		for _, snap := range snaps[1:] {
+			if snap.Repo != repo {
+				repo = RepoRecord{}
+				break
+			}
+		}
+	}
+	return s.UpsertForkListIfCurrent(ctx, repo, snaps, nil)
+}
+
+// UpsertForkListIfCurrent skips superseded lists after obtaining the write
+// lock. The optional predicate must not perform database operations.
+// An empty listing expires the old list without deleting cached comparisons.
+func (s *Store) UpsertForkListIfCurrent(ctx context.Context, repo RepoRecord, snaps []Snapshot, current func() bool) error {
 	tx, err := beginImmediate(ctx, s.db)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if current != nil && !current() {
+		return nil
+	}
+	if len(snaps) == 0 {
+		key := RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
+		if _, err := tx.ExecContext(ctx, `UPDATE repos SET forks_synced_at=''
+			WHERE repo_key=? AND api_version=? AND acquisition_method=? AND auth_scope_id=?`,
+			key, repo.APIVersion, repo.AcquisitionMethod, repo.AuthScopeID); err != nil {
+			return fmt.Errorf("expire empty fork listing: %w", err)
+		}
+	}
+	listed := len(snaps) > 0 && repo.Parent != nil && !repo.ForksSyncedAt.IsZero()
+	var ids []string
 	for _, snap := range snaps {
+		if listed {
+			if snap.T1 != nil && !snap.T1.IsRelated() {
+				ids = append(ids, snap.T1.ID)
+			}
+			// Write the parent and membership once for the whole batch.
+			snap.Repo.Parent, snap.Repo.ForksSyncedAt = nil, time.Time{}
+		}
 		if err := upsertSnapshotTx(ctx, tx, snap); err != nil {
 			return err
+		}
+	}
+	if listed {
+		sort.Strings(ids)
+		parentJSON, err := json.Marshal(listingParent{ParentData: *repo.Parent, ListedForkIDs: ids})
+		if err != nil {
+			return err
+		}
+		key := RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
+		if _, err = tx.ExecContext(ctx, `UPDATE repos SET parent_json=?, forks_synced_at=? WHERE repo_key=?`,
+			string(parentJSON), ts(repo.ForksSyncedAt), key); err != nil {
+			return fmt.Errorf("save fork listing: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1157,23 +1208,23 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 		}
 	}
 
-// Persist the relational merge_commit_history rows from the T1 vector. The
-// scalar MergeCommits count and the truncation flag ride into the forks row
-// via the upsert above; the per-commit parents vector rides here so
-// downstream tools can read it without parsing t1_json. A fork with no
-// vector (snap.T1 nil, or T1.MergeCommitHistory nil) means unknown and
-// must leave prior rows in place.
-if snap.T1 != nil && snap.T1.MergeCommitHistory != nil {
-	if _, err = tx.ExecContext(ctx, `DELETE FROM merge_commit_history WHERE fork_key=?`, forkKey); err != nil {
-		return fmt.Errorf("clear merge_commit_history: %w", err)
-	}
-	for i, p := range snap.T1.MergeCommitHistory {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO merge_commit_history(fork_key,idx,parents) VALUES(?,?,?)`,
-			forkKey, i, p); err != nil {
-			return fmt.Errorf("insert merge_commit_history: %w", err)
+	// Persist the relational merge_commit_history rows from the T1 vector. The
+	// scalar MergeCommits count and the truncation flag ride into the forks row
+	// via the upsert above; the per-commit parents vector rides here so
+	// downstream tools can read it without parsing t1_json. A fork with no
+	// vector (snap.T1 nil, or T1.MergeCommitHistory nil) means unknown and
+	// must leave prior rows in place.
+	if snap.T1 != nil && snap.T1.MergeCommitHistory != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM merge_commit_history WHERE fork_key=?`, forkKey); err != nil {
+			return fmt.Errorf("clear merge_commit_history: %w", err)
+		}
+		for i, p := range snap.T1.MergeCommitHistory {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO merge_commit_history(fork_key,idx,parents) VALUES(?,?,?)`,
+				forkKey, i, p); err != nil {
+				return fmt.Errorf("insert merge_commit_history: %w", err)
+			}
 		}
 	}
-}
 
 	if snap.Document.DocumentID != "" {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO documents(document_id,fork_key,content_hash,body,updated_at) VALUES(?,?,?,?,?)
@@ -1313,10 +1364,11 @@ func (s *Store) LoadRepoSnapshot(ctx context.Context, provider, host, owner, nam
 	}
 	snap := &RepoSnapshot{}
 	if parentJSON != "" {
-		snap.Parent = &forge.ParentData{}
-		if err := json.Unmarshal([]byte(parentJSON), snap.Parent); err != nil {
+		var parent listingParent
+		if err := json.Unmarshal([]byte(parentJSON), &parent); err != nil {
 			return nil, fmt.Errorf("decode parent for %s: %w", repoKey, err)
 		}
+		snap.Parent, snap.ListedForkIDs = &parent.ParentData, parent.ListedForkIDs
 	}
 	if syncedAt != "" {
 		snap.ForksSyncedAt, _ = time.Parse(time.RFC3339Nano, syncedAt)
@@ -1779,7 +1831,6 @@ func ValidateVector(values []float32, dim int) error {
 	}
 	return nil
 }
-
 
 // loadMergeCommitHistory reads the relational merge_commit_history table and
 // assigns each fork's parents-totalCount vector onto snap.Forks[i].T1.

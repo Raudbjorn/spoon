@@ -424,6 +424,26 @@ type T2Data struct {
 	PatchSkipReason      string
 }
 
+// CanReuseForParent checks the upstream side after the fork itself matched.
+// Gitea has no batch revalidation and computes behind against a pinned tip.
+func (t *T2Data) CanReuseForParent(provider Provider, parent *ParentData) bool {
+	if t == nil || provider != ProviderGitea {
+		return t != nil
+	}
+	return parent != nil && parent.HeadSHA != "" && t.UpstreamHeadSHA == parent.HeadSHA
+}
+
+// EffectiveComparedBranch fills in the implicit branch on older comparisons.
+func (t T2Data) EffectiveComparedBranch(defaultBranch string) string {
+	if t.ComparedBranch != "" {
+		return t.ComparedBranch
+	}
+	if t.IsBranchWork {
+		return t.ActiveBranch
+	}
+	return defaultBranch
+}
+
 // IsFilesTruncated reports whether Diffs is known or suspected to be
 // missing files. It is true when the provider explicitly capped the list
 // (FilesTruncated), or when Diffs still sits at the cap and no diff-fallback
@@ -535,7 +555,8 @@ type LinearHistoryProvider interface {
 // subsequent Compare is issued against a malformed upstream. Providers that do
 // not implement it remain valid Forge values.
 type CompareBaselineSetter interface {
-	SetCompareBaseline(owner, repo, defaultBranch string)
+	// headSHA is empty when the provider needs to resolve the branch tip.
+	SetCompareBaseline(owner, repo, defaultBranch, headSHA string)
 }
 
 // PathLastTouch is the upstream last-touch resolution for one path: the most
