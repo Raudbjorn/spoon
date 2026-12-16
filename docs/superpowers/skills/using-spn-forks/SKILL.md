@@ -78,6 +78,25 @@ In the same example, if `complete` is false, `units` is empty and
 Cannot determine whether this file contains a useful change.”
 Do not carry over either candidate from the complete example.
 
+## Atlas document
+
+When `spn forks list --help` shows `--view=atlas`, prefer that over dumping raw fork JSON. If the flag is absent, keep the v0 section above.
+
+```bash
+spn forks list owner/repo --view=atlas
+```
+
+Read `schema_version` first. Anything other than `atlas.v1` means stop and use v0. Do not guess fields.
+
+- Name a candidate only from its winning unit's paths, header anchors, and exports. Label the name as inferred.
+- Cite `independent_source_count` only after lineage dedup. A shared head is not a second implementation.
+- Report `drift_survival`, `mdg_invasiveness`, and `completeness_hygiene`. If `undecided` is set, do not invent a winner.
+- Mention a composite only when `replay_status` is `clean`. `conflicted`, `unrelated`, `unsupported-custom-driver`, and `error` are not drop-in PRs. `unavailable` means replay was not run.
+- `slice_containment: entangled_shared_glue` is not a self-contained patch. Point at `shared_glue_hunks`.
+- `applies_incompatible` is not a test pair, even if merge-tree is clean. Name the missing contract tokens.
+- Quote `patch_preview` only. If `patch_truncated` is set, say the patch is a prefix.
+- A gap in `unknown` is not a negative finding.
+
 ## CSV Mode
 
 ```bash
