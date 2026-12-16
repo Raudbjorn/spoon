@@ -397,9 +397,10 @@ equals upstream's. It is explicitly unstable, not a supported GitHub API,
 and reads no cookie; disable it with `--no-tree-commit-info`.
 
 On success, `spn forks list`, `spn repo` and `spn threads` keep
-their normal stdout format. When GitHub supplies complete rate headers,
-stderr ends with one JSON line per observed resource (`core`, `graphql` or
-`search`), in alphabetical order.
+their normal stdout format. When GitHub supplies complete rate headers
+on requests made after client setup, stderr ends with one JSON line per
+observed resource (`core`, `graphql` or `search`), in alphabetical order.
+The initial `/user` and `/rate_limit` authentication probes are excluded.
 
 ```json
 {"rate_limit":{"limit":5000,"remaining":4721,"reset":"2027-01-03T14:00:00Z","resource":"core"}}
@@ -409,7 +410,7 @@ Each line reflects one response from this command, with the latest reset
 time seen for that resource and the smallest remaining count for that
 window. In a multi-account pool, it describes just one account. No extra
 requests are made. A missing trailer means no complete headers were
-observed. A reported zero means the observed budget was exhausted.
+observed after setup. A reported zero means the observed budget was exhausted.
 
 Failures use a structured envelope on stderr.
 
