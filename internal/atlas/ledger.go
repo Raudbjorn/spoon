@@ -116,7 +116,7 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 	}
 	syn := Synthesize(units)
 	for _, cand := range syn.Candidates {
-		if err := write(candidateRecord(cand, idByUnit), "candidate"); err != nil {
+		if err := write(candidateRecord(cand, idByUnit, units), "candidate"); err != nil {
 			return err
 		}
 	}
@@ -436,7 +436,7 @@ func subsystem(ops []map[string]string) string {
 	}
 }
 
-func candidateRecord(c CandidateFeature, unitCluster map[string]string) map[string]any {
+func candidateRecord(c CandidateFeature, unitCluster map[string]string, units []ChangeUnit) map[string]any {
 	seen := map[string]bool{}
 	var clusters []string
 	for _, id := range c.UnitIDs {
@@ -457,7 +457,32 @@ func candidateRecord(c CandidateFeature, unitCluster map[string]string) map[stri
 		"cluster_ids":              clusters,
 		"unit_ids":                 c.UnitIDs,
 		"anchor":                   c.Anchor,
+		"similarity": map[string]any{
+			"basis":       "identifier_jaccard",
+			"min_jaccard": minJaccard(c.UnitIDs, units),
+		},
 	}
+}
+
+func minJaccard(ids []string, units []ChangeUnit) float64 {
+	by := map[string]string{}
+	for _, u := range units {
+		by[u.UnitID] = u.PatchPreview
+	}
+	min := 1.0
+	n := 0
+	for i := range ids {
+		for j := i + 1; j < len(ids); j++ {
+			n++
+			if s := Jaccard(by[ids[i]], by[ids[j]]); s < min {
+				min = s
+			}
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return min
 }
 
 func gapRecord(g Gap) map[string]any {
