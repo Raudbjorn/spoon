@@ -518,6 +518,9 @@ func restGet(ctx context.Context, rc *gogithub.Client, path, accept string) (*ht
 		return nil, err
 	}
 	resp, err := rc.BareDo(req)
+	if resp != nil && resp.Response != nil {
+		observeRateLimit(ctx, resp.Header)
+	}
 	if err != nil {
 		var accepted *gogithub.AcceptedError
 		if errors.As(err, &accepted) && resp != nil && resp.Response != nil {

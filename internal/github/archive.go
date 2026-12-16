@@ -44,6 +44,7 @@ func (c *Client) ArchiveLink(ctx context.Context, owner, repo, ref string) (*url
 		link, resp, err = rc.Repositories.GetArchiveLink(ctx, owner, repo, gogithub.Tarball,
 			&gogithub.RepositoryContentGetOptions{Ref: ref}, 0)
 		if resp != nil {
+			observeRateLimit(ctx, resp.Header)
 			c.updateRateLimitFor(b, resp.Response)
 		}
 		if err != nil {

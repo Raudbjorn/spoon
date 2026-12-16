@@ -53,34 +53,34 @@ func runThreadsWith(args []string, stdout, stderr io.Writer) int {
 	return runThreadsWithEffective(args, stdout, stderr, config.ResolveEffectiveConfig(nil, nil, config.EnvironmentSnapshot()))
 }
 
-func runThreadsWithEffective(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func dispatchThreads(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	if len(args) == 0 {
 		return agentio.NewError(agentio.CodeBadInput, "missing verb (list|next|reply|resolve|resolve-all|unresolve-all|apply-suggestion)", agentio.RemediationBadInput("threads", "")).Emit(stderr)
 	}
 	verb, rest := args[0], args[1:]
 	switch verb {
 	case "list":
-		return doThreadsList(rest, stdout, stderr, effective)
+		return doThreadsList(ctx, rest, stdout, stderr, effective)
 	case "next":
-		return doThreadsNext(rest, stdout, stderr, effective)
+		return doThreadsNext(ctx, rest, stdout, stderr, effective)
 	case "reply":
-		return doThreadsReply(rest, stdout, stderr, effective)
+		return doThreadsReply(ctx, rest, stdout, stderr, effective)
 	case "resolve":
-		return doThreadsResolve(rest, stdout, stderr, effective)
+		return doThreadsResolve(ctx, rest, stdout, stderr, effective)
 	case "resolve-all":
-		return doThreadsResolveAll(rest, stdout, stderr, effective)
+		return doThreadsResolveAll(ctx, rest, stdout, stderr, effective)
 	case "unresolve-all":
-		return doThreadsUnresolveAll(rest, stdout, stderr, effective)
+		return doThreadsUnresolveAll(ctx, rest, stdout, stderr, effective)
 	case "apply-suggestion":
-		return doThreadsApplySuggestion(rest, stdout, stderr, effective)
+		return doThreadsApplySuggestion(ctx, rest, stdout, stderr, effective)
 	case "list-prs":
-		return doThreadsListPRs(rest, stdout, stderr, effective)
+		return doThreadsListPRs(ctx, rest, stdout, stderr, effective)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("threads", "")).Emit(stderr)
 	}
 }
 
-func doThreadsList(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsList(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef string
 	var filterRaw string
 	allFlag := false
@@ -163,7 +163,7 @@ func doThreadsList(args []string, stdout, stderr io.Writer, effective config.Eff
 	if showCode > 0 {
 		listOpts.Fetcher = contentFetcherFor(api)
 	}
-	_, threads, opErr := threadsops.ListWithOptions(context.Background(), api, owner, repo, number, listOpts)
+	_, threads, opErr := threadsops.ListWithOptions(ctx, api, owner, repo, number, listOpts)
 	if opErr != nil {
 		return translateOpErr(opErr, stderr)
 	}
@@ -222,7 +222,7 @@ func remediationFilterBadInput() string {
 	return "Valid --filter values: " + threadsops.ValidFilterModesCSV() + ". Default is `unresolved`."
 }
 
-func doThreadsNext(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsNext(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef string
 	showCode := 0
 	verbose := false
@@ -271,7 +271,7 @@ func doThreadsNext(args []string, stdout, stderr io.Writer, effective config.Eff
 	if showCode > 0 {
 		nextOpts.Fetcher = contentFetcherFor(api)
 	}
-	_, t, opErr := threadsops.NextWithOptions(context.Background(), api, owner, repo, number, nextOpts)
+	_, t, opErr := threadsops.NextWithOptions(ctx, api, owner, repo, number, nextOpts)
 	if opErr != nil {
 		return translateOpErr(opErr, stderr)
 	}
@@ -302,7 +302,7 @@ func resolvePRRef(prRef, noun, verb string, stderr io.Writer) (owner, repo strin
 	return o, r, n, 0, true
 }
 
-func doThreadsReply(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsReply(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef, threadID, body, bodyFile, suggest, suggestFile, intro string
 	suggestSet := false
 	suggestFileSet := false
@@ -397,7 +397,7 @@ func doThreadsReply(args []string, stdout, stderr io.Writer, effective config.Ef
 	if authErr != nil {
 		return emitDataError(stderr, authErr)
 	}
-	comment, opErr := threadsops.Reply(context.Background(), api, threadID, body)
+	comment, opErr := threadsops.Reply(ctx, api, threadID, body)
 	if opErr != nil {
 		return translateOpErr(opErr, stderr)
 	}
@@ -407,7 +407,7 @@ func doThreadsReply(args []string, stdout, stderr io.Writer, effective config.Ef
 	return 0
 }
 
-func doThreadsResolve(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsResolve(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef, threadID, body, bodyFile string
 	dryRun := false
 	showCode := 0
@@ -478,7 +478,7 @@ func doThreadsResolve(args []string, stdout, stderr io.Writer, effective config.
 	if authErr != nil {
 		return emitDataError(stderr, authErr)
 	}
-	t, _, opErr := threadsops.ResolveWithOptions(context.Background(), api, owner, repo, number, threadID, body, threadsops.ResolveOptions{DryRun: dryRun})
+	t, _, opErr := threadsops.ResolveWithOptions(ctx, api, owner, repo, number, threadID, body, threadsops.ResolveOptions{DryRun: dryRun})
 	if opErr != nil {
 		return translateResolveErr(opErr, prRef, threadID, stderr)
 	}
@@ -489,9 +489,9 @@ func doThreadsResolve(args []string, stdout, stderr io.Writer, effective config.
 			// We need the PR head SHA — refetch the status. Cheap relative to
 			// the resolve mutation that just ran. ThreadStateAll is explicit:
 			// we only want PR metadata here, not a filtered thread set.
-			status, _, ferr := api.FetchPR(context.Background(), owner, repo, number, gh.ThreadStateAll)
+			status, _, ferr := api.FetchPR(ctx, owner, repo, number, gh.ThreadStateAll)
 			if ferr == nil {
-				if cc, _ := threadsops.FetchCodeContext(context.Background(), fetcher, status.HeadSHA, owner, repo, *t, showCode); cc != nil {
+				if cc, _ := threadsops.FetchCodeContext(ctx, fetcher, status.HeadSHA, owner, repo, *t, showCode); cc != nil {
 					t.CodeContext = cc
 				}
 			}
@@ -506,7 +506,7 @@ func doThreadsResolve(args []string, stdout, stderr io.Writer, effective config.
 	return 0
 }
 
-func doThreadsResolveAll(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsResolveAll(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef string
 	outdatedOnly := false
 	dryRun := false
@@ -537,7 +537,7 @@ func doThreadsResolveAll(args []string, stdout, stderr io.Writer, effective conf
 	if authErr != nil {
 		return emitDataError(stderr, authErr)
 	}
-	res, opErr := threadsops.ResolveAllWithOptions(context.Background(), api, owner, repo, number, threadsops.ResolveAllOptions{
+	res, opErr := threadsops.ResolveAllWithOptions(ctx, api, owner, repo, number, threadsops.ResolveAllOptions{
 		SkipHumanThreads: true,
 		OutdatedOnly:     outdatedOnly,
 		DryRun:           dryRun,
@@ -551,7 +551,7 @@ func doThreadsResolveAll(args []string, stdout, stderr io.Writer, effective conf
 	return 0
 }
 
-func doThreadsUnresolveAll(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsUnresolveAll(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef string
 	dryRun := false
 	for i := 0; i < len(args); i++ {
@@ -579,7 +579,7 @@ func doThreadsUnresolveAll(args []string, stdout, stderr io.Writer, effective co
 	if authErr != nil {
 		return emitDataError(stderr, authErr)
 	}
-	res, opErr := threadsops.UnresolveAllWithOptions(context.Background(), api, owner, repo, number, threadsops.UnresolveAllOptions{DryRun: dryRun})
+	res, opErr := threadsops.UnresolveAllWithOptions(ctx, api, owner, repo, number, threadsops.UnresolveAllOptions{DryRun: dryRun})
 	if opErr != nil {
 		return translateOpErr(opErr, stderr)
 	}
@@ -603,7 +603,7 @@ func doThreadsUnresolveAll(args []string, stdout, stderr io.Writer, effective co
 //     or the file doesn't exist on disk.
 //   - policy_violation: thread is outdated and --force not given.
 //   - internal: read/write failure.
-func doThreadsApplySuggestion(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsApplySuggestion(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var prRef, threadID, repoRoot string
 	idx := 0
 	dryRun := false
@@ -654,7 +654,7 @@ func doThreadsApplySuggestion(args []string, stdout, stderr io.Writer, effective
 	if authErr != nil {
 		return emitDataError(stderr, authErr)
 	}
-	status, threads, opErr := threadsops.List(context.Background(), api, owner, repo, number, true)
+	status, threads, opErr := threadsops.List(ctx, api, owner, repo, number, true)
 	if opErr != nil {
 		return translateOpErr(opErr, stderr)
 	}
@@ -675,7 +675,7 @@ func doThreadsApplySuggestion(args []string, stdout, stderr io.Writer, effective
 	if idx >= len(sugs) {
 		return agentio.NewError(agentio.CodeBadInput, "suggestion index out of range", agentio.RemediationBadInput("threads", "apply-suggestion")).Emit(stderr)
 	}
-	res, applyErr := threadsops.ApplySuggestion(context.Background(), *target, sugs[idx], threadsops.ApplyOptions{
+	res, applyErr := threadsops.ApplySuggestion(ctx, *target, sugs[idx], threadsops.ApplyOptions{
 		RepoRoot:  repoRoot,
 		DryRun:    dryRun,
 		Force:     force,
@@ -778,7 +778,7 @@ func translateOpErr(op *threadsops.OpError, stderr io.Writer) int {
 	return emitDataError(stderr, e)
 }
 
-func doThreadsListPRs(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doThreadsListPRs(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	var repo string
 	limit := 0
 	state := "open"
@@ -829,7 +829,7 @@ func doThreadsListPRs(args []string, stdout, stderr io.Writer, effective config.
 	if !ok {
 		return agentio.NewError(agentio.CodeInternal, "list-prs requires a *github.Client API", agentio.RemediationInternal()).Emit(stderr)
 	}
-	prs, err := listPRsFn(context.Background(), client, owner, name, limit)
+	prs, err := listPRsFn(ctx, client, owner, name, limit)
 	if err != nil {
 		var rl *gh.RateLimitError
 		if errors.As(err, &rl) {
@@ -847,4 +847,10 @@ func doThreadsListPRs(args []string, stdout, stderr io.Writer, effective config.
 		return agentio.NewError(agentio.CodeInternal, "encode output: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
 	}
 	return 0
+}
+
+func runThreadsWithEffective(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+	return withRateLimitTrailer(stderr, func(ctx context.Context) int {
+		return dispatchThreads(ctx, args, stdout, stderr, effective)
+	})
 }
