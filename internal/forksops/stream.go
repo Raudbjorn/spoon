@@ -175,6 +175,9 @@ type Options struct {
 	// do not use Stream() can still observe it.
 	Report *forge.AcquisitionReport
 
+	// Parent receives the resolved baseline before Stream returns, even for an empty listing.
+	Parent *forge.ParentData
+
 	// NoBatchCompare disables the pre-dispatch GraphQL divergence batch
 	// (see batchcompare.go) even when the provider supports it, forcing
 	// every eligible fork through the per-fork REST Compare path as before
@@ -480,6 +483,9 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		}
 		return nil, fmt.Errorf("fetch parent: %w", err)
 	}
+	if opts.Parent != nil {
+		*opts.Parent = parent
+	}
 	// Bounded whole-network dispatch: use ListForksBounded when scope is "all"
 	// and the provider implements it; fall back to ListForks for all other cases.
 	var t1ch <-chan forge.ForkMsg
@@ -533,6 +539,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 
 		var t1Forks []forge.T1Data
 		var providerReport *forge.AcquisitionReport
+		listingFailed := false
 	drain:
 		for {
 			select {
@@ -541,6 +548,9 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 			case msg, ok := <-t1ch:
 				if !ok {
 					break drain
+				}
+				if msg.Err != nil {
+					listingFailed = true
 				}
 				if msg.Report != nil {
 					// Terminal acquisition metadata: capture the last one
@@ -564,6 +574,10 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		// draining the ForkMsg channel itself.
 		if opts.Report != nil && providerReport != nil {
 			*opts.Report = *providerReport
+		}
+		// Some providers close the channel after an error without a terminal report.
+		if opts.Report != nil && listingFailed && opts.Report.Error == "" {
+			opts.Report.Error = "incomplete fork listing"
 		}
 
 		now := time.Now()
