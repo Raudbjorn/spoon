@@ -47,7 +47,8 @@ func comparisonFingerprint(host string, candidates []EnrichedFork) string {
 		fmt.Fprintf(h, "fork %q %q %q %q\n", f.T1.ID, f.T1.DefaultBranch, f.T1.DefaultTipSHA, f.T1.Language)
 		if t := f.T2; t != nil {
 			fmt.Fprintf(h, "compare %t %q %q %q %q %q %q %q %d %d %d\n", t.Performed, t.BaselineRepo, t.BaselineBranch,
-				t.UpstreamHeadSHA, t.ComparedBranch, t.ActiveBranch, t.BaseSHA, t.HeadSHA, t.AheadCount, t.BehindCount, t.MNA)
+				t.UpstreamHeadSHA, t.EffectiveComparedBranch(f.T1.DefaultBranch), t.ActiveBranch, t.BaseSHA, t.HeadSHA,
+				t.AheadCount, t.BehindCount, t.MNA)
 			for _, d := range t.Diffs {
 				fmt.Fprintf(h, "file %q %q %d %d %x\n", d.Path, d.PreviousPath, d.Additions, d.Deletions, sha256.Sum256([]byte(d.Patch)))
 			}

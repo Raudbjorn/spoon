@@ -424,6 +424,17 @@ type T2Data struct {
 	PatchSkipReason      string
 }
 
+// EffectiveComparedBranch fills in the implicit branch on older comparisons.
+func (t T2Data) EffectiveComparedBranch(defaultBranch string) string {
+	if t.ComparedBranch != "" {
+		return t.ComparedBranch
+	}
+	if t.IsBranchWork {
+		return t.ActiveBranch
+	}
+	return defaultBranch
+}
+
 // IsFilesTruncated reports whether Diffs is known or suspected to be
 // missing files. It is true when the provider explicitly capped the list
 // (FilesTruncated), or when Diffs still sits at the cap and no diff-fallback

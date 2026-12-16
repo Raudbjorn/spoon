@@ -73,11 +73,11 @@ type ForkRecord struct {
 	UpdatedAt                                        time.Time
 	// MergeCommits and MergeCommitTruncated mirror the corresponding
 	// derived T1 fields. Persisted on the forks row alongside the
-// relational merge_commit_history so the LIN column renders without a
-// recompute on the next run. LinearHistory itself is not stored here:
+	// relational merge_commit_history so the LIN column renders without a
+	// recompute on the next run. LinearHistory itself is not stored here:
 	// it is derived from MergeCommits (linear ⇔ MergeCommits == 0) on
-// read, and from the live provider sweep otherwise.
-	MergeCommits        int
+	// read, and from the live provider sweep otherwise.
+	MergeCommits         int
 	MergeCommitTruncated bool
 }
 
@@ -184,12 +184,7 @@ func (s *RepoSnapshot) ValidT2(t1 forge.T1Data) *forge.T2Data {
 		return nil
 	}
 	t2 := *cf.T2
-	if t2.ComparedBranch == "" {
-		t2.ComparedBranch = cf.T1.DefaultBranch
-		if t2.IsBranchWork {
-			t2.ComparedBranch = t2.ActiveBranch
-		}
-	}
+	t2.ComparedBranch = t2.EffectiveComparedBranch(cf.T1.DefaultBranch)
 	if !t2.IsBranchWork && t2.ComparedBranch != t1.DefaultBranch {
 		return nil
 	}
@@ -205,13 +200,13 @@ type CachedFork struct {
 	T2FetchedAt time.Time
 	Heat        float64
 
-	Tier        int
+	Tier int
 	// MergeCommits and MergeCommitTruncated are the linear-history
 	// scalars lifted from the forks row so the TUI can read the value
 	// with a column lookup rather than a t1_json unmarshal. Empty on
 	// a pre-v5 row; compare scripts that need an authoritative
 	// signal must read t1_json instead.
-	MergeCommits        int
+	MergeCommits         int
 	MergeCommitTruncated bool
 }
 
@@ -1157,23 +1152,23 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 		}
 	}
 
-// Persist the relational merge_commit_history rows from the T1 vector. The
-// scalar MergeCommits count and the truncation flag ride into the forks row
-// via the upsert above; the per-commit parents vector rides here so
-// downstream tools can read it without parsing t1_json. A fork with no
-// vector (snap.T1 nil, or T1.MergeCommitHistory nil) means unknown and
-// must leave prior rows in place.
-if snap.T1 != nil && snap.T1.MergeCommitHistory != nil {
-	if _, err = tx.ExecContext(ctx, `DELETE FROM merge_commit_history WHERE fork_key=?`, forkKey); err != nil {
-		return fmt.Errorf("clear merge_commit_history: %w", err)
-	}
-	for i, p := range snap.T1.MergeCommitHistory {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO merge_commit_history(fork_key,idx,parents) VALUES(?,?,?)`,
-			forkKey, i, p); err != nil {
-			return fmt.Errorf("insert merge_commit_history: %w", err)
+	// Persist the relational merge_commit_history rows from the T1 vector. The
+	// scalar MergeCommits count and the truncation flag ride into the forks row
+	// via the upsert above; the per-commit parents vector rides here so
+	// downstream tools can read it without parsing t1_json. A fork with no
+	// vector (snap.T1 nil, or T1.MergeCommitHistory nil) means unknown and
+	// must leave prior rows in place.
+	if snap.T1 != nil && snap.T1.MergeCommitHistory != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM merge_commit_history WHERE fork_key=?`, forkKey); err != nil {
+			return fmt.Errorf("clear merge_commit_history: %w", err)
+		}
+		for i, p := range snap.T1.MergeCommitHistory {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO merge_commit_history(fork_key,idx,parents) VALUES(?,?,?)`,
+				forkKey, i, p); err != nil {
+				return fmt.Errorf("insert merge_commit_history: %w", err)
+			}
 		}
 	}
-}
 
 	if snap.Document.DocumentID != "" {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO documents(document_id,fork_key,content_hash,body,updated_at) VALUES(?,?,?,?,?)
@@ -1779,7 +1774,6 @@ func ValidateVector(values []float32, dim int) error {
 	}
 	return nil
 }
-
 
 // loadMergeCommitHistory reads the relational merge_commit_history table and
 // assigns each fork's parents-totalCount vector onto snap.Forks[i].T1.
