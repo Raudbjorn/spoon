@@ -57,9 +57,13 @@ no tags and a blob filter, then fetched 28 distinct required blobs in two
 batches. Local packs occupied about 4 MiB total. Replay disables lazy fetch
 and uses no forge APIs.
 
-From this directory run the following offline commands.
+From this directory, set `upstreams` to the absolute path of the parent
+directory containing the two prepared repositories. Replace the example
+path below before running the offline replay.
 
 ```sh
+upstreams=/path/to/prepared/repositories
+test -d "$upstreams/go-github" && test -d "$upstreams/hyparquet" || exit 1
 python3 -m unittest test_drift test_hotspots test_prevalence
 python3 drift.py "$upstreams" --budget 24
 ```
