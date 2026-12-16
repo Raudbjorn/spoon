@@ -43,7 +43,7 @@ func (p *Provider) Compare(ctx context.Context, fork forge.T1Data, branch string
 	}
 	if len(commits) == 0 {
 		// A real comparison that found nothing, unlike an unreachable fork.
-		return forge.T2Data{Performed: true}, nil
+		return forge.T2Data{Performed: true, UpstreamHeadSHA: srcTip}, nil
 	}
 
 	// 1. Merge-base walk.
@@ -76,6 +76,7 @@ func (p *Provider) Compare(ctx context.Context, fork forge.T1Data, branch string
 	}
 
 	t2 := forge.T2Data{
+		UpstreamHeadSHA:    srcTip,
 		Performed:          true,
 		AheadCount:         len(aheadCommits),
 		FeatureCommitRatio: featureCommitRatio(aheadCommits),

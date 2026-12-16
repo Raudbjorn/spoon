@@ -424,6 +424,15 @@ type T2Data struct {
 	PatchSkipReason      string
 }
 
+// CanReuseForParent checks the upstream side after the fork itself matched.
+// Gitea has no batch revalidation and computes behind against a pinned tip.
+func (t *T2Data) CanReuseForParent(provider Provider, parent *ParentData) bool {
+	if t == nil || provider != ProviderGitea {
+		return t != nil
+	}
+	return parent != nil && parent.HeadSHA != "" && t.UpstreamHeadSHA == parent.HeadSHA
+}
+
 // EffectiveComparedBranch fills in the implicit branch on older comparisons.
 func (t T2Data) EffectiveComparedBranch(defaultBranch string) string {
 	if t.ComparedBranch != "" {

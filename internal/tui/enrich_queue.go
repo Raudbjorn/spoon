@@ -192,7 +192,7 @@ func batchDivergenceCmd(ctx context.Context, bp forge.BatchCompareProvider, orde
 func (m *Model) queuedCompareCmd(q *enrichQueue) tea.Cmd {
 	provider := m.provider
 	refresh := m.refresh
-	cached := m.cached
+	cached, kind, parent := m.cached, m.auth.Provider, m.parent
 	ctx := m.enrichCtx
 	sem := m.enrichSem
 	ceiling := m.tierCeiling
@@ -228,7 +228,7 @@ func (m *Model) queuedCompareCmd(q *enrichQueue) tea.Cmd {
 		}
 
 		if !refresh && !e.skipCache {
-			if t2 := cached.ValidT2(f); t2 != nil {
+			if t2 := cached.ValidT2(f); t2.CanReuseForParent(kind, parent) {
 				return tier2ResultMsg{ctx: ctx, forkID: f.ID, t2: *t2, fromCache: true}
 			}
 		}

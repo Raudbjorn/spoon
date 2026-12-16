@@ -154,3 +154,28 @@ func TestRestoreCompareBaselineDropsPendingTip(t *testing.T) {
 		t.Fatalf("baseline %s/%s at %s: %v", owner, repo, tip, err)
 	}
 }
+
+func TestCompareRecordsUpstreamTip(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/fork/repo/commits":
+			_, _ = w.Write([]byte(`[{"sha":"base"}]`))
+		case "/api/v1/repos/up/repo/git/commits/base":
+			w.WriteHeader(http.StatusOK)
+		case "/api/v1/repos/up/repo/compare/base...tip":
+			_, _ = w.Write([]byte(`{"total_commits":4}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(strings.TrimPrefix(server.URL, "http://"), "")
+	client.scheme = "http"
+	p := &Provider{client: client}
+	p.SetCompareBaseline("up", "repo", "main", "tip")
+	got, err := p.Compare(t.Context(), forge.T1Data{ID: "fork/repo", DefaultBranch: "main"}, "")
+	if err != nil || got.BehindCount != 4 || got.UpstreamHeadSHA != "tip" {
+		t.Fatalf("behind=%d upstream=%q err=%v", got.BehindCount, got.UpstreamHeadSHA, err)
+	}
+}

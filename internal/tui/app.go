@@ -773,7 +773,7 @@ func (m *Model) applyCachedCompares(snap *store.RepoSnapshot) {
 	}
 	for i := range m.forks {
 		t2 := snap.ValidT2(m.forks[i].Fork)
-		if t2 == nil {
+		if !t2.CanReuseForParent(m.auth.Provider, m.parent) {
 			continue
 		}
 		m.forks[i].T2 = t2

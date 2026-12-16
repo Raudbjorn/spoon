@@ -378,3 +378,26 @@ func TestSuccessfulEmptyListRetiresPendingAndStoredListings(t *testing.T) {
 		t.Fatalf("empty list should expire the old listing and retain historical rows: %v", err)
 	}
 }
+
+func TestGiteaCachedComparisonsRequireInstalledTip(t *testing.T) {
+	for _, tc := range []struct {
+		live, cached string
+		reuse        bool
+	}{{"new", "old", false}, {"new", "", false}, {"", "", false}, {"new", "new", true}} {
+		m := refreshModel(t)
+		m.auth.Provider = forge.ProviderGitea
+		m.parent.HeadSHA = tc.live
+		m.setMaxTier(1)
+		m.provider = &tierFakeForge{headroom: 1, failIfCalled: t}
+		m.enrichCtx, m.enrichSem = t.Context(), make(chan struct{}, 1)
+		m.forks = m.forks[:1]
+		f := m.forks[0].Fork
+		m.cached = tierCachedSnapshot(t, f)
+		m.cached.Fork(f.ID).T2.UpstreamHeadSHA = tc.cached
+		m.applyCachedCompares(m.cached)
+		msg := compareOneForTest(m, f).(tier2ResultMsg)
+		if (m.forks[0].T2 != nil) != tc.reuse || msg.fromCache != tc.reuse {
+			t.Errorf("parent=%q cached=%q displayed=%v queued=%v", tc.live, tc.cached, m.forks[0].T2 != nil, msg.fromCache)
+		}
+	}
+}
