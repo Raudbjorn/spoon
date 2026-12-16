@@ -339,7 +339,12 @@ func TestRelatedInvalidationChecksAllCaseAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := s.SearchRows(t.Context(), "fixture", "up", "repo")
-	if err != nil || len(rows) != 2 || rows[0].Fork != "OTHER/copy" || rows[1].Fork != "other/COPY" {
+	// Search ordering is independent of which witnesses survived.
+	searchable := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		searchable[row.Fork] = true
+	}
+	if err != nil || len(rows) != 2 || !searchable["OTHER/copy"] || !searchable["other/COPY"] {
 		t.Fatalf("expected only the newer and different witnesses in search, got %+v (%v)", rows, err)
 	}
 	var count, kept int
