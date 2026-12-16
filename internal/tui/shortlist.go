@@ -37,10 +37,14 @@ const pscoreSortCol = "pscore"
 // every resort as a change. Empty tables leave the report nil. Rows beyond
 // forksops.RankPoolCap keep Rank nil and render "-".
 func (m *Model) recomputeShortlist() {
-	ids := make([]string, len(m.forks))
+	ids := make([]string, 0, len(m.forks))
 	heat := make(map[string][2]float64, len(m.forks))
 	for i, sf := range m.forks {
-		ids[i] = sf.Fork.ID
+		if sf.RelationshipInvalidated {
+			m.forks[i].Rank = nil
+			continue
+		}
+		ids = append(ids, sf.Fork.ID)
 		heat[sf.Fork.ID] = [2]float64{sf.Heat.Score, sf.Heat.Confidence}
 	}
 	sort.Strings(ids)
@@ -55,13 +59,15 @@ func (m *Model) recomputeShortlist() {
 	}
 	m.shortlistHash = sig
 
-	if len(m.forks) == 0 {
+	if len(ids) == 0 {
 		m.shortlist = nil
 		return
 	}
-	pool := make([]forksops.Result, len(m.forks))
-	for i, sf := range m.forks {
-		pool[i] = forksops.Result{Fork: sf.Fork, Heat: sf.Heat}
+	pool := make([]forksops.Result, 0, len(ids))
+	for _, sf := range m.forks {
+		if !sf.RelationshipInvalidated {
+			pool = append(pool, forksops.Result{Fork: sf.Fork, Heat: sf.Heat})
+		}
 	}
 	ranked, report := forksops.RankResults(pool, forksops.Options{ShortlistN: shortlistK, RankKeepAll: true})
 	byID := make(map[string]*forksops.RankStats, len(ranked))

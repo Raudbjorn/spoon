@@ -20,6 +20,9 @@ import (
 // unconditionally would re-sweep every inert mirror on every run, which is
 // most of a typical fork network.
 func needsBranchSweep(f forge.T1Data) bool {
+	if f.IsRelated() {
+		return false
+	}
 	count := f.DivergentBranches
 	return count == nil || (*count > 0 && f.BranchFingerprint == "")
 }

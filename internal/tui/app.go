@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -48,11 +49,14 @@ const (
 
 // ScoredFork holds a fork with its computed heat score.
 type ScoredFork struct {
-	Fork      forge.T1Data
-	Heat      heat.HeatResult
-	T2        *forge.T2Data
-	Marked    bool
-	Enriching bool
+	ComparisonUnavailable   string
+	RelationshipInvalidated bool
+	RelationshipCheckedAt   time.Time
+	Fork                    forge.T1Data
+	Heat                    heat.HeatResult
+	T2                      *forge.T2Data
+	Marked                  bool
+	Enriching               bool
 
 	// statID is the fork's key in the scorer's percentile table. Assigned at
 	// initial scoring; stable across re-sorts of m.forks.
@@ -527,6 +531,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleBatchDivergence(msg)
 
 	case patchResultMsg:
+		// The cursor can move while Git is checking the witness. A failed
+		// witness is still authoritative for that proof, even if its patch
+		// body is obsolete. Never apply it to a subsequently refreshed proof.
+		if msg.err == nil && msg.t2.RelationshipInvalidated {
+			for i, f := range m.forks {
+				if f.Fork.ID != msg.forkID || !f.Fork.IsRelated() || (msg.witness != nil && *f.Fork.Relationship != *msg.witness) {
+					continue
+				}
+				m.invalidateRelated(i, msg.t2)
+				m.recomputeShortlist()
+				break
+			}
+		}
 		// Only the most recent fetch may clear the loading flag or apply a
 		// body: an older request (same fork or not) resolving after a newer
 		// one must not hide the newer request's loading state or overwrite
@@ -538,8 +555,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cursor < 0 || m.cursor >= len(m.forks) || m.forks[m.cursor].Fork.ID != msg.forkID {
 			return m, nil
 		}
+		if current := m.forks[m.cursor].Fork.Relationship; msg.witness != nil && (current == nil || *current != *msg.witness) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.patchBody = "Patch fetch failed: " + msg.err.Error()
+		} else if m.forks[m.cursor].Fork.IsRelated() && !msg.t2.Performed {
+			m.patchBody = "Patch unavailable: " + msg.t2.UnavailableReason
 		} else {
 			m.patchBody = renderPatch(m.themeContext(), msg.t2, m.pathFilter, maxPatchChars)
 		}
@@ -634,6 +656,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleCachedLoad(msg cachedLoadMsg) (tea.Model, tea.Cmd) {
+	// Cached related rows are historical evidence, never this run's membership.
+	native := make([]forge.T1Data, 0, len(msg.forks))
+	for _, fork := range msg.forks {
+		if !fork.IsRelated() {
+			native = append(native, fork)
+		}
+	}
+	msg.forks = native
 	m.parent = &msg.parent
 	m.cached = msg.snap
 	m.loading = false
@@ -721,6 +751,9 @@ func (m *Model) handleParentFetched(msg parentFetchedMsg) (tea.Model, tea.Cmd) {
 	m.parent = &msg.parent
 	m.cached = msg.snap
 	m.loadMsg = fmt.Sprintf("Fetching forks of %s...", m.parent.FullName)
+	if relatedDiscoveryEnabled(m.provider) {
+		m.loadMsg = fmt.Sprintf("Fetching forks and discovering related repositories for %s...", m.parent.FullName)
+	}
 	return m, m.fetchForks()
 }
 
@@ -798,6 +831,16 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
+	f := &m.forks[i]
+	f.RelationshipInvalidated, f.RelationshipCheckedAt = true, t2.RelationshipCheckedAt
+	f.ComparisonUnavailable = t2.UnavailableReason
+	f.T2, f.Enriched, f.Enriching = nil, false, false
+	m.recomputeT2Score(i)
+	m.acquisition.MarkRelatedChanged(f.Fork.ID, t2.UnavailableReason, t2.RelationshipCheckedAt)
+	m.persistCompare(i, nil)
+}
+
 func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 	if len(m.pendingUpdates) == 0 {
 		if m.enriching {
@@ -806,6 +849,7 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	coverageDirty := false
+	shortlistDirty := false
 	// Captured before any row is dropped below, so the cursor stays on the
 	// same fork rather than the same index.
 	var selectedID string
@@ -866,14 +910,25 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 				// score or persist. Leaving T2 nil renders AHEAD/BEHIND as
 				// "-" and keeps the T1 heat, rather than reporting the fork
 				// as verified-stagnant and hard-zeroing it via no_ahead.
+				if m.forks[i].RelationshipInvalidated {
+					break // A pending result cannot restore a witness invalidated by a patch refresh.
+				}
 				if !t2.Performed {
 					m.forks[i].Enriching = false
+					m.forks[i].ComparisonUnavailable = t2.UnavailableReason
+					if t2.RelationshipInvalidated {
+						m.invalidateRelated(i, t2)
+						shortlistDirty = true
+					} else if m.forks[i].Fork.IsRelated() {
+						m.persistCompare(i, nil)
+					}
 					break
 				}
 
 				m.forks[i].T2 = &t2
 				m.forks[i].Enriching = false
 				m.forks[i].Enriched = true
+				m.forks[i].ComparisonUnavailable = ""
 
 				m.recomputeT2Score(i)
 
@@ -905,6 +960,10 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 		// and friends); zero it so they can be collected.
 		clear(m.forks[len(kept):])
 		m.forks = kept
+	}
+
+	if shortlistDirty {
+		m.recomputeShortlist()
 	}
 
 	// Re-group after each settled batch: T2 landing can sharpen a fork's key
@@ -1136,6 +1195,11 @@ func (m *Model) handleTableKey(key string) (tea.Model, tea.Cmd) {
 			m.view = viewDetail
 		}
 	case keymap.NewRepository:
+		if explicitRelatedReposEnabled(m.provider) {
+			m.errMsg = "Start a new invocation to change upstream with --related-repo"
+			m.errMsgTime = time.Now()
+			return m, nil
+		}
 		m.view = viewInput
 	case keymap.Filter:
 		m.filterInput = m.filter
@@ -1368,7 +1432,7 @@ func (m *Model) startFetch() tea.Cmd {
 			snap, _ = db.LoadRepoSnapshotExact(context.Background(), storeProvider, storeHost, owner, name,
 				m.auth.APIVersion, m.auth.AuthMode, m.auth.AuthScopeID)
 		}
-		if snap != nil && snap.Parent != nil && len(snap.Forks) > 0 && time.Since(snap.ForksSyncedAt) < forkListTTL {
+		if !relatedReposEnabled(provider) && snap != nil && snap.Parent != nil && len(snap.Forks) > 0 && time.Since(snap.ForksSyncedAt) < forkListTTL {
 			// This path returns without calling provider.Parent, which is
 			// what normally latches the upstream baseline onto the provider.
 			// Restore it from the snapshot, or every Compare below is issued
@@ -1389,7 +1453,9 @@ func (m *Model) startFetch() tea.Cmd {
 			}
 			forks := make([]forge.T1Data, 0, len(snap.Forks))
 			for _, cf := range snap.Forks {
-				forks = append(forks, cf.T1)
+				if !cf.T1.IsRelated() {
+					forks = append(forks, cf.T1)
+				}
 			}
 			return cachedLoadMsg{
 				parent: *snap.Parent,
@@ -1458,6 +1524,15 @@ func (m *Model) persistForkList() tea.Cmd {
 	snaps := make([]store.Snapshot, 0, len(m.forks))
 	for i := range m.forks {
 		f := &m.forks[i]
+		if f.RelationshipInvalidated {
+			continue
+		}
+		// A concurrent initial-list write must not resurrect relationship
+		// evidence after the local compare has invalidated its witness.
+		// Related T2 runs persist on completion in persistCompare instead.
+		if f.Fork.IsRelated() && m.maxTier() >= 2 {
+			continue
+		}
 		snap := store.SnapshotFromForge(repo, f.Fork, nil, f.Heat.Score, f.Heat.Tier, now)
 		attachDocument(&snap, f)
 		snaps = append(snaps, snap)
@@ -1482,6 +1557,12 @@ func (m *Model) persistCompare(i int, cached *forge.T2Data) {
 		return
 	}
 	f := &m.forks[i]
+	if f.RelationshipInvalidated {
+		if err := m.db.InvalidateRelated(context.Background(), repo.Provider, repo.Host, repo.Owner, repo.Name, f.Fork.Owner+"/"+f.Fork.Name, f.RelationshipCheckedAt, f.Fork.Relationship); err != nil {
+			m.errMsg = "invalidate related repository: " + err.Error()
+		}
+		return
+	}
 	snap := store.SnapshotFromForge(repo, f.Fork, f.T2, f.Heat.Score, f.Heat.Tier, time.Now().UTC())
 	if cached != nil {
 		snap.T2Present = false
@@ -1504,12 +1585,18 @@ func (m *Model) persistCompare(i int, cached *forge.T2Data) {
 func (m *Model) fetchForks() tea.Cmd {
 	provider := m.provider
 	parent := m.parent
+	db := m.db
+	storeProvider, storeHost := m.storeIdentity()
+	ctx := m.lifecycleCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return func() tea.Msg {
 		parts := strings.SplitN(parent.FullName, "/", 2)
 		if len(parts) != 2 {
 			return forksFetchedMsg{err: fmt.Errorf("invalid parent name: %s", parent.FullName)}
 		}
-		ch, err := provider.ListForks(context.Background(), parts[0], parts[1])
+		ch, err := provider.ListForks(ctx, parts[0], parts[1])
 		if err != nil {
 			return forksFetchedMsg{err: err}
 		}
@@ -1539,6 +1626,15 @@ func (m *Model) fetchForks() tea.Cmd {
 			}
 			seen[msg.Fork.ID] = struct{}{}
 			forks = append(forks, msg.Fork)
+		}
+		if report != nil && db != nil {
+			for _, outcome := range report.Related {
+				if outcome.Status == "unrelated" {
+					if err := db.InvalidateRelated(ctx, storeProvider, storeHost, parts[0], parts[1], outcome.Repository, outcome.ObservedAt, nil); err != nil {
+						streamErr = errors.Join(streamErr, fmt.Errorf("invalidate related evidence: %w", err))
+					}
+				}
+			}
 		}
 
 		// A fatal fetch failure (e.g. the GraphQL forks query erroring out)
@@ -1607,7 +1703,7 @@ func (m *Model) scoreForks(forks []forge.T1Data) {
 	// Build per-fork stats for percentile ranking, filtering ghosts first.
 	var live []forge.T1Data
 	for _, f := range forks {
-		if !heat.IsGhostFork(f.PushedAt, m.parent.PushedAt, f.IsArchived) {
+		if f.IsRelated() || !heat.IsGhostFork(f.PushedAt, m.parent.PushedAt, f.IsArchived) {
 			live = append(live, f)
 		}
 	}
@@ -1739,6 +1835,9 @@ func (m *Model) startEnrichment() tea.Cmd {
 	parentPushed := m.parent.PushedAt
 	var order []enrichEntry
 	for i := range m.forks {
+		if m.forks[i].RelationshipInvalidated {
+			continue
+		}
 		if m.forks[i].T2 != nil && (!hasBatch || m.refresh) {
 			continue
 		}
@@ -1771,12 +1870,25 @@ func (m *Model) startEnrichment() tea.Cmd {
 	// as `spn forks list` does: forks with nothing ahead then never spend a
 	// REST compare, and divergent ones carry a pre-chosen branch.
 	if hasBatch {
+		// Local related-repository comparisons do not need GraphQL batch
+		// divergence or its API reserve, so dispatch them independently.
+		var native, related []enrichEntry
+		for _, e := range order {
+			if e.fork.IsRelated() {
+				related = append(related, e)
+			} else {
+				native = append(native, e)
+			}
+		}
+		if len(native) == 0 {
+			return tea.Batch(append([]tea.Cmd{batchTick()}, m.dispatchQueued(related)...)...)
+		}
 		m.batchResolving = true
 		m.batchProvider = bp
-		m.batchPending = order
+		m.batchPending = native
 		m.batchChunksDone = 0
-		m.batchChunksTotal = (len(order) + batchChunkForks - 1) / batchChunkForks
-		return tea.Batch(batchTick(), m.nextBatchChunk())
+		m.batchChunksTotal = (len(native) + batchChunkForks - 1) / batchChunkForks
+		return tea.Batch(append([]tea.Cmd{batchTick(), m.nextBatchChunk()}, m.dispatchQueued(related)...)...)
 	}
 	return tea.Batch(append([]tea.Cmd{batchTick()}, m.dispatchQueued(order)...)...)
 }
@@ -1945,6 +2057,11 @@ func (m *Model) openCompare() tea.Cmd {
 		return nil
 	}
 	fork := m.forks[m.cursor].Fork
+	if fork.IsRelated() {
+		m.errMsg = "Shared-ancestry comparisons are local; no GitHub network compare URL is available"
+		m.errMsgTime = time.Now()
+		return nil
+	}
 	compareBase, compareBranch := m.parent.FullName, m.parent.DefaultBranch
 	if m.parent.SourceFullPath != "" {
 		compareBase = m.parent.SourceFullPath

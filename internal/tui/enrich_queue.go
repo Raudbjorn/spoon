@@ -245,7 +245,7 @@ func (m *Model) queuedCompareCmd(q *enrichQueue) tea.Cmd {
 		// hits the floor. Forks are taken in priority order, so the ones
 		// already compared are the most promising; this one is marked
 		// degraded (not failed, not zeroed) so the export can say so.
-		if provider.Headroom() < forksops.ReserveHeadroom {
+		if !f.IsRelated() && provider.Headroom() < forksops.ReserveHeadroom {
 			return tier2ResultMsg{forkID: f.ID, budgetSkipped: true}
 		}
 

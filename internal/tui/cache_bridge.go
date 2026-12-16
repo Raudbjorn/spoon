@@ -23,19 +23,23 @@ func forgeT2ToExportDiv(t2 *forge.T2Data) *ExportDiv {
 		totalDels += d.Deletions
 	}
 	return &ExportDiv{
-		Ahead:        t2.AheadCount,
-		Behind:       t2.BehindCount,
-		FilesChanged: len(t2.Diffs),
-		Additions:    totalAdds,
-		Deletions:    totalDels,
-		Upstreamed:   t2.Upstreamed,
-		UpstreamedPR: t2.UpstreamedPR,
-		MNA:          t2.MNA,
-		FeatureRatio: t2.FeatureCommitRatio,
-		IsBranchWork: t2.IsBranchWork,
-		ActiveBranch: t2.ActiveBranch,
-		BaseSHA:      t2.BaseSHA,
-		HeadSHA:      t2.HeadSHA,
+		BaselineRepo:    t2.BaselineRepo,
+		BaselineBranch:  t2.BaselineBranch,
+		UpstreamHeadSHA: t2.UpstreamHeadSHA,
+		Source:          t2.CompareSource,
+		Ahead:           t2.AheadCount,
+		Behind:          t2.BehindCount,
+		FilesChanged:    len(t2.Diffs),
+		Additions:       totalAdds,
+		Deletions:       totalDels,
+		Upstreamed:      t2.Upstreamed,
+		UpstreamedPR:    t2.UpstreamedPR,
+		MNA:             t2.MNA,
+		FeatureRatio:    t2.FeatureCommitRatio,
+		IsBranchWork:    t2.IsBranchWork,
+		ActiveBranch:    t2.ActiveBranch,
+		BaseSHA:         t2.BaseSHA,
+		HeadSHA:         t2.HeadSHA,
 	}
 }
 

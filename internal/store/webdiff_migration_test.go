@@ -453,8 +453,9 @@ func TestPublishedVersionEightRejectsLegacyClusterJSONAfterRefetch(t *testing.T)
 	}
 	defer current.Close()
 	var version int
-	if err := current.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 8 {
-		t.Fatalf("published-v8 reopen changed SQL version: %d %v", version, err)
+	// New additive migrations may advance v8; they must preserve its refetched comparison.
+	if err := current.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != SchemaVersion {
+		t.Fatalf("published-v8 reopen version: %d want %d: %v", version, SchemaVersion, err)
 	}
 	loaded, err := current.LoadRepoSnapshot(ctx, "github", "github.com", "up", "repo")
 	if err != nil || loaded.ValidT2(t1) == nil {

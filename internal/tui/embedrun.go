@@ -44,7 +44,10 @@ type embedRunDoneMsg struct {
 func (m Model) embedTargets(all bool) []int {
 	targets := make([]int, 0, len(m.forks))
 	for i := range m.forks {
-		if all || m.forks[i].Marked {
+		if m.forks[i].Fork.IsRelated() && m.forks[i].Enriching {
+			continue
+		}
+		if !m.forks[i].RelationshipInvalidated && (all || m.forks[i].Marked) {
 			targets = append(targets, i)
 		}
 	}

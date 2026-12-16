@@ -31,6 +31,13 @@ func (p *GHProvider) MissingRepos(ctx context.Context, forks []forge.T1Data) (ma
 	if !p.client.HasGraphQL() {
 		return nil, forge.ErrBatchCompareUnavailable
 	}
+	native := make([]forge.T1Data, 0, len(forks))
+	for _, f := range forks {
+		if !f.IsRelated() {
+			native = append(native, f)
+		}
+	}
+	forks = native
 	missing := make(map[string]bool)
 	var firstErr error
 	for start := 0; start < len(forks); start += missingReposChunk {
