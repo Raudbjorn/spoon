@@ -71,6 +71,19 @@ func (b BlobSHA) MarshalJSON() ([]byte, error) {
 	return json.Marshal(b.SHA)
 }
 
+func (b *BlobSHA) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*b = BlobSHA{Null: true}
+		return nil
+	}
+	var sha string
+	if err := json.Unmarshal(raw, &sha); err != nil {
+		return err
+	}
+	*b = BlobSHA{SHA: sha}
+	return nil
+}
+
 type FileOp struct {
 	Op          string   `json:"op"`
 	BasePath    string   `json:"base_path,omitempty"`
