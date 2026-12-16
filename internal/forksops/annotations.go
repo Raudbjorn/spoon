@@ -67,6 +67,9 @@ type MomentumInfo struct {
 }
 
 func deriveVisibility(r Result) VisibilityDecision {
+	if r.RelationshipInvalidated {
+		return VisibilityDecision{Status: VisibilityHidden, Reasons: []string{"relationship_invalidated"}}
+	}
 	if r.Touching != nil && r.Touching.Status == TouchMatched {
 		reasons := make([]string, 0, len(r.Touching.Files)+len(r.Heat.Penalties))
 		seen := map[string]bool{}
@@ -93,6 +96,9 @@ func deriveVisibility(r Result) VisibilityDecision {
 
 func collectDegradedStages(r Result) []DegradedStage {
 	var degraded []DegradedStage
+	if r.ComparisonUnavailable != "" {
+		degraded = append(degraded, DegradedStage{Stage: "compare", Reason: r.ComparisonUnavailable})
+	}
 	if r.ClusterSkip != nil {
 		degraded = append(degraded, DegradedStage{Stage: "cluster", Reason: r.ClusterSkip.Message})
 	}

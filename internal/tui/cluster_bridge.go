@@ -22,6 +22,7 @@ import (
 // (cmd/spoon/main.go) can pass cluster configuration into the TUI without
 // dragging in the forksops package.
 type ClusterOptions struct {
+	DisableCache   bool
 	Enabled        bool
 	TopN           int
 	Epsilon        float64
@@ -150,6 +151,9 @@ func runTUIClusterPipeline(
 	// pipeline's in-place mutations land back on m.forks[i].Heat.
 	enriched := make([]cluster.EnrichedFork, 0, len(forks))
 	for i := range forks {
+		if forks[i].RelationshipInvalidated {
+			continue
+		}
 		enriched = append(enriched, cluster.EnrichedFork{
 			T1:   forks[i].Fork,
 			T2:   forks[i].T2,
@@ -196,6 +200,7 @@ func runTUIClusterPipeline(
 		EpsilonSet:        opts.EpsilonSet,
 		MinClusterSize:    opts.MinClusterSize,
 		Refresh:           opts.Refresh,
+		DisableCache:      opts.DisableCache || relatedReposEnabled(provider),
 		Embedder:          opts.Embedder,
 		EmbedderID:        opts.EmbedderID,
 		Categorize:        opts.Categorize,

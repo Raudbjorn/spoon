@@ -18,8 +18,21 @@ var _ forge.Forge = (*GHProvider)(nil)
 
 // GHProvider wraps the existing GitHub client to implement forge.Forge.
 type GHProvider struct {
-	client *Client
-	status AuthStatus
+	client                    *Client
+	status                    AuthStatus
+	related                   []string
+	relatedDiscovery          bool
+	relatedSeeds              func(context.Context, relatedGitRequest) relatedSeedResult
+	relatedRemaining          map[string]time.Duration
+	relatedAutomatic          map[string]bool
+	relatedAutomaticRemaining time.Duration
+	relatedEvidence           map[string]*forge.RelationshipEvidence
+	relatedUpstreamDefault    string
+	relatedUpstreamRequested  string
+	relatedGate               chan struct{}
+	relatedClosed             bool
+	relatedCancel             context.CancelFunc
+	relatedInspect            func(context.Context, relatedGitRequest) relatedGitResult
 
 	// Cached after Parent() call; used by Compare().
 	mu                  sync.RWMutex
@@ -30,7 +43,7 @@ type GHProvider struct {
 
 // NewGHProvider returns a forge.Forge backed by the existing GitHub client.
 func NewGHProvider(client *Client, status AuthStatus) *GHProvider {
-	return &GHProvider{client: client, status: status}
+	return &GHProvider{client: client, status: status, relatedGate: make(chan struct{}, 1)}
 }
 
 // Client returns the underlying *Client. Exposed so callers (e.g., the dump
@@ -87,6 +100,9 @@ var _ forge.CompareBaselineSetter = (*GHProvider)(nil)
 func (p *GHProvider) DivergentBranchCounts(ctx context.Context, forks []forge.T1Data) (map[string]int, map[string]string, []string, error) {
 	targets := make([]ForkTarget, 0, len(forks))
 	for _, f := range forks {
+		if f.IsRelated() {
+			continue
+		}
 		targets = append(targets, ForkTarget{ID: f.ID, Owner: f.Owner, Name: f.Name})
 	}
 	p.mu.RLock()
@@ -94,6 +110,9 @@ func (p *GHProvider) DivergentBranchCounts(ctx context.Context, forks []forge.T1
 	sourceRepo := p.sourceRepo
 	sourceDefaultBranch := p.sourceDefaultBranch
 	p.mu.RUnlock()
+	if len(targets) == 0 {
+		return map[string]int{}, map[string]string{}, nil, nil
+	}
 	counts, err := p.client.FetchDivergentBranchCounts(ctx, sourceOwner, sourceRepo, sourceDefaultBranch, targets)
 	if err != nil {
 		return nil, nil, nil, err
@@ -123,6 +142,9 @@ func (p *GHProvider) BatchCompare(ctx context.Context, forks []forge.T1Data, cac
 
 	targets := make([]BatchTarget, 0, len(forks))
 	for _, f := range forks {
+		if f.IsRelated() {
+			continue
+		}
 		if t2 := cached[f.ID]; t2 != nil {
 			branch := t2.ComparedBranch
 			if branch == "" && t2.IsBranchWork {
@@ -158,6 +180,9 @@ func (p *GHProvider) BatchCompare(ctx context.Context, forks []forge.T1Data, cac
 			Sides:              sides,
 		})
 	}
+	if len(targets) == 0 {
+		return map[string]forge.ForkDivergence{}, forge.BatchStats{}, nil
+	}
 	return p.client.FetchBatchDivergence(ctx, sourceOwner, sourceRepo, sourceDefaultBranch, targets, minHeadroom)
 }
 
@@ -171,10 +196,13 @@ var _ forge.BatchCompareProvider = (*GHProvider)(nil)
 func (p *GHProvider) MergeCommitHistory(ctx context.Context, forks []forge.T1Data) (map[string][]int, []string, error) {
 	targets := make([]forge.T1Data, 0, len(forks))
 	for _, f := range forks {
-		if f.Owner == "" || f.Name == "" {
+		if f.IsRelated() || f.Owner == "" || f.Name == "" {
 			continue
 		}
 		targets = append(targets, f)
+	}
+	if len(targets) == 0 {
+		return map[string][]int{}, nil, nil
 	}
 	hist, err := p.client.FetchMergeCommitHistory(ctx, p.sourceOwner, p.sourceRepo, p.sourceDefaultBranch, targets)
 	if err != nil {
@@ -286,6 +314,7 @@ func (p *GHProvider) ListForks(ctx context.Context, owner, repo string) (<-chan 
 
 		forks, extrasMap, report, err := p.client.FetchForksAuto(ctx, owner, repo, nil)
 		if err != nil {
+			report = p.emitRelated(ctx, owner, repo, forks, report, out)
 			// On fatal acquisition failure, send the terminal report (when
 			// the provider managed to build one) before any error ForkMsg so
 			// observers can see what we attempted before the failure.
@@ -324,6 +353,8 @@ func (p *GHProvider) ListForks(ctx context.Context, owner, repo string) (<-chan 
 			}
 		}
 
+		report = p.emitRelated(ctx, owner, repo, forks, report, out)
+
 		// Terminal acquisition report: always last on the channel.
 		if report != nil {
 			select {
@@ -346,6 +377,17 @@ func (p *GHProvider) ListForksBounded(ctx context.Context, owner, repo string, o
 			MaxDepth:   opts.MaxDepth,
 			MaxPages:   opts.MaxPages,
 			MaxElapsed: opts.MaxElapsed,
+		}
+		// Keep related acquisition within the native walk's elapsed limit.
+		// Use the caller context for delivery so a capped walk still reports partial results.
+		relatedCtx := ctx
+		if p.RelatedReposEnabled() {
+			if boundedOpts.MaxElapsed <= 0 {
+				boundedOpts.MaxElapsed = 2 * time.Minute
+			}
+			var cancel context.CancelFunc
+			relatedCtx, cancel = context.WithTimeout(ctx, boundedOpts.MaxElapsed)
+			defer cancel()
 		}
 		forks, extrasMap, report, err := p.client.FetchForksBounded(ctx, owner, repo, nil, boundedOpts)
 		// Emit partial forks first even on error. FetchForksBounded returns
@@ -378,6 +420,7 @@ func (p *GHProvider) ListForksBounded(ctx context.Context, owner, repo string, o
 				return
 			}
 		}
+		report = p.emitRelated(relatedCtx, owner, repo, forks, report, out)
 		if report != nil {
 			select {
 			case out <- forge.ForkMsg{Report: report}:
@@ -410,6 +453,9 @@ func (p *GHProvider) Branches(_ context.Context, fork forge.T1Data, n int) ([]fo
 
 // Compare implements forge.Forge.
 func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch string) (forge.T2Data, error) {
+	if fork.IsRelated() {
+		return p.compareRelated(ctx, fork)
+	}
 	// Without a baseline the compare path degrades to "repos///compare/HEAD...",
 	// which 404s for every fork and — because a 404 is not a run-ending error —
 	// used to surface as a fork list where everything is 0 ahead / 0 behind.
@@ -462,6 +508,9 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 // compare against sel.Branch and never scans side branches or probes
 // commits/{sha}/pulls.
 func (p *GHProvider) CompareResolved(ctx context.Context, fork forge.T1Data, sel forge.BranchSelection) (forge.T2Data, error) {
+	if fork.IsRelated() {
+		return p.compareRelated(ctx, fork)
+	}
 	// Same baseline guard as Compare: without it the compare path degrades to
 	// "repos///compare/HEAD...", which 404s and would otherwise launder into
 	// a false "0 ahead, 0 behind" result.
