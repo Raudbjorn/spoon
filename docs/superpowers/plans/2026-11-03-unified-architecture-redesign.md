@@ -359,8 +359,27 @@ The discovery path parses both origin and upstream, preserving provider and host
    * Add streaming header-only regex filtering to `internal/unidiff`.
 
 3. **Phase 3: Spherical Continual Clustering & Cross-Repo Lineage**
-   * Implement geometry identity for `local.go` and `fastembed.go`, including lexical corpus/IDF identity and full-corpus invalidation. Enable incremental reuse and cross-repo lineage only for compatible corpus-independent embeddings.
-   * Implement `cluster.Reassign` (order-independent spherical mean, anchor-centroid drift guard, complete-linkage orphan clustering).
+   * [Decision for Feature Atlas](#feature-atlas-decision) defers continual reassignment and cross-repository prototypes. Preserve geometry identity requirements for existing caches.
 
 4. **Phase 4: Grounded Hierarchical Summarization**
-   * Implement Stage A/B/C structured JSON summarization in `internal/cluster/summarize.go` with XML data sandboxing and the deterministic citation validator.
+   * [Decision for Feature Atlas](#feature-atlas-decision) replaces the proposed summary implementation with an experiment in evidence-backed change-unit reporting.
+
+### Feature Atlas decision
+
+[Issue 152](https://github.com/Raudbjorn/spoon/issues/152) changes the order of
+work. Keep whole-fork ranking and clustering for maintainers choosing repositories
+to inspect. For maintainers porting one capability, first test whether grouping
+related diff hunks within a fork separates that change from unrelated edits.
+
+| Proposed work | Decision | When to revisit |
+| --- | --- | --- |
+| Continual reassignment | Defer `Reassign`. Keep the current clustering path for both binaries. | Repeated scans show that recomputation is a bottleneck and incremental assignments preserve quality under a compatible embedding geometry. |
+| Cross-repository lineage | Defer matching fork centroids across projects. Measure independent edits to shared upstream anchors within each network first. | [Prevalence](https://github.com/Raudbjorn/spoon/issues/153) and reviewed matches show enough recurring work to evaluate lineage. Cross-project matches need separate evidence of comparable identities. |
+| Hierarchical summaries | Supersede the planned in-process fork, cluster and repository summaries for capability discovery. Let an agent cite opt-in change units and their source hunks. | [The prototype](https://github.com/Raudbjorn/spoon/issues/159) must beat per-file grouping on held-out real forks before output ships. Reconsider built-in summaries only if the agent workflow leaves a measured gap. |
+
+Keeping two production grouping systems would duplicate cache invalidation,
+quality evaluation and explanations to users. Run the prototype offline first.
+If it fails, publish the failure analysis and keep the existing fork workflow.
+Do not reinterpret existing cluster IDs, lineage rows or vectors as change units.
+This decision changes no schema, cache keys, default CLI output or TUI behavior.
+Any future opt-in output must preserve fork identity and incomplete evidence.

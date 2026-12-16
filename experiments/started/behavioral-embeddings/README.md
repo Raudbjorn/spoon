@@ -3,6 +3,9 @@
 Gate experiment for the deferred behavioral-embeddings feature
 (`docs/superpowers/specs/future/future-work-behavioral-embeddings.md`).
 
+For the separate lexical, FastEmbed and Voyage retrieval comparison, see
+[Same-intent PR retrieval](RETRIEVAL.md).
+
 ## Question
 
 Does swapping nomic-embed-text for CodeExecutor produce embeddings that rank
