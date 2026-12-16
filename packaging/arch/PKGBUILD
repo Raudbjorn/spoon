@@ -26,15 +26,15 @@ sha256sums=('SKIP')
 install="${pkgname}.install"
 
 pkgver() {
-    cd "${srcdir}/${_pkgname}"
-    # Prefer a tagged describe; fall back to rN.shortsha for untagged trees.
-    local described
+    cd "${srcdir}/${_pkgname}" || return 1
+    # Capture each Git result before formatting so a failed lookup fails pkgver.
+    local described count revision
     if described="$(git describe --long --tags 2>/dev/null)"; then
         printf '%s\n' "${described}" | sed 's/\([^-]*-g\)/r\1/;s/-/./g'
     else
-        printf 'r%s.%s\n' \
-            "$(git rev-list --count HEAD)" \
-            "$(git rev-parse --short HEAD)"
+        count=$(git rev-list --count HEAD) || return 1
+        revision=$(git rev-parse --short HEAD) || return 1
+        printf 'r%s.%s\n' "$count" "$revision"
     fi
 }
 
