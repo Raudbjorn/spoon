@@ -179,6 +179,29 @@ func TestSearchReserveRecheckedAfterPacingWait(t *testing.T) {
 	}
 }
 
+func TestCoreReserveStopsAnotherPacingSleep(t *testing.T) {
+	p := discoveryTestProvider(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request at reserve: %s", r.URL) })
+	c := p.client
+	b := c.backends[0]
+	b.REST.RateLimit = RateLimit{Limit: 60, Remaining: 7, Reset: time.Now().Add(time.Hour)}
+	lim := newLimiterRPM(3, 1)
+	lim.tokens = 0
+	lim.now = func() time.Time { return lim.last }
+	lim.sleep = func(context.Context, time.Duration) error {
+		if b.REST.RateLimit.Remaining == 6 {
+			t.Fatal("asked to sleep again at the reserve")
+		}
+		// Another worker claimed the last point and consumed the available pacing token.
+		b.REST.RateLimit.Remaining = 6
+		return nil
+	}
+	b.REST.Limiter = lim
+	var body any
+	if err := c.Get(withRequestReserve(t.Context(), 0.1), "repos/up/project/readme", &body); !errors.Is(err, forge.ErrRateReserve) {
+		t.Fatalf("got %v, want reserve", err)
+	}
+}
+
 func TestRelatedCoreReserveIncludesRetries(t *testing.T) {
 	for _, remaining := range []int{6, 7} {
 		var calls atomic.Int32
@@ -191,5 +214,38 @@ func TestRelatedCoreReserveIncludesRetries(t *testing.T) {
 		if int(calls.Load()) != remaining-6 || report.RelatedDiscovery.Reasons[0] != "rate_reserve" {
 			t.Fatalf("remaining=%d calls=%d report=%+v", remaining, calls.Load(), report.RelatedDiscovery)
 		}
+	}
+}
+
+func TestCoreResponsesCannotRestoreClaims(t *testing.T) {
+	reset := time.Unix(time.Now().Add(time.Hour).Unix(), 0)
+	c := &Client{}
+	c.ensurePool()
+	b := c.backends[0]
+	b.REST.RateLimit = RateLimit{Limit: 60, Remaining: 8, Used: 52, Reset: reset}
+	// Leave both requests in flight when the first response arrives.
+	for range 2 {
+		if _, err := c.requestBudget(b, resourceREST, 0.1, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := func(at time.Time, remaining int) {
+		h := http.Header{}
+		h.Set("X-RateLimit-Remaining", fmt.Sprint(remaining))
+		h.Set("X-RateLimit-Used", fmt.Sprint(60-remaining))
+		h.Set("X-RateLimit-Reset", fmt.Sprint(at.Unix()))
+		c.updateRateLimitFor(b, &http.Response{Header: h})
+	}
+	reply(reset, 7)
+	if _, err := c.requestBudget(b, resourceREST, 0.1, true); !errors.Is(err, forge.ErrRateReserve) {
+		t.Fatalf("third claim: %v", err)
+	}
+	rl := &b.REST.RateLimit
+	if rl.Remaining != 6 || rl.Used != 54 {
+		t.Fatalf("out-of-order response restored a claim: %+v", rl)
+	}
+	reply(reset.Add(time.Hour), 59)
+	if rl.Remaining != 59 || rl.Used != 1 {
+		t.Fatalf("new window did not replenish: %+v", rl)
 	}
 }

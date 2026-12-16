@@ -483,13 +483,16 @@ func (c *Client) HasBudget() bool {
 }
 
 func (c *Client) waitRequest(ctx context.Context, lim *limiter) error {
-	if lim != nil {
-		if err := lim.Wait(ctx); err != nil {
-			return err
+	return c.waitForTokens(ctx, lim, nil)
+}
+
+func (c *Client) waitForTokens(ctx context.Context, lim *limiter, beforeSleep func() error) error {
+	for _, bucket := range []*limiter{lim, c.global} {
+		if bucket != nil {
+			if err := bucket.wait(ctx, beforeSleep); err != nil {
+				return err
+			}
 		}
-	}
-	if c.global != nil {
-		return c.global.Wait(ctx)
 	}
 	return nil
 }
@@ -558,6 +561,13 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 		if rc == nil {
 			return fmt.Errorf("github: no REST client configured for this backend/request")
 		}
+		var beforeSleep func() error
+		if budgeted {
+			beforeSleep = func() error {
+				_, err := c.requestBudget(b, resource, reserve, false)
+				return err
+			}
+		}
 		var requestErr error
 		for attempt := range 3 {
 			lim := b.REST.Limiter
@@ -568,7 +578,7 @@ func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Re
 					return err
 				}
 			}
-			if err := c.waitRequest(ctx, lim); err != nil {
+			if err := c.waitForTokens(ctx, lim, beforeSleep); err != nil {
 				return err
 			}
 			if budgeted {
@@ -719,6 +729,7 @@ func (c *Client) updateRateLimitFor(b *backend, resp *http.Response) {
 }
 
 func updateRateLimitHeaders(rl *RateLimit, h http.Header) {
+	previous := *rl
 	if v := h.Get("X-RateLimit-Limit"); v != "" {
 		rl.Limit, _ = strconv.Atoi(v)
 	}
@@ -731,6 +742,11 @@ func updateRateLimitHeaders(rl *RateLimit, h http.Header) {
 	if v := h.Get("X-RateLimit-Reset"); v != "" {
 		ts, _ := strconv.ParseInt(v, 10, 64)
 		rl.Reset = time.Unix(ts, 0)
+	}
+	// A slower response in the same window cannot restore another request's claim.
+	if previous.Limit > 0 && previous.Reset.Equal(rl.Reset) {
+		rl.Remaining = min(previous.Remaining, rl.Remaining)
+		rl.Used = max(previous.Used, rl.Used)
 	}
 }
 
