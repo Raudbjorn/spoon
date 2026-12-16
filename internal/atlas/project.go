@@ -24,6 +24,7 @@ type ForkView struct {
 	Behind       int
 	Unavailable  string
 	GitDir       string
+	Remote       string
 	Diffs        []forge.FileDiff
 }
 
@@ -39,6 +40,9 @@ type Projection struct {
 func Project(in ForkView) Projection {
 	var out Projection
 	if in.GitDir != "" && in.MergeBaseSHA != "" && in.HeadSHA != "" {
+		if in.Remote != "" {
+			_ = FetchHeads(context.Background(), in.GitDir, in.Remote, []string{in.HeadSHA})
+		}
 		if filled, err := FillMissingPatches(context.Background(), in.GitDir, in.MergeBaseSHA, in.HeadSHA, in.Diffs); err == nil {
 			in.Diffs = filled
 		}

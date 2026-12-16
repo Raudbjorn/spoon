@@ -45,7 +45,7 @@ func projectRows(rows []forksops.Result, gitRepo string) []atlas.Cluster {
 			c = &atlas.Cluster{HeadSHA: head, Forks: []string{r.Fork.ID}}
 			byHead[key] = c
 			order = append(order, key)
-			view := atlas.ForkView{ForkID: r.Fork.ID, HeadSHA: head, Branch: r.Fork.DefaultBranch, GitDir: gitRepo}
+			view := atlas.ForkView{ForkID: r.Fork.ID, HeadSHA: head, Branch: r.Fork.DefaultBranch, GitDir: gitRepo, Remote: r.Fork.URL}
 			if r.T2 != nil {
 				view.MergeBaseSHA = r.T2.BaseSHA
 				view.Ahead = r.T2.AheadCount
