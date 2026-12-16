@@ -7,18 +7,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/svnbjrn/spoon/internal/unidiff"
 	"golang.org/x/net/html"
 )
 
 const (
-	maxResponseBytes = 16 << 20  // per page
-	maxTotalBytes    = 128 << 20 // cumulative across all pages
-	maxPages         = 512       // bound the pagination loop
+	maxResponseBytes = 16 << 20        // per page
+	maxTotalBytes    = 128 << 20       // cumulative across all pages
+	maxPages         = 512             // bound the pagination loop
+	maxFetchDuration = 2 * time.Minute // includes pacing, the API gate, and every page
 )
 
 type FilePatch struct {
@@ -27,17 +30,20 @@ type FilePatch struct {
 }
 
 type Client struct {
-	http     *http.Client
-	cookie   string
-	gate     func(context.Context) error
-	maxPages int
-	mu       sync.Mutex
-	next     time.Time
+	http         *http.Client
+	cookie       string
+	gate         func(context.Context) error
+	maxPages     int
+	fetchTimeout time.Duration
+	mu           sync.Mutex
+	next         time.Time
 }
 
+// New builds a bounded, paced web-diff client with an optional request gate.
 func New(cookie string, gate func(context.Context) error) *Client {
 	return &Client{
-		maxPages: maxPages,
+		maxPages:     maxPages,
+		fetchTimeout: maxFetchDuration,
 		http: &http.Client{
 			Timeout: 30 * time.Second,
 			// Do not auto-follow redirects: the session cookie is a sensitive
@@ -102,9 +108,17 @@ func (c *Client) wait(ctx context.Context) error {
 }
 
 // Fetch scrapes the HTML diff pages for base..head. The returned bool reports
-// truncation: true means a later page could not be parsed and the collected
-// patches are incomplete, so the caller must not persist them as whole diffs.
+// truncation: true means a later page could not be parsed or pagination stopped
+// advancing, so the caller must not persist the collected patches as whole diffs.
 func (c *Client) Fetch(ctx context.Context, owner, repo, base, head string) (map[string]string, bool, error) {
+	// One operation-wide budget also bounds queued pacing slots and the gate;
+	// http.Client.Timeout only covers an individual HTTP exchange.
+	timeout := c.fetchTimeout
+	if timeout <= 0 {
+		timeout = maxFetchDuration
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if c.cookie == "" {
 		return nil, false, fmt.Errorf("SPOON_GH_COOKIE is empty")
 	}
@@ -154,6 +168,9 @@ func (c *Client) Fetch(ctx context.Context, owner, repo, base, head string) (map
 			return nil, false, fmt.Errorf("GitHub web diff exceeded %d total bytes", int64(maxTotalBytes))
 		}
 		patches, next, err := ParseHTML(bytes.NewReader(body))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr
+		}
 		if err != nil {
 			// A later page failed to parse. We cannot tell which files are
 			// complete and which had hunks spanning into the failed page, so
@@ -174,44 +191,82 @@ func (c *Client) Fetch(ctx context.Context, owner, repo, base, head string) (map
 			}
 			b.WriteString(patch)
 		}
-		if next < 0 || next <= start {
+		if next < 0 {
+			break
+		}
+		if next <= start {
+			truncated = true
 			break
 		}
 		start = next
 	}
 	out := make(map[string]string, len(acc))
 	for path, b := range acc {
-		out[path] = b.String()
+		patch := b.String()
+		// A hunk can span pages; validate its context only after accumulation.
+		if !truncated {
+			if err := ValidatePatch(patch); err != nil {
+				return nil, false, fmt.Errorf("GitHub web diff has incomplete hunks for %q: %w", path, err)
+			}
+		}
+		out[path] = patch
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
 	return out, truncated, nil
 }
 
+// ParseHTML extracts page fragments and rejects unrecognized diff-table cells.
+// Fragments may include hunks split across pages.
+// Fetch validates complete patches after concatenation; direct callers must do the same.
 func ParseHTML(r io.Reader) (map[string]string, int, error) {
 	root, err := html.Parse(r)
 	if err != nil {
 		return nil, -1, fmt.Errorf("parse GitHub diff HTML: %w", err)
 	}
 	acc := map[string]*strings.Builder{}
+	diffTables := findDiffTables(root)
+	unparsed := map[string]bool{}
 	next := -1
 	nextAuthoritative := false // a rel="next" link outranks a text-"next" match
-	sawFile := false
 	var current string
 	// Traverse iteratively with an explicit stack rather than recursing: the
 	// DOM is externally supplied, and although html.Parse caps tree depth, an
 	// explicit stack makes the bound a heap allocation rather than the Go stack
 	// — whose exhaustion is fatal and uncatchable (#83).
-	stack := []*html.Node{root}
+	type visit struct {
+		node      *html.Node
+		diffTable bool
+	}
+	stack := []visit{{node: root}}
 	for len(stack) > 0 {
-		n := stack[len(stack)-1]
+		v := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		n := v.node
 		if n.Type == html.ElementNode {
+			if n.Data == "table" {
+				v.diffTable = diffTables[n]
+			}
 			if path := filePath(n); path != "" {
 				current = path
-				sawFile = true
 			}
-			class := attr(n, "class")
-			if current != "" && n.Data == "td" && strings.Contains(class, "blob-code") {
+			classes := strings.Fields(attr(n, "class"))
+			if current != "" && n.Data == "td" && !slices.Contains(classes, "blob-code") && v.diffTable {
+				// Gutters and empty padding carry no patch rows. Any other
+				// unrecognized cell may hide even an entire context-only hunk,
+				// whose loss cannot be detected from the surviving hunk counts.
+				metadata := slices.Contains(classes, "blob-num") ||
+					(slices.Contains(classes, "blob-code-empty") && strings.TrimSpace(text(n)) == "")
+				if !metadata {
+					unparsed[current] = true
+				}
+			}
+			if current != "" && n.Data == "td" && slices.Contains(classes, "blob-code") {
 				line := strings.TrimSuffix(text(n), "\n")
+				if strings.ContainsRune(line, '\n') {
+					return nil, -1, fmt.Errorf("GitHub web diff has multiline rows for %q", current)
+				}
 				b := acc[current]
 				if b == nil {
 					b = &strings.Builder{}
@@ -219,12 +274,23 @@ func ParseHTML(r io.Reader) (map[string]string, int, error) {
 				}
 				var prefix byte
 				switch {
-				case strings.Contains(class, "addition"):
+				case slices.Contains(classes, "blob-code-addition"):
 					prefix = '+'
-				case strings.Contains(class, "deletion"):
+				case slices.Contains(classes, "blob-code-deletion"):
 					prefix = '-'
-				case strings.Contains(class, "context"):
+				case slices.Contains(classes, "blob-code-context"):
 					prefix = ' '
+				case slices.Contains(classes, "blob-code-hunk"):
+					// Retain declared old/new row counts so missing context is
+					// detectable even when the REST +/- totals still agree.
+					line = strings.TrimSpace(line)
+					if _, err := unidiff.ParseHunkHeader(line); err != nil {
+						return nil, -1, err
+					}
+					b.WriteString(line)
+					b.WriteByte('\n')
+				default:
+					return nil, -1, fmt.Errorf("GitHub web diff contains an unrecognized code row")
 				}
 				if prefix != 0 {
 					b.WriteByte(prefix)
@@ -233,19 +299,22 @@ func ParseHTML(r io.Reader) (map[string]string, int, error) {
 				}
 			}
 			if n.Data == "a" && !nextAuthoritative {
-				rel := attr(n, "rel") == "next"
-				// Only a rel="next" link, or the FIRST <a> whose text is "next",
-				// drives pagination — otherwise a file or repo literally named
-				// "next" could hijack start_entry. rel="next" is authoritative and
-				// stops any later text-match from overriding it.
-				if rel || (next < 0 && strings.Contains(strings.ToLower(text(n)), "next")) {
-					if parsed, e := url.Parse(attr(n, "href")); e == nil {
-						if value, e := strconv.Atoi(parsed.Query().Get("start_entry")); e == nil {
+				rel := slices.ContainsFunc(strings.Fields(attr(n, "rel")), func(token string) bool {
+					return strings.EqualFold(token, "next")
+				})
+				// Text-only "Next" links need a valid cursor to distinguish them
+				// from unrelated navigation; rel="next" remains authoritative.
+				if rel || (next < 0 && strings.EqualFold(strings.TrimSpace(text(n)), "next")) {
+					parsed, err := url.Parse(attr(n, "href"))
+					if err == nil {
+						if value, err := strconv.Atoi(parsed.Query().Get("start_entry")); err == nil && value >= 0 {
 							next = value
-							if rel {
-								nextAuthoritative = true
-							}
+							nextAuthoritative = rel
+						} else if rel {
+							return nil, -1, fmt.Errorf("invalid GitHub web diff pagination cursor")
 						}
+					} else if rel {
+						return nil, -1, fmt.Errorf("invalid GitHub web diff next link: %w", err)
 					}
 				}
 			}
@@ -254,28 +323,77 @@ func ParseHTML(r io.Reader) (map[string]string, int, error) {
 		// the current-file state machine needs a file header visited before its
 		// descendant blob-code cells.
 		for child := n.LastChild; child != nil; child = child.PrevSibling {
-			stack = append(stack, child)
+			stack = append(stack, visit{node: child, diffTable: v.diffTable})
 		}
 	}
-	// An empty page is only accepted when the page explains itself: it must have
-	// listed files AND said why they have no textual hunks (a binary, an
-	// oversized file, an entry with no changes). Failing those would make Fetch
-	// report truncation and cost the fork every patch collected so far.
-	//
-	// A file header alone is deliberately NOT enough. Markup that keeps its
-	// headers but moves the hunks away from blob-code resolves a header and no
-	// cells, which is indistinguishable from the benign case by shape — and
-	// treating it as benign is what let a partial diff reach the store as a
-	// complete one (#83). If GitHub rewords its placeholders this degrades to the
-	// old loud failure rather than to a silent one.
-	if len(acc) == 0 && !(sawFile && explainsItself(root)) {
-		return nil, next, fmt.Errorf("GitHub web diff markup contained no parseable files")
+	// Check every listed file, even on a partly readable page: one parsed file
+	// must not vouch for a sibling whose continuation went unparsed (#83).
+	if !explainsItself(root, acc) {
+		return nil, next, fmt.Errorf("GitHub web diff markup contained incomplete or unparseable files")
+	}
+	for path := range unparsed {
+		// Nontextual files may put their explanation in a table cell. A
+		// parsed textual hunk, however, cannot vouch for unparsed siblings.
+		if patch := acc[path]; patch != nil && patch.Len() > 0 {
+			return nil, next, fmt.Errorf("GitHub web diff contains an unrecognized diff cell for %q", path)
+		}
 	}
 	out := make(map[string]string, len(acc))
 	for path, b := range acc {
 		out[path] = b.String()
 	}
 	return out, next, nil
+}
+
+// findDiffTables identifies code tables before extraction, so unreadable rows
+// preceding a recognized row are checked without treating page layout as code.
+func findDiffTables(root *html.Node) map[*html.Node]bool {
+	tables := map[*html.Node]bool{}
+	nested := map[*html.Node]bool{}
+	type visit struct{ node, table, cell *html.Node }
+	var candidates []visit
+	stack := []visit{{node: root}}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		n := v.node
+		if n.Type == html.ElementNode {
+			classes := strings.Fields(attr(n, "class"))
+			if n.Data == "table" {
+				if v.cell != nil {
+					nested[v.cell] = true
+				}
+				v.table = n
+				v.cell = nil
+				if slices.Contains(classes, "diff-table") || slices.Contains(classes, "js-diff-table") {
+					tables[n] = true
+				}
+			}
+			if n.Data == "td" {
+				v.cell = n
+				if v.table != nil && !tables[v.table] {
+					code := slices.Contains(classes, "blob-code") || slices.Contains(classes, "blob-num") ||
+						slices.ContainsFunc(classes, func(class string) bool { return strings.HasPrefix(class, "blob-code-") })
+					if code {
+						tables[v.table] = true
+					} else {
+						candidates = append(candidates, v)
+					}
+				}
+			}
+		}
+		for child := n.LastChild; child != nil; child = child.PrevSibling {
+			stack = append(stack, visit{node: child, table: v.table, cell: v.cell})
+		}
+	}
+	for _, v := range candidates {
+		// Hunk text identifies classless code tables, but text aggregated
+		// from a nested table must not classify its surrounding layout.
+		if !tables[v.table] && !nested[v.node] && strings.HasPrefix(strings.TrimSpace(text(v.node)), "@@ -") {
+			tables[v.table] = true
+		}
+	}
+	return tables
 }
 
 // nontextualMarkers are the phrases GitHub renders in place of diff hunks for
@@ -290,15 +408,10 @@ var nontextualMarkers = []string{"binary file", "too large", "not shown", "renam
 // to be short must still be rejected rather than pass the page.
 const nontextualMaxLen = 80
 
-// explainsItself reports whether the page says, per file, why that file has no
-// textual hunks. Scoping matters: a page-wide phrase match would let one
-// binary entry vouch for a sibling whose hunks went unparsed, which is exactly
-// the silent truncation this guards against. Every file the page listed must
-// have its own explanation.
-//
-// It is a second walk over the DOM, taken only on the rare path where a page
-// yielded no cells, so the hot path pays nothing for it.
-func explainsItself(root *html.Node) bool {
+// explainsItself requires each listed file to have parsed lines or its own
+// explanation for having no textual hunks. A readable or binary sibling is
+// not evidence that an otherwise unparsed file is complete.
+func explainsItself(root *html.Node, patches map[string]*strings.Builder) bool {
 	listed := map[string]bool{}
 	explained := map[string]bool{}
 	current := ""
@@ -336,6 +449,9 @@ func explainsItself(root *html.Node) bool {
 		return false
 	}
 	for path := range listed {
+		if patch := patches[path]; patch != nil && patch.Len() > 0 {
+			continue
+		}
 		if !explained[path] {
 			return false
 		}

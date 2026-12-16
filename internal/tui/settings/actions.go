@@ -158,6 +158,9 @@ func runActionWithDeps(id ActionID, m *Model, deps ActionDeps) (string, error) {
 			return "", err
 		}
 		if result.Ready {
+			if source := result.Auth.CredentialSource(); source != "" {
+				return fmt.Sprintf("%s provider credentials configured via %s (no HTTP request made)", result.Provider.String(), source), nil
+			}
 			return fmt.Sprintf("%s provider credentials configured (no HTTP request made)", result.Provider.String()), nil
 		}
 		return fmt.Sprintf("%s provider credentials not configured (no HTTP request made)", result.Provider.String()), nil
@@ -201,6 +204,9 @@ func runActionWithDeps(id ActionID, m *Model, deps ActionDeps) (string, error) {
 		}
 		if err := deps.Save(m.Path, m.Config); err != nil {
 			return "", err
+		}
+		if cause := m.Config.SecretCleanupError(); cause != nil {
+			return "saved; warning: " + cause.Error(), nil
 		}
 		return "saved", nil
 	case ActionFastEmbedInstall:

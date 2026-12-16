@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -25,24 +27,11 @@ func CheckAuthWithOptions(opts ClientOptions) (*Client, AuthStatus, error) {
 	if err != nil {
 		return nil, AuthStatus{}, err
 	}
-	// Host must be set here: it is the only source AuthInfo.Host reads from, and
-	// callers such as forge.CompareURL interpolate it directly into URLs and
-	// the store's repo keys. go-gh's DefaultHost resolves GH_HOST and the gh
-	// CLI's configured host, so a GHES user's rows are keyed under their host
-	// rather than github.com. (The REST/GraphQL clients still hardcode
-	// github.com — full GHES API support is a separate piece of work — but the
-	// identity written into keys and URLs should not.)
-	host, _ := ghauth.DefaultHost()
+	host, _, _ := githubEnvironmentAuth()
 	status := AuthStatus{
 		Authenticated: client.IsAuthenticated(),
 		Host:          host,
-		TokenSource:   "none",
-	}
-	if client.authenticated {
-		status.TokenSource = "gh"
-		if len(opts.Tokens) > 0 {
-			status.TokenSource = "config"
-		}
+		TokenSource:   client.tokenSource,
 	}
 	if len(opts.Tokens) > 0 {
 		if err := client.probeExplicitBackends(context.Background(), &status); err != nil {
@@ -148,7 +137,7 @@ func (c *Client) probeLogin(ctx context.Context, b *backend) (string, error) {
 	if err := c.waitRequest(ctx, b.REST.Limiter); err != nil {
 		return "", err
 	}
-	resp, err := b.Rest.RequestWithContext(ctx, http.MethodGet, "user", nil)
+	resp, err := restGet(ctx, b.Rest, "user", "")
 	if err != nil {
 		return "", err
 	}
@@ -170,7 +159,7 @@ func (c *Client) probeRateLimit(ctx context.Context, b *backend, status *AuthSta
 	if err := c.waitRequest(ctx, b.REST.Limiter); err != nil {
 		return
 	}
-	resp, err := b.Rest.RequestWithContext(ctx, http.MethodGet, "rate_limit", nil)
+	resp, err := restGet(ctx, b.Rest, "rate_limit", "")
 	if err != nil {
 		return
 	}
@@ -203,7 +192,49 @@ func (c *Client) probeDefaultBackend(ctx context.Context, status *AuthStatus) {
 	c.probeRateLimit(ctx, c.backends[0], status)
 }
 
-func IsGHInstalled() bool {
-	_, err := exec.LookPath("gh")
-	return err == nil
+// githubEnvironmentAuth does not consult gh: the caller must first give saved
+// Spoon tokens and environment credentials priority over gh's active login.
+func githubEnvironmentAuth() (host, token, source string) {
+	host = strings.TrimSpace(os.Getenv("GH_HOST"))
+	if host == "" {
+		host = defaultHost
+	}
+	keys := []string{"GH_TOKEN", "GITHUB_TOKEN"}
+	if ghauth.IsEnterprise(host) {
+		keys = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+	}
+	for _, key := range keys {
+		if token = strings.TrimSpace(os.Getenv(key)); token != "" {
+			return host, token, key
+		}
+	}
+	return host, "", "none"
+}
+
+const ghAuthLookupTimeout = 5 * time.Second
+
+// githubCLIToken lets gh read its active account from either config or keyring.
+// Bound the subprocess so a locked keyring cannot hold startup indefinitely.
+func githubCLIToken(ctx context.Context, host string) string {
+	ctx, cancel := context.WithTimeout(ctx, ghAuthLookupTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", host)
+	// This fallback must read the saved login, even when an environment token
+	// was present but blank after trimming.
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN":
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	cmd.WaitDelay = time.Second
+	cmd.Stderr = io.Discard
+	out, err := cmd.Output()
+	if err != nil {
+		slog.Debug("github: gh credential lookup unavailable", "host", host, "error", err)
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

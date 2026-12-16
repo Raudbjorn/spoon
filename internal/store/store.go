@@ -119,6 +119,12 @@ type Snapshot struct {
 	// already live relationally in compare_files/commits and would double the
 	// row size (patches included). Written only when T2Present.
 	T2 *forge.T2Data
+	// T2Refresh updates only BehindCount on the same stored comparison;
+	// cached reads omit patches and must never replace relational rows.
+	T2Refresh *forge.T2Data
+	// T2Invalidate disables reuse of the matching old comparison while
+	// preserving its patch and commit rows until a replacement is fetched.
+	T2Invalidate *forge.T2Data
 }
 
 // RepoSnapshot is the read-side view of one upstream and its cached forks.
@@ -163,9 +169,8 @@ func (s *RepoSnapshot) Fork(id string) *CachedFork {
 }
 
 // ValidT2 returns the stored compare for the fork matching t1, when the
-// stored pushed_at equals the live one. Validity is content-addressed: a push
-// moves pushed_at, so equality means the stored compare still describes the
-// fork's current state — no TTL involved. Returns nil on miss or staleness.
+// stored pushed_at and compared default branch still match the live listing.
+// Returns nil on miss or staleness; upstream changes are checked by the batch.
 //
 // The returned T2 carries no file patch text (see LoadRepoSnapshot); diff
 // stats, commits and triage scalars are complete.
@@ -174,7 +179,17 @@ func (s *RepoSnapshot) ValidT2(t1 forge.T1Data) *forge.T2Data {
 	if cf == nil || cf.T2 == nil || !cf.T1.PushedAt.Equal(t1.PushedAt) {
 		return nil
 	}
-	return cf.T2
+	t2 := *cf.T2
+	if t2.ComparedBranch == "" {
+		t2.ComparedBranch = cf.T1.DefaultBranch
+		if t2.IsBranchWork {
+			t2.ComparedBranch = t2.ActiveBranch
+		}
+	}
+	if !t2.IsBranchWork && t2.ComparedBranch != t1.DefaultBranch {
+		return nil
+	}
+	return &t2
 }
 
 // CachedFork is one fork reconstructed from the store. T2 is nil when the fork
@@ -670,14 +685,18 @@ func (t *wtx) Rollback(ctx context.Context) {
 // stmts is one statement per element: go-libsql executes only the first
 // statement of a multi-statement string, silently dropping the rest.
 var migrations = []struct {
-	version int
-	stmts   []string
+	version  int
+	stmts    []string
+	dataOnly bool // One-time invalidations must not replay during schema repair.
 }{
 	{version: 1, stmts: schemaV1},
 	{version: 2, stmts: schemaV2},
 	{version: 3, stmts: schemaV3},
 	{version: 4, stmts: schemaV4},
 	{version: 5, stmts: schemaV5},
+	{version: 6, stmts: schemaV6},
+	{version: 7, stmts: schemaV7},
+	{version: 8, stmts: schemaV8, dataOnly: true},
 }
 
 // createdTable and addedColumn match the exact shapes every step in the
@@ -777,6 +796,8 @@ func schemaIntact(ctx context.Context, q querier) (bool, error) {
 	return true, nil
 }
 
+// initialize upgrades the schema atomically and repairs drift without replaying
+// one-time data cleanup against evidence rebuilt after its original migration.
 func (s *Store) initialize(ctx context.Context) error {
 	var version int
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -840,13 +861,17 @@ func (s *Store) initialize(ctx context.Context) error {
 		return tx.Commit(ctx)
 	}
 	for _, m := range migrations {
-		// A repair pass replays every step, not just those above the stamped
-		// version -- the drift can be anywhere in the set, and the steps are
-		// idempotent.
+		// A repair pass replays schema steps because drift can occur anywhere.
+		// One-time data invalidations skip replay so newly rebuilt evidence
+		// survives later repairs even when its original provenance was erased.
 		if m.version <= version && !repair {
 			continue
 		}
-		for _, stmt := range m.stmts {
+		stmts := m.stmts
+		if m.dataOnly && m.version <= version {
+			stmts = nil
+		}
+		for _, stmt := range stmts {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				// ALTER TABLE ... ADD COLUMN has no IF NOT EXISTS, so a re-run
 				// over an already-migrated schema (user_version lost or reset)
@@ -976,6 +1001,10 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 	var existingScopeID string
 	_ = tx.QueryRowContext(ctx, `SELECT auth_scope_id FROM repos WHERE repo_key=?`, repoKey).Scan(&existingScopeID)
 	if existingScopeID != "" && snap.Repo.AuthScopeID != "" && snap.Repo.AuthScopeID != existingScopeID {
+		// touched_units has no cascading foreign key.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM touched_units WHERE fork_key IN (SELECT fork_key FROM forks WHERE repo_key=?)`, repoKey); err != nil {
+			return fmt.Errorf("clear stale-scope attribution: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM forks WHERE repo_key=?`, repoKey); err != nil {
 			return fmt.Errorf("clear stale-scope forks: %w", err)
 		}
@@ -1006,6 +1035,43 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 	if snap.Repo.APIVersion != "" || snap.Repo.AcquisitionMethod != "" || snap.Repo.AuthScopeID != "" {
 		if _, err = tx.ExecContext(ctx, `UPDATE repos SET api_version=?,acquisition_method=?,auth_scope_id=? WHERE repo_key=?`, snap.Repo.APIVersion, snap.Repo.AcquisitionMethod, snap.Repo.AuthScopeID, repoKey); err != nil {
 			return fmt.Errorf("update repo scope: %w", err)
+		}
+	}
+	if !snap.T2Present && snap.T1 != nil {
+		// Pin legacy comparison identity before a listing changes its default branch.
+		if _, err = tx.ExecContext(ctx, `UPDATE forks SET t2_json=json_set(t2_json, '$.ComparedBranch',
+			CASE WHEN json_extract(t2_json, '$.IsBranchWork') THEN coalesce(json_extract(t2_json, '$.ActiveBranch'), '')
+			ELSE coalesce(json_extract(t1_json, '$.DefaultBranch'), '') END)
+			WHERE fork_key=? AND t1_json<>'' AND t2_json<>'' AND coalesce(json_extract(t2_json, '$.ComparedBranch'), '')=''`, forkKey); err != nil {
+			return fmt.Errorf("preserve cached comparison branch: %w", err)
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE forks SET t2_json='', head_sha='', t2_fetched_at=''
+			WHERE fork_key=? AND t2_json<>'' AND (pushed_at<>? OR
+			(coalesce(json_extract(t2_json, '$.IsBranchWork'), 0)=0
+			AND coalesce(json_extract(t2_json, '$.ComparedBranch'), '')<>?))`,
+			forkKey, ts(snap.Fork.PushedAt), snap.T1.DefaultBranch); err != nil {
+			return fmt.Errorf("invalidate changed fork comparison: %w", err)
+		}
+	}
+	if t2 := snap.T2Invalidate; !snap.T2Present && t2 != nil && t2.ComparedBranch != "" {
+		// Legacy compares may lack a head SHA but still have a disproven ahead count.
+		// Match the original identity, including an empty head, before disabling reuse.
+		if _, err = tx.ExecContext(ctx, `UPDATE forks SET t2_json='', head_sha='', t2_fetched_at=''
+			WHERE fork_key=? AND pushed_at=? AND t2_json<>''
+			AND json_extract(t2_json, '$.HeadSHA')=? AND json_extract(t2_json, '$.ComparedBranch')=?
+			AND json_extract(t2_json, '$.BaseSHA')=? AND json_extract(t2_json, '$.AheadCount')=?`,
+			forkKey, ts(snap.Fork.PushedAt), t2.HeadSHA, t2.ComparedBranch, t2.BaseSHA, t2.AheadCount); err != nil {
+			return fmt.Errorf("invalidate cached comparison: %w", err)
+		}
+	}
+	if t2 := snap.T2Refresh; !snap.T2Present && t2 != nil && t2.HeadSHA != "" && t2.ComparedBranch != "" {
+		// Check the old row before the T1 upsert; another scan may have replaced it.
+		if _, err = tx.ExecContext(ctx, `UPDATE forks SET t2_json=json_set(t2_json, '$.BehindCount', ?)
+			WHERE fork_key=? AND pushed_at=? AND t2_json<>''
+			AND json_extract(t2_json, '$.HeadSHA')=? AND json_extract(t2_json, '$.ComparedBranch')=?
+			AND json_extract(t2_json, '$.BaseSHA')=? AND json_extract(t2_json, '$.AheadCount')=?`,
+			t2.BehindCount, forkKey, ts(snap.Fork.PushedAt), t2.HeadSHA, t2.ComparedBranch, t2.BaseSHA, t2.AheadCount); err != nil {
+			return fmt.Errorf("refresh cached behind count: %w", err)
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO forks(fork_key,repo_key,forge_id,owner,name,url,description,language,topics_json,stars,pushed_at,heat,tier,updated_at,merge_commits,merge_commit_truncated)
@@ -1049,7 +1115,11 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 	// Only replace compare/commit rows when the incoming data is authoritative
 	// (T2 was fetched). Otherwise a degraded scan would erase prior enrichment.
 	if snap.T2Present {
-		for _, q := range []string{"DELETE FROM compare_files WHERE fork_key=?", "DELETE FROM commits WHERE fork_key=?"} {
+		for _, q := range []string{
+			"DELETE FROM compare_files WHERE fork_key=?",
+			"DELETE FROM commits WHERE fork_key=?",
+			"DELETE FROM touched_units WHERE fork_key=? AND tier=0",
+		} {
 			if _, err = tx.ExecContext(ctx, q, forkKey); err != nil {
 				return fmt.Errorf("replace snapshot: %w", err)
 			}
@@ -1057,6 +1127,11 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 		for _, f := range snap.CompareFiles {
 			if err = insertFile(ctx, tx, "compare_files", forkKey, "", f); err != nil {
 				return err
+			}
+			if snap.T2 != nil && snap.T2.BaseSHA != "" && snap.T2.HeadSHA != "" {
+				if err = storeAnchors(ctx, tx, forkKey, snap.T2, f); err != nil {
+					return err
+				}
 			}
 		}
 		for _, c := range snap.Commits {
@@ -1788,6 +1863,72 @@ var schemaV5 = []string{
 	`ALTER TABLE forks ADD COLUMN merge_commit_truncated INTEGER NOT NULL DEFAULT 0`,
 	`CREATE TABLE IF NOT EXISTS merge_commit_history (fork_key TEXT NOT NULL REFERENCES forks(fork_key) ON DELETE CASCADE, idx INTEGER NOT NULL, parents INTEGER NOT NULL, PRIMARY KEY(fork_key, idx))`,
 	`CREATE INDEX IF NOT EXISTS merge_commit_history_fork_idx ON merge_commit_history(fork_key)`,
+}
+
+// schemaV6 adds SQLite persistence for Continual Category Discovery (cluster_runs,
+// clusters, cluster_members), Cross-Repo Lineage (global_lineage, lineage_occurrences),
+// and Touched Units attribution (touched_units), consolidating flat-file caches
+// into spoon.db.
+var schemaV6 = []string{
+	`CREATE TABLE IF NOT EXISTS cluster_runs (repo_key TEXT PRIMARY KEY, embedder_fp TEXT NOT NULL, computed_at TEXT NOT NULL, last_reassigned_at TEXT NOT NULL, next_cluster_seq INTEGER NOT NULL DEFAULT 0)`,
+	`CREATE TABLE IF NOT EXISTS clusters (repo_key TEXT NOT NULL, cluster_id TEXT NOT NULL, centroid BLOB NOT NULL, anchor_centroid BLOB NOT NULL, member_count INTEGER NOT NULL, label TEXT NOT NULL, summary TEXT, lineage_id TEXT, stable_since TEXT NOT NULL, PRIMARY KEY (repo_key, cluster_id))`,
+	`CREATE TABLE IF NOT EXISTS cluster_members (repo_key TEXT NOT NULL, fork_key TEXT NOT NULL, head_sha TEXT NOT NULL, cluster_id TEXT, embedding BLOB NOT NULL, PRIMARY KEY (repo_key, fork_key))`,
+	`CREATE INDEX IF NOT EXISTS cluster_members_cluster_idx ON cluster_members(repo_key, cluster_id)`,
+	`CREATE TABLE IF NOT EXISTS global_lineage (lineage_id TEXT PRIMARY KEY, embedder_fp TEXT NOT NULL, centroid BLOB NOT NULL, label TEXT NOT NULL, origin_repo TEXT NOT NULL, origin_cluster_id TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS lineage_occurrences (lineage_id TEXT NOT NULL, repo_key TEXT NOT NULL, cluster_id TEXT NOT NULL, member_count INTEGER NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, PRIMARY KEY (lineage_id, repo_key, cluster_id))`,
+	`CREATE INDEX IF NOT EXISTS lineage_occurrences_repo_idx ON lineage_occurrences(repo_key)`,
+	`CREATE TABLE IF NOT EXISTS touched_units (fork_key TEXT NOT NULL, path TEXT NOT NULL, base_sha TEXT NOT NULL, head_sha TEXT NOT NULL, tier INTEGER NOT NULL, units_json TEXT NOT NULL, skipped_reason TEXT, PRIMARY KEY (fork_key, path, base_sha, head_sha, tier))`,
+}
+
+// Legacy HTML patches lack proof of complete hunks; force refetch and remove
+// their derived search data while preserving REST file metadata and commits.
+// New validated patches use github_web_v2 so migration replay leaves them alone.
+// Replay v6: PR #147 briefly published version 6 without these tables.
+var schemaV7 = append(schemaV6,
+	`DELETE FROM documents WHERE fork_key IN (SELECT fork_key FROM compare_files WHERE patch_source='github_web')`,
+	`UPDATE forks SET t2_json='', t2_fetched_at='' WHERE fork_key IN (SELECT fork_key FROM compare_files WHERE patch_source='github_web')`,
+	`UPDATE compare_files SET patch=NULL, patch_source='' WHERE patch_source='github_web'`,
+)
+
+// schemaV8 clears derived evidence left by the published v7 cleanup, including
+// legacy commit-file patches. V7 erased the original compare provenance, so
+// also rebuild GitHub forks with no reusable T2 and cleared compare patches.
+// That conservative match can include other already-invalidated comparisons;
+// current REST/v2 T2 data is excluded. Empty head SHAs must not exclude legacy
+// caches. This fallback runs once: repair must retain freshly rebuilt T1-only
+// documents even if their cleared compare rows remain. T1, REST patches and
+// commits survive; affected documents, vectors, touched units, repository
+// clusters and connected lineages are rebuilt.
+var schemaV8 = []string{
+	`CREATE TEMP TABLE webdiff_v8_forks AS
+		SELECT fork_key FROM compare_files WHERE patch_source='github_web'
+		UNION SELECT fork_key FROM commit_files WHERE patch_source='github_web'
+		UNION SELECT f.fork_key FROM forks f JOIN repos r ON r.repo_key=f.repo_key
+		WHERE r.provider='github' AND f.t2_json='' AND f.t2_fetched_at=''
+		AND EXISTS (SELECT 1 FROM compare_files c WHERE c.fork_key=f.fork_key AND c.patch IS NULL AND c.patch_source='')`,
+	`CREATE TEMP TABLE webdiff_v8_repos AS
+		SELECT DISTINCT repo_key FROM forks WHERE fork_key IN (SELECT fork_key FROM webdiff_v8_forks)`,
+	`CREATE TEMP TABLE webdiff_v8_lineages AS
+		SELECT lineage_id FROM global_lineage WHERE origin_repo IN (SELECT repo_key FROM webdiff_v8_repos)
+		UNION SELECT lineage_id FROM lineage_occurrences WHERE repo_key IN (SELECT repo_key FROM webdiff_v8_repos)
+		UNION SELECT lineage_id FROM clusters WHERE repo_key IN (SELECT repo_key FROM webdiff_v8_repos) AND lineage_id IS NOT NULL`,
+	`DELETE FROM documents WHERE fork_key IN (SELECT fork_key FROM webdiff_v8_forks)`,
+	`UPDATE forks SET t2_json='', head_sha='', t2_fetched_at='' WHERE fork_key IN (SELECT fork_key FROM webdiff_v8_forks)`,
+	`UPDATE compare_files SET patch=NULL, patch_source='' WHERE patch_source='github_web'`,
+	`UPDATE commit_files SET patch=NULL, patch_source='' WHERE patch_source='github_web'`,
+	`DELETE FROM touched_units WHERE fork_key IN (SELECT fork_key FROM webdiff_v8_forks)`,
+	// JSON assignments/labels are independent of these tables. Cluster cache
+	// schema 4 invalidates older JSON through LoadCache, including already-v8
+	// stores whose affected repository set is no longer available here.
+	`DELETE FROM cluster_runs WHERE repo_key IN (SELECT repo_key FROM webdiff_v8_repos)`,
+	`DELETE FROM clusters WHERE repo_key IN (SELECT repo_key FROM webdiff_v8_repos)`,
+	`DELETE FROM cluster_members WHERE repo_key IN (SELECT repo_key FROM webdiff_v8_repos)`,
+	`UPDATE clusters SET lineage_id=NULL WHERE lineage_id IN (SELECT lineage_id FROM webdiff_v8_lineages)`,
+	`DELETE FROM lineage_occurrences WHERE repo_key IN (SELECT repo_key FROM webdiff_v8_repos) OR lineage_id IN (SELECT lineage_id FROM webdiff_v8_lineages)`,
+	`DELETE FROM global_lineage WHERE lineage_id IN (SELECT lineage_id FROM webdiff_v8_lineages)`,
+	`DROP TABLE webdiff_v8_lineages`,
+	`DROP TABLE webdiff_v8_repos`,
+	`DROP TABLE webdiff_v8_forks`,
 }
 
 // downgradeStep rolls a store that is one schema step ahead of

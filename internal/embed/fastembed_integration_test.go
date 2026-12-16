@@ -1,3 +1,5 @@
+//go:build fastembed_integration
+
 package embed
 
 import (
@@ -11,6 +13,7 @@ func TestFastEmbedIntegration(t *testing.T) {
 	if os.Getenv("ONNX_PATH") == "" {
 		t.Skip("ONNX_PATH not set")
 	}
+	t.Setenv("ONNX_PATH", os.Getenv("ONNX_PATH"))
 	model, err := NewFastEmbedEmbedder(FastEmbedConfig{CacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
