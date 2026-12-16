@@ -53,3 +53,15 @@ func TestTopicIDFScorerIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestTopicIDFMalformedJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "malformed.json")
+	for _, bad := range []string{`{"x":}`, `{"x":`, `{"x":1`, `{not-a-key:2}`} {
+		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadTopicIDFOverride(path, ""); err == nil || !strings.Contains(err.Error(), "invalid JSON") || !strings.Contains(err.Error(), "byte") {
+			t.Errorf("expected an actionable JSON parse error for %q, got %v", bad, err)
+		}
+	}
+}

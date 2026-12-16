@@ -57,27 +57,54 @@ func readTopicIDF(path string) (TopicIDF, error) {
 	// Decode tokens so duplicate keys and null weights cannot silently become
 	// a last-write-wins mapping or a zero-valued entry.
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+	// Parse numbers separately to keep arbitrarily long numeric literals
+	// out of error messages. Syntax errors should retain the parser's cause.
+	decoder.UseNumber()
+	parseError := func(err error) error {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return fmt.Errorf("invalid JSON near byte %d: %w", decoder.InputOffset()+1, err)
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, parseError(err)
+	}
+	if token != json.Delim('{') {
 		return nil, errors.New("expected a JSON object of topic weights")
 	}
 	corpus := make(TopicIDF)
 	for decoder.More() {
 		key, err := decoder.Token()
+		if err != nil {
+			return nil, parseError(err)
+		}
 		topic, ok := key.(string)
-		if err != nil || !ok || topic == "" || strings.TrimSpace(topic) != topic {
+		if !ok || topic == "" || strings.TrimSpace(topic) != topic {
 			return nil, errors.New("expected a nonempty topic without surrounding whitespace")
 		}
 		if _, seen := corpus[topic]; seen {
 			return nil, errors.New("duplicate topic in corpus")
 		}
 		token, err := decoder.Token()
-		weight, ok := token.(float64)
-		if err != nil || !ok || weight < 0 {
+		if err != nil {
+			return nil, parseError(err)
+		}
+		number, ok := token.(json.Number)
+		if !ok {
+			return nil, errors.New("expected a numeric topic weight")
+		}
+		weight, err := number.Float64()
+		if err != nil || weight < 0 {
 			return nil, errors.New("expected a nonnegative numeric topic weight")
 		}
 		corpus[topic] = weight
 	}
-	if token, err := decoder.Token(); err != nil || token != json.Delim('}') || len(corpus) == 0 {
+	token, err = decoder.Token()
+	if err != nil {
+		return nil, parseError(err)
+	}
+	if token != json.Delim('}') || len(corpus) == 0 {
 		return nil, errors.New("expected a complete, nonempty topic object")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
