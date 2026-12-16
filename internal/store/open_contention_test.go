@@ -8,6 +8,8 @@ import (
 )
 
 func TestOpenWaitsForABusyDatabase(t *testing.T) {
+	t.Setenv("TURSO_DATABASE_URL", "")
+	t.Setenv("TURSO_AUTH_TOKEN", "")
 	// The first switch to WAL needs an exclusive lock even on an existing file.
 	path := filepath.Join(t.TempDir(), "spoon.db")
 	db, err := sql.Open("libsql", storeDSN(path, nil))
