@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/svnbjrn/spoon/internal/unidiff"
 	"golang.org/x/net/html"
 )
 
@@ -283,7 +284,7 @@ func ParseHTML(r io.Reader) (map[string]string, int, error) {
 					// Retain declared old/new row counts so missing context is
 					// detectable even when the REST +/- totals still agree.
 					line = strings.TrimSpace(line)
-					if _, _, err := parseHunkHeader(line); err != nil {
+					if _, err := unidiff.ParseHunkHeader(line); err != nil {
 						return nil, -1, err
 					}
 					b.WriteString(line)
