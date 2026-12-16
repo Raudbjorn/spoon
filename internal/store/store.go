@@ -127,8 +127,15 @@ type Snapshot struct {
 	T2Invalidate *forge.T2Data
 }
 
+// Keep the last complete native listing separate from historical comparisons.
+type listingParent struct {
+	forge.ParentData
+	ListedForkIDs []string `json:"listedForkIDs"`
+}
+
 // RepoSnapshot is the read-side view of one upstream and its cached forks.
 type RepoSnapshot struct {
+	ListedForkIDs     []string
 	Parent            *forge.ParentData
 	ForksSyncedAt     time.Time
 	APIVersion        string
@@ -952,7 +959,17 @@ func (s *Store) UpsertSnapshots(ctx context.Context, snaps []Snapshot) error {
 	if len(snaps) == 0 {
 		return nil
 	}
-	return s.UpsertForkListIfCurrent(ctx, snaps[0].Repo, snaps, nil)
+	repo := snaps[0].Repo
+	// A mixed batch has no single membership or parent to publish.
+	if repo.Parent != nil {
+		for _, snap := range snaps[1:] {
+			if snap.Repo != repo {
+				repo = RepoRecord{}
+				break
+			}
+		}
+	}
+	return s.UpsertForkListIfCurrent(ctx, repo, snaps, nil)
 }
 
 // UpsertForkListIfCurrent skips superseded lists after obtaining the write
@@ -975,9 +992,30 @@ func (s *Store) UpsertForkListIfCurrent(ctx context.Context, repo RepoRecord, sn
 			return fmt.Errorf("expire empty fork listing: %w", err)
 		}
 	}
+	listed := len(snaps) > 0 && repo.Parent != nil && !repo.ForksSyncedAt.IsZero()
+	var ids []string
 	for _, snap := range snaps {
+		if listed {
+			if snap.T1 != nil && !snap.T1.IsRelated() {
+				ids = append(ids, snap.T1.ID)
+			}
+			// Write the parent and membership once for the whole batch.
+			snap.Repo.Parent, snap.Repo.ForksSyncedAt = nil, time.Time{}
+		}
 		if err := upsertSnapshotTx(ctx, tx, snap); err != nil {
 			return err
+		}
+	}
+	if listed {
+		sort.Strings(ids)
+		parentJSON, err := json.Marshal(listingParent{ParentData: *repo.Parent, ListedForkIDs: ids})
+		if err != nil {
+			return err
+		}
+		key := RepoKey(repo.Provider, repo.Host, repo.Owner, repo.Name)
+		if _, err = tx.ExecContext(ctx, `UPDATE repos SET parent_json=?, forks_synced_at=? WHERE repo_key=?`,
+			string(parentJSON), ts(repo.ForksSyncedAt), key); err != nil {
+			return fmt.Errorf("save fork listing: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1326,10 +1364,11 @@ func (s *Store) LoadRepoSnapshot(ctx context.Context, provider, host, owner, nam
 	}
 	snap := &RepoSnapshot{}
 	if parentJSON != "" {
-		snap.Parent = &forge.ParentData{}
-		if err := json.Unmarshal([]byte(parentJSON), snap.Parent); err != nil {
+		var parent listingParent
+		if err := json.Unmarshal([]byte(parentJSON), &parent); err != nil {
 			return nil, fmt.Errorf("decode parent for %s: %w", repoKey, err)
 		}
+		snap.Parent, snap.ListedForkIDs = &parent.ParentData, parent.ListedForkIDs
 	}
 	if syncedAt != "" {
 		snap.ForksSyncedAt, _ = time.Parse(time.RFC3339Nano, syncedAt)

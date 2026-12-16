@@ -31,14 +31,17 @@ func TestRelatedCacheMembershipIsPerInvocation(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	now := time.Now().UTC()
 	parent := &forge.ParentData{FullName: "up/repo", DefaultBranch: "main"}
+	// One completed listing contains both rows. Separate writes would replace membership.
+	var listing []store.Snapshot
 	for _, t1 := range []forge.T1Data{
 		{ID: "native/fork", Owner: "native", Name: "fork"},
 		{ID: "other/copy", Owner: "other", Name: "copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}},
 	} {
 		snapshot := store.SnapshotFromForge(store.RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "repo", FirstSeen: now, LastSeen: now, Parent: parent, ForksSyncedAt: now}, t1, nil, 0, 1, now)
-		if err := db.UpsertSnapshot(context.Background(), snapshot); err != nil {
-			t.Fatal(err)
-		}
+		listing = append(listing, snapshot)
+	}
+	if err := db.UpsertSnapshots(t.Context(), listing); err != nil {
+		t.Fatal(err)
 	}
 	for _, provider := range []*relatedRestoreForge{{}, {enabled: true}, {explicit: true}} {
 		m := &Model{provider: provider, db: db, auth: forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}, input: "up/repo"}

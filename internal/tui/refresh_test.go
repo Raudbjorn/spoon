@@ -401,3 +401,44 @@ func TestGiteaCachedComparisonsRequireInstalledTip(t *testing.T) {
 		}
 	}
 }
+
+func TestListingMembershipExcludesHistoricalComparisons(t *testing.T) {
+	m := refreshModel(t)
+	m.db, _ = documentStore(t)
+	m.provider = &restoreFakeForge{}
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	m.forks = m.forks[:1]
+	m.forks[0].Fork.Name = "tool"
+	m.forks[0].T2 = &forge.T2Data{Performed: true, AheadCount: 2}
+	a := m.forks[0].Fork
+	m.persistCompare(0, nil)
+	for _, rows := range [][]ScoredFork{m.forks, nil, {makeSF("bob/tool", 80, "", "", 0)}} {
+		m.forks = rows
+		if msg := m.persistForkList()(); msg != nil {
+			t.Fatal(msg)
+		}
+	}
+	got, ok := m.startFetch()().(cachedLoadMsg)
+	if !ok || len(got.forks) != 1 || got.forks[0].ID != "bob/tool" || got.snap.ValidT2(a) == nil {
+		t.Fatalf("listed=%v cached=%v, want bob only with alice history retained", got.forks, ok)
+	}
+}
+
+func TestRelatedOnlyListingFailureKeepsPendingNativeWrite(t *testing.T) {
+	m := refreshModel(t)
+	m.db, _ = documentStore(t)
+	m.provider = &restoreFakeForge{}
+	m.auth = forge.AuthInfo{Provider: forge.ProviderGitHub, Host: "github.com"}
+	m.setMaxTier(2)
+	m.forks = m.forks[:1]
+	initial := m.persistForkList()
+	m.handleForksFetched(forksFetchedMsg{warn: errors.New("native listing failed"), forks: []forge.T1Data{{ID: "verified/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry"}}}})
+	defer m.cancelEnrichment()
+	if msg := initial(); msg != nil {
+		t.Fatal(msg)
+	}
+	got, ok := m.startFetch()().(cachedLoadMsg)
+	if !ok || len(got.forks) != 1 || got.forks[0].ID != "alice/tool" {
+		t.Fatalf("lost native listing: cached=%v rows=%d", ok, len(got.forks))
+	}
+}

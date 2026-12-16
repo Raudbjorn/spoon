@@ -158,7 +158,9 @@ type Model struct {
 	errMsg      string
 	// acquisition holds the terminal acquisition metadata from the most recent
 	// ListForks run. It is nil when the provider does not supply a report.
-	acquisition *forge.AcquisitionReport
+	acquisition    *forge.AcquisitionReport
+	listIncomplete bool
+	listSyncedAt   time.Time
 
 	// Table state
 	cursor  int
@@ -714,6 +716,11 @@ func (m *Model) handleCachedLoad(msg cachedLoadMsg) (tea.Model, tea.Cmd) {
 	// A cached list carries no acquisition report; keep the previous
 	// repository's listing figures off this one.
 	m.acquisition = nil
+	m.listIncomplete = false
+	m.listSyncedAt = time.Time{}
+	if msg.snap != nil {
+		m.listSyncedAt = msg.snap.ForksSyncedAt
+	}
 	m.unreachable = 0
 
 	m.scoreForks(msg.forks)
@@ -829,10 +836,18 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 	}
 	// Store the terminal acquisition report if the provider supplied one.
 	m.acquisition = msg.Report
+	m.listSyncedAt = time.Now().UTC()
+	m.listIncomplete = msg.warn != nil
+	if r := msg.Report; r != nil {
+		m.listIncomplete = m.listIncomplete || r.Error != "" || r.CapReason != "" || r.Unresolved > 0 || r.ExpectedRows > r.UniqueRows
+	}
 	m.refresh = m.fetchRefresh
 	m.unreachable = 0
 
 	m.scoreForks(msg.forks)
+	if len(msg.forks) != 0 && len(m.forks) == 0 {
+		m.listIncomplete = true
+	}
 	m.view = viewTable
 	// Snap rather than assign 0: a filter carried across a refresh may hide
 	// the first fork, and the cursor must never land on a hidden row.
@@ -1503,18 +1518,16 @@ func (m *Model) fetchRepository(refresh bool) tea.Cmd {
 			snap, _ = db.LoadRepoSnapshotExact(context.Background(), storeProvider, storeHost, owner, name,
 				m.auth.APIVersion, m.auth.AuthMode, m.auth.AuthScopeID)
 		}
-		if !relatedReposEnabled(provider) && snap != nil && snap.Parent != nil && len(snap.Forks) > 0 && time.Since(snap.ForksSyncedAt) < forkListTTL {
-			restoreCompareBaseline(provider, snap.Parent, owner+"/"+name)
-			forks := make([]forge.T1Data, 0, len(snap.Forks))
-			for _, cf := range snap.Forks {
-				if !cf.T1.IsRelated() {
+		if !relatedReposEnabled(provider) && snap != nil && snap.Parent != nil && len(snap.ListedForkIDs) > 0 && time.Since(snap.ForksSyncedAt) < forkListTTL {
+			forks := make([]forge.T1Data, 0, len(snap.ListedForkIDs))
+			for _, id := range snap.ListedForkIDs {
+				if cf := snap.Fork(id); cf != nil && !cf.T1.IsRelated() {
 					forks = append(forks, cf.T1)
 				}
 			}
-			return cachedLoadMsg{
-				parent: *snap.Parent,
-				forks:  forks,
-				snap:   snap,
+			if len(forks) == len(snap.ListedForkIDs) {
+				restoreCompareBaseline(provider, snap.Parent, owner+"/"+name)
+				return cachedLoadMsg{parent: *snap.Parent, forks: forks, snap: snap}
 			}
 		}
 
@@ -1586,10 +1599,13 @@ func (m *Model) storeRepoRecord(withParent bool, syncedAt time.Time) (store.Repo
 // persistForkList writes the freshly fetched (and scored) fork list to the
 // store as a background command, stamping the parent and the sync time.
 func (m *Model) persistForkList() tea.Cmd {
-	if m.db == nil {
+	if m.db == nil || m.listIncomplete {
 		return nil
 	}
-	repo, ok := m.storeRepoRecord(true, time.Now().UTC())
+	if m.listSyncedAt.IsZero() {
+		m.listSyncedAt = time.Now().UTC()
+	}
+	repo, ok := m.storeRepoRecord(true, m.listSyncedAt)
 	if !ok {
 		return nil
 	}
@@ -1609,6 +1625,9 @@ func (m *Model) persistForkList() tea.Cmd {
 		snap := store.SnapshotFromForge(repo, f.Fork, nil, f.Heat.Score, f.Heat.Tier, now)
 		attachDocument(&snap, f)
 		snaps = append(snaps, snap)
+	}
+	if len(snaps) == 0 && len(m.forks) > 0 {
+		return nil
 	}
 	if m.listWrites == nil {
 		m.listWrites = &sync.Map{}
