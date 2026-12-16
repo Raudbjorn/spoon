@@ -77,7 +77,7 @@ func TestRankPoolLimitAndDegenerateCases(t *testing.T) {
 	if empty := p.Probabilities(10); empty == nil || len(empty) != 0 {
 		t.Fatalf("expected empty array, got %#v", empty)
 	}
-	if err := p.Add("last", HeatResult{Score: 20}); err != nil {
+	if err := p.Add("last", HeatResult{Score: 20, Components: []Component{{Name: "evicted", Points: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if solo := p.Probabilities(10)[0]; solo.MeanRank != 1 || solo.TopKProb != 1 || solo.SUCRA != 1 || !slices.Equal(solo.RankDist, []float64{1}) {
@@ -86,6 +86,12 @@ func TestRankPoolLimitAndDegenerateCases(t *testing.T) {
 	for _, id := range []string{"c", "b", "a", "z"} {
 		if err := p.Add(id, HeatResult{Score: 30}); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// Even unused capacity must release the evicted fork's component slice.
+	for _, row := range p.rows[:cap(p.rows)] {
+		if row.components != nil {
+			t.Fatal("pool retained components of an evicted fork")
 		}
 	}
 	rows := p.Probabilities(10)

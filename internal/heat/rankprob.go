@@ -36,10 +36,9 @@ func (p *RankPool) Add(id string, h HeatResult) error {
 		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.id, b.id))
 	})
 	if i < p.Limit {
-		if len(p.rows) == p.Limit {
-			p.rows = p.rows[:p.Limit-1]
-		}
-		p.rows = slices.Insert(p.rows, i, row)
+		// At capacity the insertion overwrites the evicted row in the same operation.
+		keep := min(len(p.rows), p.Limit-1)
+		p.rows = slices.Insert(p.rows[:keep], i, row)
 	}
 	return nil
 }
