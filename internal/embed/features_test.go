@@ -49,6 +49,16 @@ func TestBuildFeatures_Basic(t *testing.T) {
 	}
 }
 
+func TestBuildFeaturesDefaultDiffBudget(t *testing.T) {
+	t2 := forge.T2Data{Diffs: []forge.FileDiff{{Path: strings.Repeat("á", 2100)}}}
+	for _, limit := range []int{0, -1} {
+		got := BuildFeatures(t2, "", limit)
+		if !got.DiffTruncated || len([]rune(got.DiffChunk)) != 2000 {
+			t.Errorf("limit %d: got %d runes, truncated=%t", limit, len([]rune(got.DiffChunk)), got.DiffTruncated)
+		}
+	}
+}
+
 func TestBuildFeatures_CapsLargestAtRuneBudget(t *testing.T) {
 	t2 := forge.T2Data{
 		Diffs: []forge.FileDiff{
