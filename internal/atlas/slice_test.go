@@ -48,3 +48,14 @@ func TestSliceTailBudget(t *testing.T) {
 		t.Fatalf("%+v", last)
 	}
 }
+
+func TestSliceIncompletePatch(t *testing.T) {
+	f := forge.FileDiff{Path: "a.go", Patch: "@@ -1 +1 @@\n-a\n+b\n", Additions: 2, Deletions: 2}
+	if r := Slice([]forge.FileDiff{f}); len(r.Units) != 0 || len(r.Unknown) != 1 {
+		t.Fatalf("incomplete patch: %+v", r)
+	}
+	f.Additions, f.Deletions = 1, 1
+	if r := Slice([]forge.FileDiff{f}); len(r.Units) != 1 || len(r.Unknown) != 0 {
+		t.Fatalf("complete patch: %+v", r)
+	}
+}
