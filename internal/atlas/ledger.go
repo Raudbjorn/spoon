@@ -235,10 +235,8 @@ func splitLedger(clusters []Cluster) (disp, ahead []Cluster, gaps []Gap) {
 			continue
 		}
 		if len(c.Units) == 0 && len(c.FilteredPaths) == 0 {
-			if len(c.Gaps) == 0 {
-				c.Gaps = []Gap{{SourceFork: firstFork(c), HeadSHA: c.HeadSHA, Stage: "discover", Reason: "not_compared"}}
-			}
 			normalized := make([]Gap, 0, len(c.Gaps))
+			seenForks := map[string]bool{}
 			for _, g := range c.Gaps {
 				if g.SourceFork == "" {
 					g.SourceFork = firstFork(c)
@@ -254,6 +252,17 @@ func splitLedger(clusters []Cluster) (disp, ahead []Cluster, gaps []Gap) {
 					g.Stage = "discover"
 				}
 				normalized = append(normalized, g)
+				if g.SourceFork != "" {
+					seenForks[g.SourceFork] = true
+				}
+			}
+			for _, fork := range c.Forks {
+				if !seenForks[fork] {
+					normalized = append(normalized, Gap{SourceFork: fork, HeadSHA: c.HeadSHA, Stage: "discover", Reason: "not_compared", Detail: "cluster produced no units"})
+				}
+			}
+			if len(normalized) == 0 {
+				normalized = append(normalized, Gap{SourceFork: firstFork(c), HeadSHA: c.HeadSHA, Stage: "discover", Reason: "not_compared", Detail: "cluster produced no units"})
 			}
 			gaps = append(gaps, normalized...)
 			if !hasAcquisitionGap(normalized) {
