@@ -115,6 +115,7 @@ type ReadmeFetcher interface {
 // PipelineInputs are the inputs to the clustering pass after T2 enrichment.
 type PipelineInputs struct {
 	Provider      string // "github" / "gitlab" / "other" — used for cache key
+	Host          string // Required to reuse directory centrality across runs.
 	UpstreamOwner string
 	UpstreamRepo  string
 	Upstream      forge.ParentData
@@ -595,7 +596,7 @@ func loadOrComputeDirCentrality(
 	if provider == "" {
 		provider = "github"
 	}
-	if dc, ok := repo.LoadCache(provider, inputs.UpstreamOwner, inputs.UpstreamRepo); ok {
+	if dc, ok := repo.LoadCache(provider, inputs.Host, inputs.UpstreamOwner, inputs.UpstreamRepo); ok {
 		return dc, true
 	}
 	dc, err := repo.Compute(ctx, inputs.TreeSource, inputs.CommitSource, provider,
@@ -603,6 +604,10 @@ func loadOrComputeDirCentrality(
 	if err != nil {
 		fmt.Fprintf(logger, "[cluster] centrality unavailable (%v); continuing without ChangeImpact\n", err)
 		return nil, false
+	}
+	dc.Host = inputs.Host
+	if dc.Host == "" {
+		return dc, true
 	}
 	if saveErr := repo.SaveCache(dc); saveErr != nil {
 		fmt.Fprintf(logger, "[cluster] centrality cache save failed: %v (non-fatal)\n", saveErr)

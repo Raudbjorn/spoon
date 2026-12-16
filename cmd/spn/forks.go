@@ -215,6 +215,8 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--rpm must be in (0, 900]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			githubRPM = value
+		case "--patterns":
+			opts.Patterns = true
 		case "--change-units":
 			details.changeUnits = true
 		case "--files":
@@ -222,9 +224,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		case "--commits":
 			details.commits = true
 		case "--commit-files":
-			details.files = true
-			details.commits = true
-			details.commitFiles = true
+			details.files, details.commits, details.commitFiles = true, true, true
 			opts.CommitFiles = true
 		case "--commit-file-budget":
 			if i+1 >= len(args) {
@@ -1463,6 +1463,9 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 		"visibility":  visibilityToJSON(r),
 		"momentum":    momentumToJSON(r.Momentum),
 	}
+	if r.Pattern != nil {
+		out["patternProfile"] = r.Pattern
+	}
 	if r.Fork.Relationship != nil {
 		out["relationship"] = r.Fork.Relationship
 	}
@@ -1775,6 +1778,9 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 		"relationship", "related_upstream", "common_ancestor_sha", "related_upstream_branch", "related_candidate_branch", "related_upstream_head_sha", "related_candidate_head_sha",
 		"comparison_baseline", "comparison_branch", "comparison_upstream_head_sha", "relationship_invalidated", "comparison_unavailable",
 	}
+	if opts.Patterns {
+		header = append(header, "pattern_force_pair", "pattern_scale", "pattern_aliveness")
+	}
 	if err := w.writeRecord(header); err != nil {
 		return agentio.NewError(agentio.CodeInternal, "write csv header: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
 	}
@@ -1807,7 +1813,18 @@ func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, own
 		if !shouldEmitFork(opts, r) {
 			continue
 		}
-		if err := w.writeRecord(forkToCSVRow(r)); err != nil {
+		row := forkToCSVRow(r)
+		if opts.Patterns {
+			var pair, scale, verdict string
+			if p := r.Pattern; p != nil {
+				scale, verdict = p.Scale, p.Aliveness.Verdict
+				if len(p.ForcePairs) > 0 {
+					pair = p.ForcePairs[0].Name
+				}
+			}
+			row = append(row, pair, scale, verdict)
+		}
+		if err := w.writeRecord(row); err != nil {
 			return agentio.NewError(agentio.CodeInternal, "write csv row: "+err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
