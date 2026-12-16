@@ -25,6 +25,22 @@ func EnsureBare(ctx context.Context, dir, url string) error {
 	return nil
 }
 
+// FetchHeads pulls the named commits into a bare cache. A missing object
+// is the caller's error; this does not invent a patch.
+func FetchHeads(ctx context.Context, repo, remote string, shas []string) error {
+	if len(shas) == 0 {
+		return nil
+	}
+	args := []string{"-C", repo, "fetch", "--no-tags", remote}
+	args = append(args, shas...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("fetch: %w: %s", err, out)
+	}
+	return nil
+}
+
 // LocalDiff runs git diff in a local repo. It does not call GitHub.
 func LocalDiff(ctx context.Context, repo, base, head string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", repo, "diff", "--find-renames", "--unified=3", base, head)
