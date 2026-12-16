@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -9,24 +10,50 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/svnbjrn/spoon/internal/cluster"
+	"github.com/svnbjrn/spoon/internal/authops"
 	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/embed"
 	"github.com/svnbjrn/spoon/internal/forge"
-	"github.com/svnbjrn/spoon/internal/genai"
 	"github.com/svnbjrn/spoon/internal/gitea"
 	gh "github.com/svnbjrn/spoon/internal/github"
 	"github.com/svnbjrn/spoon/internal/gitlab"
 	"github.com/svnbjrn/spoon/internal/heat"
+	"github.com/svnbjrn/spoon/internal/setupcheck"
+	"github.com/svnbjrn/spoon/internal/store"
 	"github.com/svnbjrn/spoon/internal/tui"
+	"github.com/svnbjrn/spoon/internal/tui/settings"
+	"github.com/svnbjrn/spoon/internal/tui/theme"
 )
 
 var version = "0.3.0-dev"
 
 func main() {
+	// Zero-configuration first run: make sure a documented default config
+	// exists before anything consults it. Never fatal — a bad or unwritable
+	// config degrades to built-in defaults with a warning.
+	bootstrap := config.Bootstrap
+	if len(os.Args) >= 3 && os.Args[1] == "auth" && os.Args[2] == "storage" {
+		if err := authops.ValidateStorageArgs("spoon", os.Args[3:]); err != nil {
+			os.Exit(err.Emit(os.Stderr))
+		}
+		// Storage commands must see the pre-migration config; see BootstrapSnapshot.
+		bootstrap = config.BootstrapSnapshot
+	}
+	boot := bootstrap(os.Stderr)
+	cfg := boot.Config
+	if boot.Warning != nil {
+		fmt.Fprintf(os.Stderr, "warning: ignoring config: %v\n", boot.Warning)
+	}
+
 	// Subcommand dispatch: "spoon threads <pr-ref> ..."
 	if len(os.Args) >= 2 && os.Args[1] == "threads" {
-		os.Exit(runThreads(os.Args[2:]))
+		effective := config.ResolveEffectiveConfig(cfg, nil, config.EnvironmentSnapshot())
+		os.Exit(runThreadsWithEffective(os.Args[2:], effective))
+	}
+
+	// Subcommand dispatch: "spoon auth login ..." (GitHub OAuth web flow)
+	if len(os.Args) >= 2 && os.Args[1] == "auth" {
+		os.Exit(authops.Run("spoon", os.Args[2:], os.Stdout, os.Stderr, boot, config.EnvironmentSnapshot()))
 	}
 
 	// Subcommand dispatch: "spoon setup ..."
@@ -35,6 +62,8 @@ func main() {
 	}
 
 	var repo string
+	var relatedRepos []string
+	relatedDiscovery := false
 	noColor := false
 	refresh := false
 	forgeFlag := ""
@@ -44,13 +73,11 @@ func main() {
 	// turns it off. Embedding runs in-process — no external services involved.
 	noCluster := false
 	var heatWeights map[string]float64
+	maxTier := 3
 	clusterTop := 50
-	clusterEpsilon := 0.0 // resolved per backend below unless set explicitly
+	clusterEpsilon := 0.0 // 0.55 (lexical) unless set explicitly
+	clusterEpsilonSet := false
 	clusterMinSize := 3
-	embedderBackend := ""
-	openvinoModel := ""
-	openvinoDevice := ""
-	openvinoPooling := ""
 
 	// MDG centrality backend. Off by default; --full-mdg opts in. --no-mdg
 	// reverts to off (useful for users who set the env var elsewhere).
@@ -71,6 +98,15 @@ func main() {
 			noColor = true
 		case "--refresh", "--no-cache":
 			refresh = true
+		case "--related-discovery":
+			relatedDiscovery = true
+		case "--related-repo":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --related-repo requires OWNER/REPO")
+				os.Exit(1)
+			}
+			i++
+			relatedRepos = append(relatedRepos, args[i])
 		case "--forge":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --forge requires a value")
@@ -103,6 +139,18 @@ func main() {
 				os.Exit(1)
 			}
 			heatWeights = w
+		case "--tier":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "Error: --tier requires a value")
+				os.Exit(1)
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 1 || n > 3 {
+				fmt.Fprintln(os.Stderr, "Error: --tier must be 1, 2, or 3")
+				os.Exit(1)
+			}
+			maxTier = n
 		case "--no-cluster":
 			noCluster = true
 		case "--cluster-top":
@@ -129,6 +177,7 @@ func main() {
 				os.Exit(1)
 			}
 			clusterEpsilon = f
+			clusterEpsilonSet = true
 		case "--cluster-min-size":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "Error: --cluster-min-size requires a value")
@@ -141,38 +190,6 @@ func main() {
 				os.Exit(1)
 			}
 			clusterMinSize = n
-		case "--embedder-backend":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --embedder-backend requires a value")
-				os.Exit(1)
-			}
-			i++
-			embedderBackend = strings.ToLower(args[i])
-		case "--openvino-model":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --openvino-model requires a value")
-				os.Exit(1)
-			}
-			i++
-			openvinoModel = args[i]
-		case "--openvino-device":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --openvino-device requires a value")
-				os.Exit(1)
-			}
-			i++
-			openvinoDevice = args[i]
-		case "--openvino-pooling":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --openvino-pooling requires a value")
-				os.Exit(1)
-			}
-			i++
-			openvinoPooling = strings.ToLower(args[i])
-			if _, ok := embed.ParsePooling(openvinoPooling); !ok {
-				fmt.Fprintln(os.Stderr, "Error: --openvino-pooling must be 'cls', 'mean', or 'last'")
-				os.Exit(1)
-			}
 		case "--full-mdg":
 			fullMDG = true
 		case "--no-mdg":
@@ -182,6 +199,10 @@ func main() {
 			strictMDG = true
 		default:
 			if !strings.HasPrefix(args[i], "-") && (strings.Contains(args[i], "/") || strings.HasPrefix(args[i], "topic:")) {
+				if repo != "" {
+					fmt.Fprintln(os.Stderr, "Error: only one upstream repository is supported")
+					os.Exit(1)
+				}
 				repo = args[i]
 			} else {
 				fmt.Fprintf(os.Stderr, "Unknown flag: %s\n", args[i])
@@ -191,66 +212,147 @@ func main() {
 		}
 	}
 
-	if noColor {
-		os.Setenv("NO_COLOR", "1")
+	settingsFlags := map[string]string{}
+	if forgeFlag != "" {
+		settingsFlags["forge.provider"] = forgeFlag
 	}
+	if forgeHost != "" {
+		settingsFlags["forge.host"] = forgeHost
+	}
+	if noColor {
+		settingsFlags["ui.color"] = "no-color"
+	}
+	env := config.EnvironmentSnapshot()
+	effective := config.ResolveEffectiveConfig(cfg, settingsFlags, env)
+	forgeFlag, forgeHost = effective.Forge.Provider.Value, effective.Forge.Host.Value
+	if len(relatedRepos) > 0 {
+		var err error
+		relatedRepos, err = gh.ParseRelatedRepos(relatedRepos)
+		if err == nil {
+			err = gh.ValidateRelatedTarget(repo, forgeFlag, forgeHost)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	tuiContext, err := resolveTUIContextWithNoColor(effective, noColor)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	theme.PinColorProfile(tuiContext)
 
 	ctx := context.Background()
 
-	// Resolve the embedder backend (flag > env > config > builtin) and
-	// construct it up front so a misconfigured openvino setup fails fast
-	// instead of silently degrading clustering mid-run.
-	embedderBackend, ovCfg := resolveEmbedderConfig(embedderBackend, openvinoModel, openvinoDevice, openvinoPooling)
-	embedder, embedderID, closeEmbedder, err := embed.SelectBackend(embedderBackend, ovCfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-	defer closeEmbedder()
-	if clusterEpsilon == 0 {
-		clusterEpsilon = defaultEpsilonFor(embedderBackend)
+	// The interactive TUI clusters with the built-in lexical embedder
+	// (zero-setup, portable, no native runtime). Semantic search and
+	// persistence — the fastembed paths — live in the `spn` agent CLI.
+	if !clusterEpsilonSet {
+		clusterEpsilon = 0.55
 	}
 
-	// Detect provider from repo URL and flags
-	provider, auth, repoArg, err := createProvider(ctx, repo, forgeFlag, forgeHost)
+	provider, auth, repoArg, err := createProvider(ctx, repo, forgeFlag, forgeHost, effective)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
+	}
+	if len(relatedRepos) > 0 {
+		if err := provider.(*gh.GHProvider).ConfigureRelatedRepos(relatedRepos); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if err := configureRelatedDiscovery(provider, auth, repo, forgeHost, relatedDiscovery); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	relatedEnabled := false
+	if configured, ok := provider.(interface{ RelatedReposEnabled() bool }); ok {
+		relatedEnabled = configured.RelatedReposEnabled()
 	}
 
 	tuiClusterOpts := tui.ClusterOptions{
 		Enabled:           !noCluster,
 		TopN:              clusterTop,
 		Epsilon:           clusterEpsilon,
+		EpsilonSet:        clusterEpsilonSet,
 		MinClusterSize:    clusterMinSize,
 		Refresh:           refresh,
+		DisableCache:      relatedEnabled,
 		CentralityBackend: backendFor(fullMDG),
 		StrictMDG:         strictMDG,
 	}
-	if embedderBackend != "" && embedderBackend != embed.BackendBuiltin {
-		tuiClusterOpts.Embedder = embedder
-		tuiClusterOpts.EmbedderID = embedderID
-		// Zero-shot categories need a semantic embedder.
-		tuiClusterOpts.Categorize = embedderBackend == embed.BackendOpenVINO
-	}
-	if !noCluster {
-		polisher, closePolisher, lerr := newLabelPolisher()
-		if lerr != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", lerr)
-			os.Exit(1)
+	// The global store is mandatory: every run reads and writes it, and an
+	// unusable store means silently uncached, unpersisted sessions — fail
+	// loudly instead.
+	db, err := store.OpenDefault()
+	if err != nil && errors.Is(err, store.ErrSchemaNewerThanSupported) && store.SupportsDowngrade() {
+		if path, perr := store.DefaultPath(); perr == nil {
+			fmt.Fprintf(os.Stderr, "spoon store at %s is one schema step ahead of this binary; downgrading in place (newer columns preserved in repos_v4backup)...\n", path)
+			if raw, oerr := store.OpenForDowngrade(path); oerr == nil {
+				if derr := raw.Downgrade(context.Background()); derr == nil {
+					raw.Close()
+					db, err = store.OpenDefault()
+				} else {
+					raw.Close()
+					err = derr
+				}
+			} else {
+				err = oerr
+			}
 		}
-		if polisher != nil {
-			tuiClusterOpts.LabelPolisher = polisher
-			defer closePolisher()
-		}
 	}
-	m := tui.NewModelWithCluster(provider, auth, repoArg, refresh, tuiClusterOpts).WithHeatWeights(heatWeights)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: cannot open spoon store: %v\n", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	settingsModel := settings.NewFromLayer(boot.Layer, db).
+		WithFlags(settingsFlags).
+		WithEnvironment(env).
+		WithEffective(effective).
+		WithActionDeps(settingsActionDeps(env))
+	m := tui.NewModelWithCluster(provider, auth, repoArg, refresh, tuiClusterOpts).
+		WithHeatWeights(heatWeights).WithMaxTier(maxTier).WithStore(db).
+		WithQueryScorer(tuiQueryScorer(db, effective, env)).WithTheme(tuiContext).WithSettings(settingsModel)
 	p := tea.NewProgram(m, tea.WithAltScreen())
 
-	if _, err := p.Run(); err != nil {
+	_, err = p.Run()
+	if ghp, ok := provider.(*gh.GHProvider); ok && relatedEnabled {
+		ghp.CloseRelatedGit()
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func settingsActionDeps(_ map[string]string) settings.ActionDeps {
+	return settings.ActionDeps{
+		Provider: setupcheck.LocalProviderProbe,
+		StoreOpen: func() (setupcheck.Store, error) {
+			opened, err := store.OpenDefault()
+			return opened, err
+		},
+		Clipboard: tui.CopyToClipboard,
+	}
+}
+
+// tuiQueryScorer returns the scorer the `R` intent ranking uses from the
+// startup-owned effective configuration result.
+func tuiQueryScorer(db *store.Store, effective config.EffectiveConfig, env map[string]string) embed.QueryScorer {
+	voyageCfg, active, err := embed.ResolveVoyageEffective(context.Background(), effective, false, db, env)
+	if err != nil || !active {
+		return nil
+	}
+	reranker, err := embed.NewVoyageReranker(voyageCfg)
+	if err != nil {
+		return nil
+	}
+	return reranker
 }
 
 // backendFor maps the --full-mdg flag to the cluster.PipelineOptions
@@ -262,61 +364,26 @@ func backendFor(fullMDG bool) string {
 	return ""
 }
 
-// newLabelPolisher builds the cluster label polisher from config/env
-// (labeler.modelPath or $SPOON_OPENVINO_LABELER). Returns (nil, nil, nil)
-// when no labeler is configured.
-func newLabelPolisher() (cluster.LabelPolisher, func(), error) {
-	modelPath := os.Getenv("SPOON_OPENVINO_LABELER")
-	device := ""
-	if cfg, cerr := config.LoadDefault(); cerr == nil && cfg != nil {
-		modelPath = config.Coalesce(modelPath, cfg.Labeler.ModelPath)
-		device = cfg.Labeler.Device
+func configureRelatedDiscovery(provider forge.Forge, auth forge.AuthInfo, repo, forgeHost string, requested bool) error {
+	configured, ok := provider.(interface{ ConfigureRelatedDiscovery(bool) error })
+	if !ok {
+		return nil
 	}
-	if modelPath == "" {
-		return nil, nil, nil
+	// Empty input opens the single-repository picker. Topic mode keeps its
+	// existing scope; discovery is limited to public github.com repositories.
+	enabled := requested && !strings.HasPrefix(repo, "topic:") && auth.Provider == forge.ProviderGitHub &&
+		(auth.Host == "" || strings.EqualFold(auth.Host, "github.com")) &&
+		(forgeHost == "" || strings.EqualFold(forgeHost, "github.com"))
+	if repo != "" {
+		enabled = enabled && gh.ValidateRelatedTarget(repo, auth.Provider.String(), forgeHost) == nil
 	}
-	p, err := genai.NewLabelPolisher(genai.Config{ModelPath: modelPath, Device: device})
-	if err != nil {
-		return nil, nil, err
-	}
-	return p, p.Close, nil
-}
-
-// resolveEmbedderConfig layers the embedder backend settings: flag > env >
-// config file. Returns the resolved backend name and OpenVINO config.
-func resolveEmbedderConfig(backend, model, device, pooling string) (string, embed.OpenVINOConfig) {
-	var fileCfg config.EmbedderConfig
-	if cfg, cerr := config.LoadDefault(); cerr != nil {
-		fmt.Fprintf(os.Stderr, "warning: ignoring spoon config: %v\n", cerr)
-	} else if cfg != nil {
-		fileCfg = cfg.Embedder
-	}
-	backend = strings.ToLower(config.Coalesce(backend, os.Getenv("SPOON_EMBEDDER_BACKEND"), fileCfg.Backend))
-	model = config.Coalesce(model, os.Getenv("SPOON_OPENVINO_MODEL"), fileCfg.ModelPath)
-	device = config.Coalesce(device, os.Getenv("SPOON_OPENVINO_DEVICE"), fileCfg.Device)
-	pooling = strings.ToLower(config.Coalesce(pooling, fileCfg.Pooling))
-	var p embed.Pooling
-	if pooling != "" {
-		p, _ = embed.ParsePooling(pooling)
-	}
-	return backend, embed.OpenVINOConfig{ModelPath: model, Device: device, Pooling: p}
-}
-
-// defaultEpsilonFor returns the per-backend default cosine-distance cutoff:
-// neural embeddings (openvino) separate at a tighter scale than the lexical
-// embedder.
-func defaultEpsilonFor(backend string) float64 {
-	if backend == embed.BackendOpenVINO {
-		return 0.35
-	}
-	return 0.55
+	return configured.ConfigureRelatedDiscovery(enabled)
 }
 
 // createProvider detects the forge provider from the repo URL and flags,
 // creates the appropriate Forge implementation, and returns it with auth info.
 // repoArg is returned as the owner/repo string to pass to TUI (without host prefix).
-func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (forge.Forge, forge.AuthInfo, string, error) {
-	// Determine provider
+func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string, effective config.EffectiveConfig) (forge.Forge, forge.AuthInfo, string, error) {
 	var forceProvider forge.Provider
 	switch forgeFlag {
 	case "gitlab":
@@ -327,7 +394,6 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 		forceProvider = forge.ProviderGitea
 	}
 
-	// If no repo given, default to GitHub provider for interactive mode
 	if repo == "" {
 		if forceProvider == forge.ProviderGitea {
 			host := forgeHost
@@ -350,8 +416,7 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 			client := gitlab.NewClient(host, token)
 			return gitlab.NewProvider(client, auth), auth, "", nil
 		}
-		// Default: GitHub
-		client, status, err := gh.CheckAuth()
+		client, status, err := gh.CheckAuthWithEffective(effective)
 		if err != nil {
 			return nil, forge.AuthInfo{}, "", fmt.Errorf("GitHub auth: %w", err)
 		}
@@ -360,18 +425,13 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 		return provider, auth, "", nil
 	}
 
-	// Parse repo URL to detect provider
 	parsed, err := forge.Parse(forge.Config{
-		RepoURL:       repo,
-		ForceProvider: forceProvider,
-		ForgeHost:     forgeHost,
+		RepoURL: repo, ForceProvider: forceProvider, ForgeHost: forgeHost,
 	})
 	if err != nil {
 		return nil, forge.AuthInfo{}, "", err
 	}
-
 	repoArg := parsed.Owner + "/" + parsed.Repo
-
 	switch parsed.Provider {
 	case forge.ProviderGitLab:
 		auth, err := gitlab.DetectAuth(ctx, parsed.Host)
@@ -381,20 +441,17 @@ func createProvider(ctx context.Context, repo, forgeFlag, forgeHost string) (for
 		token := gitlab.TokenFromAuth(ctx, parsed.Host)
 		client := gitlab.NewClient(parsed.Host, token)
 		return gitlab.NewProvider(client, auth), auth, repoArg, nil
-
 	case forge.ProviderGitHub:
-		client, status, err := gh.CheckAuth()
+		client, status, err := gh.CheckAuthWithEffective(effective)
 		if err != nil {
 			return nil, forge.AuthInfo{}, "", fmt.Errorf("GitHub auth: %w", err)
 		}
 		provider := gh.NewGHProvider(client, status)
 		auth, _ := provider.Auth(ctx)
 		return provider, auth, repoArg, nil
-
 	case forge.ProviderGitea:
 		auth, client := gitea.DetectAuth(ctx, parsed.Host)
 		return gitea.NewProvider(client, auth, parsed.Host), auth, repoArg, nil
-
 	default:
 		return nil, forge.AuthInfo{}, "", forge.ErrUnsupportedProvider
 	}
@@ -409,31 +466,29 @@ Usage:
 Flags:
   --forge github|gitlab    Override provider detection
   --forge-host HOSTNAME    Self-hosted GitLab/GHES hostname
+  --related-repo OWNER/REPO
+                          Verify and include a public GitHub relative (repeatable,
+                          max 20; up to five minutes of Git work per candidate).
+  --related-discovery     Search for public GitHub repositories with shared ancestry.
+                          Uses the GitHub commit index and local Git (off by default).
   --refresh, --no-cache    Bypass cache (re-fetch all data)
   --heat-weights path      Path to JSON weight override file
+  --tier N                 Max enrichment tier 1-3 (default 3). 1 fetches no
+                           compares at all; 2 skips lone-wolf scoring. Cycled
+                           at runtime with the t key.
   --no-cluster             Disable the embedding + clustering pass
   --cluster-top N          Max forks fed to the embedder (default 50)
-  --cluster-epsilon F      Cosine distance cutoff (default 0.55 builtin,
-                           0.35 openvino)
+  --cluster-epsilon F      Cosine distance cutoff (default 0.55)
   --cluster-min-size N     Minimum cluster size (default 3)
-  --embedder-backend NAME  'builtin' (default; zero-setup lexical embedder)
-                           or 'openvino' (in-process transformer encoder on
-                           an Intel GPU; needs the OpenVINO runtime at run
-                           time). Env: $SPOON_EMBEDDER_BACKEND
-  --openvino-model PATH    Model dir with openvino_model.xml +
-                           openvino_tokenizer.xml (export via
-                           'ovms --pull --task embeddings' or optimum-cli).
-                           Env: $SPOON_OPENVINO_MODEL
-  --openvino-device DEV    OpenVINO device for the encoder (default GPU).
-                           Env: $SPOON_OPENVINO_DEVICE
-  --openvino-pooling MODE  cls|mean|last (default: the model dir's
-                           graph.pbtxt, else cls)
+                           (The interactive TUI clusters with the built-in
+                           lexical embedder — zero-setup, no native runtime.
+                           Semantic search + persistence live in the 'spn' CLI.)
   --full-mdg               Build a real Module Dependency Graph for the upstream
                            using personalized PageRank centrality. Phase A
                            supports Go repositories; other languages silently
-                           fall back to the directory-centrality proxy. Requires
-                           'git' (and 'gh' for GitHub) on PATH. Adds 10-60 s and
-                           up to ~1 GB peak disk on first run; cached for 24 h
+                           fall back to the directory-centrality proxy. Downloads
+                           a source archive. Adds 10-60 s and up to ~1 GB peak disk
+                           on first run; cached for 24 h
                            under ~/.cache/spoon/mdg/. Default: off.
   --no-mdg                 Force the directory-centrality proxy even if an
                            earlier flag enabled --full-mdg.
@@ -469,7 +524,10 @@ Keybindings (TUI mode):
   q             Quit
 
 Subcommands:
-  spoon setup              Check credentials + provision OpenVINO models
+  spoon setup              Check credentials + the FastEmbed embedder
+  spoon auth login         Authorize spoon with GitHub via OAuth (see README).
+                           Requires SPOON_OAUTH_CLIENT_ID and
+                           SPOON_OAUTH_CLIENT_SECRET in the environment.
   spoon threads <pr-ref>   Operate on PR review threads (see 'spoon threads --help')
 
 Concepts:
@@ -477,21 +535,15 @@ Concepts:
                      It is auto-detected from the repo URL (e.g. a gitlab.com
                      link forces GitLab); override detection with --forge and
                      point at a self-hosted GitLab/GHES instance with
-                     --forge-host. Auth is per-provider: the gh CLI / a GitHub
-                     token, or the glab CLI / GITLAB_TOKEN.
+                     --forge-host. Auth is per-provider: spoon auth login / a
+                     GitHub token, or the glab CLI / GITLAB_TOKEN.
 
   Clustering         spoon turns each fork into a vector and groups similar
-                     forks. Two in-process backends (no external services):
-                       builtin   (default) deterministic lexical embedder
-                                 over paths/commits/README/diff. Zero setup.
-                       openvino  a transformer encoder (e.g. arctic-embed)
-                                 run via the OpenVINO runtime on an Intel
-                                 GPU. Needs an exported model dir
-                                 (--openvino-model) and the OpenVINO +
-                                 tokenizers runtime libs at run time.
-                     Tune with --cluster-epsilon / --cluster-min-size;
+                     forks using an in-process deterministic lexical embedder
+                     over paths/commits/README/diff. Zero setup, no external
+                     services. Tune with --cluster-epsilon / --cluster-min-size;
                      disable with --no-cluster.
 
-Tip: Run 'gh auth login' (GitHub) or set GITLAB_TOKEN (GitLab) for higher rate limits.
+Tip: Run 'spoon auth login' (GitHub) or set GITLAB_TOKEN (GitLab) for higher rate limits.
 `)
 }

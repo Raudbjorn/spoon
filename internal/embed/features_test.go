@@ -49,20 +49,28 @@ func TestBuildFeatures_Basic(t *testing.T) {
 	}
 }
 
-func TestBuildFeatures_AlwaysIncludesLargestEvenWhenOverBudget(t *testing.T) {
-	// With a tight budget below the size of a single diff line, the first
-	// (largest) entry must still appear in DiffChunk — never silently dropped.
+func TestBuildFeaturesDefaultDiffBudget(t *testing.T) {
+	t2 := forge.T2Data{Diffs: []forge.FileDiff{{Path: strings.Repeat("á", 2100)}}}
+	for _, limit := range []int{0, -1} {
+		got := BuildFeatures(t2, "", limit)
+		if !got.DiffTruncated || len([]rune(got.DiffChunk)) != 2000 {
+			t.Errorf("limit %d: got %d runes, truncated=%t", limit, len([]rune(got.DiffChunk)), got.DiffTruncated)
+		}
+	}
+}
+
+func TestBuildFeatures_CapsLargestAtRuneBudget(t *testing.T) {
 	t2 := forge.T2Data{
 		Diffs: []forge.FileDiff{
 			{Path: "some/long/path/to/file.go", Additions: 1000, Deletions: 1000},
 		},
 	}
-	f := BuildFeatures(t2, "", 10) // 10 chars is way under the minimum diff-line length
+	f := BuildFeatures(t2, "", 10)
 	if f.DiffChunk == "" {
-		t.Fatal("DiffChunk must contain at least the largest entry, got empty")
+		t.Fatal("DiffChunk must retain a prefix of the largest entry")
 	}
-	if !strings.Contains(f.DiffChunk, "some/long/path/to/file.go") {
-		t.Errorf("DiffChunk missing the only entry: %q", f.DiffChunk)
+	if got := len([]rune(f.DiffChunk)); got > 10 {
+		t.Fatalf("DiffChunk has %d runes, want at most 10", got)
 	}
 }
 
@@ -87,6 +95,20 @@ func TestBuildFeatures_DiffTruncationByLargest(t *testing.T) {
 	}
 	if strings.Contains(f.DiffChunk, "tiny.txt") {
 		t.Errorf("DiffChunk should not include tiny.txt under tight budget: %q", f.DiffChunk)
+	}
+}
+
+func TestBuildFeatures_DiffTruncatedFlag(t *testing.T) {
+	big := forge.T2Data{Diffs: []forge.FileDiff{{Path: "huge.go", Additions: 10000, Deletions: 10000}}}
+	if f := BuildFeatures(big, "", 20); !f.DiffTruncated {
+		t.Error("DiffTruncated should be true when the diff exceeds the budget")
+	}
+	small := forge.T2Data{Diffs: []forge.FileDiff{{Path: "x.go", Additions: 1, Deletions: 1}}}
+	if f := BuildFeatures(small, "", 4000); f.DiffTruncated {
+		t.Error("DiffTruncated should be false when the diff fits")
+	}
+	if f := BuildFeatures(forge.T2Data{}, "", 0); f.DiffTruncated {
+		t.Error("DiffTruncated should be false with no diffs")
 	}
 }
 
