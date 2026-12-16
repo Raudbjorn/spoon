@@ -1,32 +1,32 @@
-// cmd/spoon/setup.go — `spoon setup` preflight: verify provider credentials
-// and provision the OpenVINO features (embedder, reranker, labeler) —
-// downloading default models for any feature with no model configured —
-// then persist the validated result to the config file. All features run
-// in-process; there are no external services to manage.
+// cmd/spoon/setup.go — `spoon setup` preflight: verify provider credentials,
+// the global store, and the FastEmbed embedder, then persist the validated
+// result to the config file (regenerating its README). Everything runs
+// in-process; there are no external services to manage. First-run defaults
+// need no setup at all — config.EnsureDefault bootstraps them automatically;
+// this command exists to re-detect and repair.
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/mattn/go-isatty"
 	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/embed"
 	"github.com/svnbjrn/spoon/internal/forge"
-	"github.com/svnbjrn/spoon/internal/genai"
-	"github.com/svnbjrn/spoon/internal/models"
+	"github.com/svnbjrn/spoon/internal/setupcheck"
+	"github.com/svnbjrn/spoon/internal/store"
 )
 
-// Indirection points so tests can stub network/runtime probes.
+// Indirection points so tests can stub the local credential and store probes.
 var (
-	setupProviderFn = createProvider
-	setupEnsureFn   = models.Ensure
-	setupDevicesFn  = embed.AvailableDevices
+	setupProviderFn setupcheck.ProviderProbe = setupcheck.LocalProviderProbe
+	setupStoreFn                             = store.OpenDefault
 )
 
 func runSetup(args []string) int {
@@ -35,19 +35,19 @@ func runSetup(args []string) int {
 }
 
 type setupFlags struct {
-	forgeFlag  string
-	forgeHost  string
-	configPath string
-	noConfig   bool
-	noColor    bool
-	autoPull   bool
-	noPrompt   bool
+	forgeFlag       string
+	forgeHost       string
+	configPath      string
+	embedderBackend string
+	fastembedCache  string
+	noConfig        bool
+	noColor         bool
 }
 
 func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interactive bool, stdout, stderr io.Writer) int {
+	env := config.EnvironmentSnapshot()
 	f := setupFlags{
-		noColor:  os.Getenv("NO_COLOR") != "",
-		autoPull: os.Getenv("SPOON_AUTO_PULL") == "1",
+		noColor: env["NO_COLOR"] != "",
 	}
 
 	needsValue := func(i int) bool { return i+1 >= len(args) }
@@ -58,10 +58,6 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 			return 0
 		case "--no-color":
 			f.noColor = true
-		case "--auto-pull":
-			f.autoPull = true
-		case "--no-prompt":
-			f.noPrompt = true
 		case "--forge":
 			if needsValue(i) {
 				return setupErr(stderr, "--forge requires a value")
@@ -77,6 +73,21 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 			}
 			i++
 			f.forgeHost = args[i]
+		case "--embedder-backend":
+			if needsValue(i) {
+				return setupErr(stderr, "--embedder-backend requires a value")
+			}
+			i++
+			f.embedderBackend = strings.ToLower(args[i])
+			if f.embedderBackend != embed.BackendFastEmbed {
+				return setupErr(stderr, "--embedder-backend must be fastembed (the only embedder)")
+			}
+		case "--fastembed-cache":
+			if needsValue(i) {
+				return setupErr(stderr, "--fastembed-cache requires a value")
+			}
+			i++
+			f.fastembedCache = args[i]
 		case "--config":
 			if needsValue(i) {
 				return setupErr(stderr, "--config requires a value")
@@ -113,7 +124,7 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 		}
 	}
 
-	fmt.Fprintln(stdout, "spoon setup — checking credentials and OpenVINO features")
+	fmt.Fprintln(stdout, "spoon setup — checking credentials and the FastEmbed embedder")
 	if loadedCfg != nil {
 		fmt.Fprintf(stdout, "Loaded config from %s\n", configPath)
 	}
@@ -124,16 +135,25 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 	if f.forgeFlag == "gitlab" || (f.forgeFlag == "" && f.forgeHost != "") {
 		provider = forge.ProviderGitLab
 	}
-	_, auth, _, provErr := setupProviderFn(ctx, "", f.forgeFlag, f.forgeHost)
-	provOK, provLines := providerStatusLines(provider, auth, provErr)
+	providerCheck, provErr := setupcheck.CheckProvider(ctx, setupcheck.ProviderInput{
+		Provider:        provider,
+		Host:            f.forgeHost,
+		ConfiguredToken: provider == forge.ProviderGitHub && loadedCfg != nil && len(loadedCfg.GitHub.Tokens) > 0,
+		Environment:     env,
+	}, setupProviderFn, setupcheck.DenyHTTPTransport{})
+	provOK, provLines := providerStatusLines(provider, providerCheck.Auth, provErr)
 	printCheck(stdout, fmt.Sprintf("Provider (%s)", provider), provOK, provLines, f.noColor)
 
-	// --- OpenVINO features ------------------------------------------------------
+	// --- Global store ---------------------------------------------------------
+	storeOK := setupStore(f.noColor, stdout)
+
+	// --- Embedder + proxy -----------------------------------------------------
 	cfg := loadedCfg
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	ovOK := setupOpenVINO(ctx, f, cfg, interactive, stdin, stdout)
+	fastOK := setupFastEmbed(cfg, f.fastembedCache, f.noColor, stdout)
+	setupProxyReferences(cfg, f.noColor, stdout)
 
 	// --- Persist config -------------------------------------------------------
 	if !f.noConfig && configPath != "" {
@@ -141,16 +161,42 @@ func runSetupWith(ctx context.Context, args []string, stdin io.Reader, interacti
 	}
 
 	// --- Summary --------------------------------------------------------------
-	if provOK && ovOK {
-		fmt.Fprintln(stdout, colorize("✓ All set — credentials and OpenVINO features are ready.", "\033[32m", f.noColor))
-		return 0
-	}
-	if provOK {
-		fmt.Fprintln(stdout, colorize("Credentials ready; some OpenVINO features need attention — see above.", "\033[33m", f.noColor))
+	// FastEmbed is advisory: a missing onnxruntime does not fail setup (the
+	// config still records fastembed and the feature activates once the runtime
+	// is installed). Credentials and the store gate the exit code — every run
+	// needs both.
+	if provOK && storeOK {
+		if fastOK {
+			fmt.Fprintln(stdout, colorize("✓ All set — credentials, the store, and FastEmbed are ready.", "\033[32m", f.noColor))
+		} else {
+			fmt.Fprintln(stdout, colorize("✓ Credentials and store ready; FastEmbed needs onnxruntime — semantic search stays off until it is installed (see above).", "\033[33m", f.noColor))
+		}
 		return 0
 	}
 	fmt.Fprintln(stdout, colorize("Some checks need attention — see the suggestions above.", "\033[33m", f.noColor))
 	return 1
+}
+
+func setupStore(noColor bool, out io.Writer) bool {
+	path, _ := store.DefaultPath()
+	err := setupcheck.CheckStore(context.Background(), func() (setupcheck.Store, error) {
+		return setupStoreFn()
+	})
+	if err != nil {
+		printCheck(out, "Store", false, []string{
+			"Cannot open or write " + path + ": " + err.Error(),
+			"Every run needs the store (it is the cache and the persistence layer).",
+			"Check disk space and directory permissions.",
+		}, noColor)
+		return false
+	}
+	lines := []string{"Open and writable: " + path}
+	if info, statErr := os.Stat(path); statErr == nil {
+		lines = append(lines, fmt.Sprintf("Size: %.1f MB", float64(info.Size())/(1024*1024)))
+	}
+	lines = append(lines, "Compares are content-addressed: entries refresh automatically when a fork is pushed.")
+	printCheck(out, "Store", true, lines, noColor)
+	return true
 }
 
 // mergeConfigDefaults fills unset flag fields from a loaded config, so the
@@ -162,10 +208,16 @@ func mergeConfigDefaults(f *setupFlags, c *config.Config) {
 	if f.forgeHost == "" {
 		f.forgeHost = c.Forge.Host
 	}
+	if f.embedderBackend == "" {
+		f.embedderBackend = strings.ToLower(c.Embedder.Backend)
+	}
+	if f.fastembedCache == "" {
+		f.fastembedCache = c.Embedder.CacheDir
+	}
 }
 
 // writeSetupConfig updates (or creates) the config file with the validated
-// forge provider and any model paths adopted by setupOpenVINO.
+// forge provider and embedder settings, and refreshes the README beside it.
 func writeSetupConfig(path string, existed bool, cfg *config.Config, provider forge.Provider, forgeHost string, stdout, stderr io.Writer) {
 	cfg.Version = config.CurrentVersion
 	cfg.Forge.Provider = provider.String()
@@ -177,6 +229,15 @@ func writeSetupConfig(path string, existed bool, cfg *config.Config, provider fo
 	if err := config.Save(path, cfg); err != nil {
 		fmt.Fprintf(stderr, "warning: could not write config %s: %v\n", path, err)
 		return
+	}
+	if cause := cfg.InlineFallback(); cause != nil {
+		fmt.Fprintf(stderr, "warning: GitHub tokens stay in the 0600 config file: the OS keyring could not be used (%v)\n", cause)
+	}
+	if cause := cfg.SecretCleanupError(); cause != nil {
+		fmt.Fprintf(stderr, "warning: %v\n", cause)
+	}
+	if err := config.WriteReadme(path); err != nil {
+		fmt.Fprintf(stderr, "warning: could not refresh config README: %v\n", err)
 	}
 	fmt.Fprintf(stdout, "%s config at %s\n\n", verb, path)
 }
@@ -194,8 +255,13 @@ func providerStatusLines(provider forge.Provider, auth forge.AuthInfo, err error
 		lines = append(lines, providerFixLines(provider)...)
 		return false, lines
 	}
+	if auth.Configured {
+		lines = append(lines, "Credentials configured but unverified"+authSource(provider, auth)+" (local no-network check)")
+		lines = append(lines, fmt.Sprintf("Public fallback rate limit: ~%d req/%s", auth.RateLimit, auth.RateUnit))
+		return true, lines
+	}
 	if auth.Authenticated() {
-		via := authSource(provider, auth.Tier)
+		via := authSource(provider, auth)
 		who := ""
 		if auth.Username != "" {
 			who = " as " + auth.Username
@@ -210,16 +276,17 @@ func providerStatusLines(provider forge.Provider, auth forge.AuthInfo, err error
 }
 
 // authSource renders " via <source>" for an authenticated tier, or "".
-func authSource(provider forge.Provider, tier forge.AuthTier) string {
+func authSource(provider forge.Provider, auth forge.AuthInfo) string {
+	if source := auth.CredentialSource(); source != "" {
+		return " via " + source
+	}
 	switch {
-	case provider == forge.ProviderGitHub && tier == forge.AuthCLI:
-		return " via the gh CLI"
-	case provider == forge.ProviderGitLab && tier == forge.AuthCLI:
+	case provider == forge.ProviderGitLab && auth.Tier == forge.AuthCLI:
 		return " via the glab CLI"
-	case provider == forge.ProviderGitLab && tier == forge.AuthToken:
+	case provider == forge.ProviderGitLab && auth.Tier == forge.AuthToken:
 		return " via GITLAB_TOKEN"
-	case tier == forge.AuthToken:
-		return " via an environment token"
+	case auth.Tier == forge.AuthToken:
+		return " via a saved or environment token"
 	default:
 		return ""
 	}
@@ -235,8 +302,9 @@ func providerFixLines(provider forge.Provider) []string {
 	}
 	return []string{
 		"Fix — authenticate for higher rate limits (60 → 5000 req/hour):",
-		"  • gh auth login            (install: https://cli.github.com)",
+		"  • spoon auth login (requires SPOON_OAUTH_CLIENT_ID and SPOON_OAUTH_CLIENT_SECRET)",
 		"  • or export GH_TOKEN=...  /  GITHUB_TOKEN=...",
+		"  • or gh auth login (used when no Spoon or environment token is present)",
 	}
 }
 
@@ -257,14 +325,17 @@ func setupMark(ok bool, noColor bool) string {
 }
 
 func printSetupHelp(w io.Writer) {
-	fmt.Fprint(w, `spoon setup — verify credentials and provision OpenVINO features
+	fmt.Fprint(w, `spoon setup — verify credentials, the store, and the embedder
 
-Checks that the active forge provider has credentials (for higher rate
-limits) and that the in-process OpenVINO features (semantic embedder,
---query reranker, cluster label polish) have models. Features with no model
-configured get the default model downloaded from HuggingFace (with consent)
-and recorded in the config file. All features run in-process; nothing else
-to install or run. Exits 0 when ready, 1 when credentials need attention.
+spoon is zero-configuration: the first run writes a documented default config
+automatically (see the README.md beside it). This command re-detects and
+repairs — checking forge credentials, the mandatory global store
+(~/.config/spoon/spoon.db; /var/lib/spoon on no-home hosts), and the FastEmbed
+embedder (BGE small EN v1.5 through ONNX Runtime; set ONNX_PATH if the runtime
+is not on the loader path — the model itself self-provisions on first use).
+Existing ProxyScrape files are referenced by path only and their contents are
+never copied into spoon's config. Exits 0 when ready, 1 when credentials or
+the store need attention.
 
 Usage:
   spoon setup [flags]
@@ -272,19 +343,14 @@ Usage:
 Flags:
   --forge github|gitlab    Provider to check (default: github)
   --forge-host HOSTNAME    Self-hosted GitLab/GHES hostname
-  --auto-pull              Download missing default models without asking
-                           (also: SPOON_AUTO_PULL=1)
-  --no-prompt              Never prompt (report only; don't download)
+  --embedder-backend B     fastembed (the only embedder; accepted for
+                           compatibility)
+  --fastembed-cache PATH   FastEmbed model cache directory
   --config PATH            Config file to read/write (default
                            $XDG_CONFIG_HOME/spoon/config.json)
   --no-config              Don't read or write the config file
   --no-color               Disable colors
   -h, --help               Show this help
-
-Default models (downloaded to ~/.local/share/spoon/models when missing):
-  embedder  OpenVINO/bge-base-en-v1.5-fp16-ov            (~440 MB)
-  reranker  OpenVINO/bge-reranker-base-fp16-ov           (~560 MB)
-  labeler   OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov       (~1.1 GB)
 
 setup reads the config file (if present) as defaults, re-validates the
 settings, and writes the validated result back — so re-running keeps it
@@ -300,138 +366,88 @@ func colorize(text, ansiCode string, noColor bool) string {
 	return ansiCode + text + "\033[0m"
 }
 
-// setupOpenVINO reports and provisions the in-process OpenVINO features.
-// For every feature with no model configured, the default model is
-// downloaded (with consent, or unconditionally under --auto-pull) and
-// adopted into cfg. Returns whether every applicable feature is ready.
-func setupOpenVINO(ctx context.Context, f setupFlags, cfg *config.Config, interactive bool, stdin io.Reader, out io.Writer) bool {
-	if !embed.OpenVINOAvailable() {
-		printCheck(out, "OpenVINO", false, []string{
-			"OpenVINO runtime (libopenvino_c.so) not found.",
-			"Clustering uses the built-in lexical embedder (zero setup, works fine).",
-			"For GPU semantic embeddings, reranking, and label polish:",
-			"  • install OpenVINO, or set SPOON_OPENVINO_LIB to libopenvino_c.so",
-		}, f.noColor)
-		return true // advisory — the lexical embedder needs nothing
-	}
-
-	devices := setupDevicesFn()
-	lines := []string{"Runtime available. Devices: " + strings.Join(devices, ", ")}
-	hasGPU := false
-	for _, d := range devices {
-		if strings.HasPrefix(d, "GPU") {
-			hasGPU = true
-		}
-	}
-	if !hasGPU {
-		lines = append(lines, "No GPU device visible — models will run on CPU (set embedder.device).")
-	}
-	printCheck(out, "OpenVINO", true, lines, f.noColor)
-
-	ok := true
-	type featureSlot struct {
-		feature   models.Feature
-		name      string
-		modelPath *string
-		usable    bool
-		hint      string
-	}
-	slots := []featureSlot{
-		{models.FeatureEmbedder, "Embedder (semantic clustering)", &cfg.Embedder.ModelPath, true, ""},
-		{models.FeatureReranker, "Reranker (--query relevance)", &cfg.Reranker.ModelPath, true, ""},
-		{models.FeatureLabeler, "Labeler (cluster label polish)", &cfg.Labeler.ModelPath, genai.Available(),
-			"install openvino-genai (or set SPOON_OPENVINO_GENAI_LIB) to enable"},
-	}
-	for _, slot := range slots {
-		if !slot.usable {
-			printCheck(out, slot.name, false, []string{
-				"Unavailable in this binary: " + slot.hint + ".",
-				"Skipping model download for it.",
-			}, f.noColor)
-			continue
-		}
-		ready := ensureFeatureModel(ctx, f, slot.feature, slot.name, slot.modelPath, interactive, stdin, out)
-		ok = ok && ready
-	}
-
-	// Adopt the openvino backend once the embedder model is in place, so a
-	// plain `spoon repo` run uses it without flags.
-	if cfg.Embedder.ModelPath != "" && cfg.Embedder.Backend == "" {
-		cfg.Embedder.Backend = "openvino"
-	}
-	return ok
-}
-
-// ensureFeatureModel checks one feature's model configuration and downloads
-// the default model when none is configured. modelPath is updated in place
-// when a model is adopted. Returns readiness.
-func ensureFeatureModel(ctx context.Context, f setupFlags, feature models.Feature, name string, modelPath *string, interactive bool, stdin io.Reader, out io.Writer) bool {
-	if *modelPath != "" {
-		if models.IsDownloaded(*modelPath) {
-			printCheck(out, name, true, []string{"Configured: " + *modelPath}, f.noColor)
-			return true
-		}
-		printCheck(out, name, false, []string{
-			"Configured model dir is missing or incomplete: " + *modelPath,
-			"Fix the path in the config, or clear it and re-run setup to download the default.",
-		}, f.noColor)
-		return false
-	}
-
-	repo := models.DefaultRepo(feature)
-	dir, err := models.LocalDir(repo)
+func setupFastEmbed(cfg *config.Config, cacheDir string, noColor bool, out io.Writer) bool {
+	// Keep setup's durable defaults and the settings preflight on one shared
+	// configuration helper; only this command performs the optional model probe.
+	fastCfg, err := setupcheck.PrepareFastEmbed(cfg, cacheDir)
 	if err != nil {
-		printCheck(out, name, false, []string{"Cannot resolve model dir: " + err.Error()}, f.noColor)
+		printCheck(out, "FastEmbed", false, []string{err.Error()}, noColor)
 		return false
 	}
-	if models.IsDownloaded(dir) {
-		*modelPath = dir
-		printCheck(out, name, true, []string{"Default model present: " + dir}, f.noColor)
-		return true
-	}
-
-	canPrompt := f.autoPull || (interactive && !f.noPrompt)
-	if !canPrompt {
-		printCheck(out, name, false, []string{
-			fmt.Sprintf("No model configured. Default: %s (~%d MB).", repo, models.ApproxSizeMB(feature)),
-			"Download it with: spoon setup --auto-pull",
-		}, f.noColor)
+	if _, err := setupcheck.CheckFastEmbed(cfg.Embedder); err != nil {
+		printCheck(out, "FastEmbed", false, []string{err.Error()}, noColor)
 		return false
 	}
-	if !f.autoPull {
-		if !setupConfirm(stdin, out, fmt.Sprintf("Download %s (~%d MB) for %s?", repo, models.ApproxSizeMB(feature), name)) {
-			fmt.Fprintln(out, "    Skipped.")
-			return false
-		}
-	}
-	fmt.Fprintf(out, "    Downloading %s ...\n", repo)
-	lastFile, lastPct := "", -1
-	if _, err := setupEnsureFn(ctx, feature, func(file string, done, total int64) {
-		if total <= 0 {
-			return
-		}
-		pct := int(done * 100 / total)
-		if file != lastFile || pct/10 != lastPct/10 {
-			fmt.Fprintf(out, "      %s %d%%\n", file, pct)
-			lastFile, lastPct = file, pct
-		}
-	}); err != nil {
-		printCheck(out, name, false, []string{"Download failed: " + err.Error()}, f.noColor)
+	model, err := embed.NewFastEmbedEmbedder(fastCfg)
+	if err != nil {
+		// Advisory, not fatal: semantic search/persistence simply stays off
+		// until the native runtime is present.
+		printCheck(out, "FastEmbed", false, []string{
+			"Embedder unavailable until onnxruntime is installed: " + err.Error(),
+			"Set ONNX_PATH to libonnxruntime.so; semantic search/persistence activates automatically once present.",
+		}, noColor)
 		return false
 	}
-	*modelPath = dir
-	printCheck(out, name, true, []string{"Downloaded: " + dir}, f.noColor)
+	_ = model.Close()
+	profile, _ := embed.LookupFastEmbedProfile(fastCfg.Model)
+	printCheck(out, "FastEmbed", true, []string{
+		"Model ready: " + profile.Name + " (" + strconv.Itoa(profile.Dim) + " dimensions, max length " + strconv.Itoa(profile.MaxLength) + ").",
+		"Cache: " + cfg.Embedder.CacheDir,
+	}, noColor)
 	return true
 }
 
-// setupConfirm reads a y/N answer. Defaults to no on empty/EOF.
-func setupConfirm(stdin io.Reader, out io.Writer, prompt string) bool {
-	fmt.Fprintf(out, "    %s [y/N]: ", prompt)
-	line, _ := bufio.NewReader(stdin).ReadString('\n')
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return true
-	default:
-		return false
+// setupProxyReferences wires ProxyScrape credential *paths* (never their
+// contents) into the config. It is strictly opt-in: paths come only from the
+// SPOON_PROXY_KEY_PATH / SPOON_PROXY_STATIC_PATH environment variables — no
+// hard-coded, user-specific locations — and an existing whitelist / TTL choice
+// is preserved rather than overwritten.
+func setupProxyReferences(cfg *config.Config, noColor bool, out io.Writer) {
+	apiKeyPath := strings.TrimSpace(os.Getenv("SPOON_PROXY_KEY_PATH"))
+	staticPath := strings.TrimSpace(os.Getenv("SPOON_PROXY_STATIC_PATH"))
+	if apiKeyPath == "" && staticPath == "" {
+		return
 	}
+	apiOK := apiKeyPath != "" && secureRegularFile(apiKeyPath)
+	staticOK := staticPath != "" && secureRegularFile(staticPath)
+	// A path the user explicitly exported must never be dropped in silence.
+	// Warn per path, before the combined gate, so the half-secure case — one
+	// good path, one rejected — still reports what was discarded instead of
+	// quietly enabling proxying with only half the intended credentials.
+	if apiKeyPath != "" && !apiOK {
+		fmt.Fprintln(out, colorize("! ProxyScrape API key path is not a regular file with 0600 permissions; ignoring "+apiKeyPath, "\033[33m", noColor))
+	}
+	if staticPath != "" && !staticOK {
+		fmt.Fprintln(out, colorize("! ProxyScrape static pool path is not a regular file with 0600 permissions; ignoring "+staticPath, "\033[33m", noColor))
+	}
+	if !apiOK && !staticOK {
+		return
+	}
+	cfg.GitHub.Proxy.Enabled = true
+	if apiOK {
+		cfg.GitHub.Proxy.APIKeyFile = apiKeyPath
+	}
+	if staticOK {
+		cfg.GitHub.Proxy.StaticFile = staticPath
+	}
+	if cfg.GitHub.Proxy.WhitelistPublicIP == nil {
+		// Off by default: opting into proxy routing is not opting into
+		// publishing this machine's public IP to api.ipify.org and registering
+		// it against a ProxyScrape account.
+		whitelist := false
+		cfg.GitHub.Proxy.WhitelistPublicIP = &whitelist
+	}
+	if cfg.GitHub.Proxy.CacheTTL == "" {
+		cfg.GitHub.Proxy.CacheTTL = "1h"
+	}
+	printCheck(out, "ProxyScrape", true, []string{
+		"Reusing credential paths without copying their contents.",
+		"API key: " + cfg.GitHub.Proxy.APIKeyFile,
+		"Static pool: " + cfg.GitHub.Proxy.StaticFile,
+	}, noColor)
+}
+
+func secureRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o400 != 0 && info.Mode().Perm()&0o077 == 0
 }

@@ -4,6 +4,9 @@
 
 # Exports
 spoon-export-*.json
+# The TUI's save prompt suggests a name the user can append to, so exports land
+# as spoon-export-....json.2 or intermediate .json.next files. Ignore both.
+spoon-export-*.json.*
 
 # Local Python tooling (sidecar venv was removed; future Python experiments should be inlined)
 embed/sidecar/
@@ -13,3 +16,15 @@ embed/sidecar/
 # Experiment run artifacts (transient logs + multi-MB vector dumps; never commit)
 experiments/**/*.log
 experiments/**/*_vectors.json
+
+# Isolated implementation worktrees
+.worktrees/
+
+# makepkg build output (PKGBUILD source/pkg dirs, git source cache, packages, logs)
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/spoon/
+packaging/arch/*.old/
+packaging/arch/*.pkg.tar.zst
+packaging/arch/*.log
+.do-not-commit/

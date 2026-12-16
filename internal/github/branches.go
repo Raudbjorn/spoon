@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"time"
 )
@@ -22,20 +23,34 @@ type BranchScan struct {
 const minHeadroom = 0.20
 
 // tipUpstreamed reports whether the head commit of cmp (the newest ahead commit)
-// heads a merged PR into upstreamFullName. Returns (false, 0) when there is
-// nothing to probe, headroom is exhausted, or the probe errors — the divergence
-// is then treated as genuine rather than dropped.
-func (c *Client) tipUpstreamed(ctx context.Context, upstreamFullName, forkOwner, forkRepo string, cmp CompareResult) (bool, int) {
+// heads a merged PR into upstreamFullName. Returns (false, 0, nil) when there is
+// nothing to probe, headroom is exhausted, the commit list is truncated, or the
+// probe fails for a non-context reason — the divergence is then treated as
+// genuine rather than dropped. A context cancellation is returned as an error so
+// callers can propagate it instead of recording a fabricated "genuine work"
+// verdict produced by an aborted probe.
+func (c *Client) tipUpstreamed(ctx context.Context, upstreamFullName, forkOwner, forkRepo string, cmp CompareResult) (bool, int, error) {
 	if len(cmp.Commits) == 0 || c.Headroom() < minHeadroom {
-		return false, 0
+		return false, 0, nil
+	}
+	// GitHub's compare endpoint caps the embedded commit list (250 entries) and
+	// reports the true size in TotalCommits. When the list is truncated the last
+	// element is a middle commit, not the branch tip: probing it could match an
+	// older squash-merged PR and wrongly zero a branch that carries genuine work
+	// above it. No tip SHA is available from this response, so skip the probe.
+	if cmp.TotalCommits > len(cmp.Commits) {
+		return false, 0, nil
 	}
 	// GitHub compare returns ahead commits oldest-first, so the tip is last.
 	tip := cmp.Commits[len(cmp.Commits)-1].SHA
 	res, err := c.CheckUpstreamed(ctx, forkOwner, forkRepo, tip, upstreamFullName)
 	if err != nil {
-		return false, 0
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, 0, ctxErr
+		}
+		return false, 0, nil
 	}
-	return res.Upstreamed, res.PRNumber
+	return res.Upstreamed, res.PRNumber, nil
 }
 
 // ScanBranches selects a non-default branch to attribute work to when the
@@ -91,13 +106,23 @@ func (c *Client) ScanBranches(
 
 		cmp, err := c.FetchCompare(ctx, parentOwner, parentRepo, parentBranch, fork.Owner.Login, branch.Name)
 		if err != nil {
+			// A cancelled context makes every remaining fetch fail; returning
+			// here keeps the last branch from exiting the loop with a nil error
+			// that reads as "scan completed".
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fallback, ctxErr
+			}
 			continue // skip branches that fail
 		}
 		if cmp.AheadBy <= 0 {
 			continue
 		}
 
-		if up, pr := c.tipUpstreamed(ctx, upstream, fork.Owner.Login, fork.Name, cmp); up {
+		up, pr, upErr := c.tipUpstreamed(ctx, upstream, fork.Owner.Login, fork.Name, cmp)
+		if upErr != nil {
+			return fallback, upErr
+		}
+		if up {
 			// Remember the most-recent upstreamed branch, but keep looking for
 			// genuine work on an older branch.
 			if fallback == nil {
@@ -118,6 +143,13 @@ func (c *Client) ScanBranches(
 // tries the default branch first; if the default has genuine (not-upstreamed)
 // work it wins. Otherwise it scans side branches for the most-recent branch
 // with real work, falling back to the default-branch result.
+//
+// When the default branch is ahead but already upstreamed and every side branch
+// is upstreamed too, the default-branch result is returned in preference to
+// ScanBranches' upstreamed fallback. Both carry Upstreamed=true and score the
+// fork identically; attributing the merged work to the fork's primary branch is
+// the more meaningful of the two. ScanBranches' upstreamed fallback is only
+// used when the default branch itself showed no divergence at all.
 func (c *Client) FetchCompareWithBranchScan(
 	ctx context.Context,
 	parentOwner, parentRepo, parentBranch string,
@@ -133,32 +165,31 @@ func (c *Client) FetchCompareWithBranchScan(
 	}
 
 	if result.AheadBy > 0 {
-		up, pr := c.tipUpstreamed(ctx, upstream, fork.Owner.Login, fork.Name, result)
+		up, pr, upErr := c.tipUpstreamed(ctx, upstream, fork.Owner.Login, fork.Name, result)
+		if upErr != nil {
+			return BranchScan{}, upErr
+		}
 		if !up {
 			// Default branch carries genuine work — use it, no scan needed.
 			return BranchScan{Compare: result, Branch: fork.DefaultBranch}, nil
 		}
 		// Default's own work is already merged; prefer a side branch with
 		// genuine work if one exists before falling back to the merged default.
-		if len(branches) > 0 {
-			scan, scanErr := c.ScanBranches(ctx, parentOwner, parentRepo, parentBranch, fork, branches)
-			if scanErr != nil {
-				// ScanBranches only errors on ctx cancellation; propagate it
-				// rather than masking it as a successful (merged) result.
-				return BranchScan{}, scanErr
-			}
-			if scan != nil && !scan.Upstreamed {
-				return *scan, nil
-			}
+		scan, scanErr := c.scanSideBranches(ctx, parentOwner, parentRepo, parentBranch, fork, branches)
+		if scanErr != nil {
+			// A hard error here can only be ctx cancellation -- scanSideBranches
+			// falls back to REST on any local-scan failure rather than erroring.
+			// Propagate rather than masking it as a successful (merged) result.
+			return BranchScan{}, scanErr
+		}
+		if scan != nil && !scan.Upstreamed {
+			return *scan, nil
 		}
 		return BranchScan{Compare: result, Branch: fork.DefaultBranch, Upstreamed: up, UpstreamedPR: pr}, nil
 	}
 
 	// Default shows no work: scan side branches.
-	if len(branches) == 0 {
-		return BranchScan{Compare: result, Branch: fork.DefaultBranch}, nil
-	}
-	scan, scanErr := c.ScanBranches(ctx, parentOwner, parentRepo, parentBranch, fork, branches)
+	scan, scanErr := c.scanSideBranches(ctx, parentOwner, parentRepo, parentBranch, fork, branches)
 	if scanErr != nil {
 		// ctx cancellation: propagate rather than returning a successful
 		// default-branch result the caller would treat as complete.
@@ -168,6 +199,58 @@ func (c *Client) FetchCompareWithBranchScan(
 		return BranchScan{Compare: result, Branch: fork.DefaultBranch}, nil
 	}
 	return *scan, nil
+}
+
+// scanSideBranches picks the branch scan strategy: ScanBranchesLocal
+// (git ls-remote/fetch/merge-base) when the client has opted in and git is
+// usable, REST/GraphQL-only ScanBranches otherwise. Any failure of the local
+// path (git missing, timeout, merge-base unreachable) falls back to
+// ScanBranches rather than surfacing an error -- the local path is additive,
+// never a coverage regression versus today's REST-only behavior.
+func (c *Client) scanSideBranches(
+	ctx context.Context,
+	parentOwner, parentRepo, parentBranch string,
+	fork ForkInfo,
+	branches []BranchInfo,
+) (*BranchScan, error) {
+	return c.scanSideBranchesWith(ctx, parentOwner, parentRepo, parentBranch, fork, branches, localScanOpts{
+		runner:       execGitRunner{},
+		gitAvailable: gitOnPath(),
+	})
+}
+
+// scanSideBranchesWith is the testable inner form of scanSideBranches,
+// mirroring ScanBranchesLocal/scanBranchesLocalWith's split: production
+// wires real opts; tests inject a fake gitRunner so the REST-fallback branch
+// below can actually be exercised, instead of only ever running against the
+// real git binary.
+func (c *Client) scanSideBranchesWith(
+	ctx context.Context,
+	parentOwner, parentRepo, parentBranch string,
+	fork ForkInfo,
+	branches []BranchInfo,
+	opts localScanOpts,
+) (*BranchScan, error) {
+	if c.localBranchScan {
+		scan, err := c.scanBranchesLocalWith(ctx, parentOwner, parentRepo, parentBranch, fork, opts)
+		if err == nil {
+			return scan, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		// Local scan failed for a non-cancellation reason (git missing, no
+		// merge-base found, subprocess error, REST compare failed for a
+		// confirmed local winner): fall through to REST. Debug, not Warn --
+		// same rationale as graphql.go's REST fallback: stderr is reserved
+		// for structured envelopes in the agent-facing `spn` command.
+		slog.Debug("branch scan: local scan failed, falling back to REST",
+			"fork", fork.Owner.Login+"/"+fork.Name, "err", err)
+	}
+	if len(branches) == 0 {
+		return nil, nil
+	}
+	return c.ScanBranches(ctx, parentOwner, parentRepo, parentBranch, fork, branches)
 }
 
 // FormatBranchCloneCmd generates a clone + checkout command for a side branch.
