@@ -132,6 +132,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 		return doSearchLedger(rest, stdout, stderr)
 	case "watch-diff":
 		return doWatchDiff(rest, stdout, stderr)
+	case "mcp":
+		return doMCP(rest, os.Stdin, stdout, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
