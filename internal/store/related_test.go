@@ -324,9 +324,23 @@ func TestRelatedInvalidationChecksAllCaseAliases(t *testing.T) {
 		if err := s.UpsertSnapshot(t.Context(), snap); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.UpsertEmbeddings(t.Context(), []EmbeddingRecord{{
+			DocumentID: snap.Document.DocumentID, Model: "fixture", Dim: 1, Vector: []byte{0, 0, 128, 63}, ContentHash: snap.Document.ContentHash, CreatedAt: tc.at,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every alias must be searchable before invalidation. A missing vector
+	// would otherwise make a stale search result invisible to the regression.
+	if rows, err := s.SearchRows(t.Context(), "fixture", "up", "repo"); err != nil || len(rows) != 4 {
+		t.Fatalf("seeded %d searchable aliases: %v", len(rows), err)
 	}
 	if err := s.InvalidateRelated(t.Context(), "github", "github.com", "up", "repo", "other/copy", now, &expected); err != nil {
 		t.Fatal(err)
+	}
+	rows, err := s.SearchRows(t.Context(), "fixture", "up", "repo")
+	if err != nil || len(rows) != 2 || rows[0].Fork != "OTHER/copy" || rows[1].Fork != "other/COPY" {
+		t.Fatalf("expected only the newer and different witnesses in search, got %+v (%v)", rows, err)
 	}
 	var count, kept int
 	if err := s.db.QueryRowContext(t.Context(), `SELECT COUNT(*),SUM(body IN ('OTHER/copy','other/COPY')) FROM documents`).Scan(&count, &kept); err != nil || count != 2 || kept != 2 {
