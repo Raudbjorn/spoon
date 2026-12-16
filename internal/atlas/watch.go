@@ -2,15 +2,33 @@ package atlas
 
 import "sort"
 
-// ChangedHeads returns forks whose tip differs from the previous checkpoint.
-// A fork missing from prev is new. Order is stable.
-func ChangedHeads(prev, next map[string]string) []string {
-	var out []string
-	for fork, sha := range next {
-		if prev[fork] != sha {
-			out = append(out, fork)
+// WatchDelta is the fork set that changed between two tip maps.
+type WatchDelta struct {
+	Added []string
+	Moved []string
+	Gone  []string
+}
+
+// DiffWatch compares fork to head SHA maps. It does not fetch or schedule.
+func DiffWatch(prev, next map[string]string) WatchDelta {
+	var d WatchDelta
+	for fork, head := range next {
+		old, ok := prev[fork]
+		if !ok {
+			d.Added = append(d.Added, fork)
+			continue
+		}
+		if old != head {
+			d.Moved = append(d.Moved, fork)
 		}
 	}
-	sort.Strings(out)
-	return out
+	for fork := range prev {
+		if _, ok := next[fork]; !ok {
+			d.Gone = append(d.Gone, fork)
+		}
+	}
+	sort.Strings(d.Added)
+	sort.Strings(d.Moved)
+	sort.Strings(d.Gone)
+	return d
 }
