@@ -126,6 +126,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 	switch verb {
 	case "list", "export":
 		return doForksListWithDeps(verb, rest, stdout, stderr, effective, env, deps)
+	case "export-patches":
+		return doExportPatches(rest, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
