@@ -56,7 +56,7 @@ class PrevalenceTest(unittest.TestCase):
             row = dict(id="000", base=git("rev-parse", "HEAD~"), head=git("rev-parse", "HEAD"), ahead=1)
             clone = Path(root) / "001"
             git("clone", "--bare", "-q", ".", str(clone))
-            for setting in ("diff.noprefix=true", "diff.context=0", "color.diff=always"):
+            for setting in ("diff.noprefix=true", "diff.context=0", "color.diff=always", "log.showSignature=true"):
                 name, value = setting.split("=")
                 git("-C", str(clone), "config", name, value)
             _, patch_text = prevalence.evidence(Path(root), dict(row, id="001"))
