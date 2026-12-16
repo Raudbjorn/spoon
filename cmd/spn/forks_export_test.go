@@ -135,6 +135,47 @@ func TestForksExport(t *testing.T) {
 			t.Fatalf("%s lost capped match: %s", format, stdout.String())
 		}
 	}
+	// An unavailable compare may still have a non-nil T2. Only performed work counts.
+	f.forks = append(f.forks, forge.T1Data{ID: "bob/project", Owner: "bob", Name: "project", DefaultBranch: "main", PushedAt: time.Now()})
+	for _, format := range []string{"json", "ndjson"} {
+		if run("--tier", "2", "--refresh", "--format", format) != 0 {
+			t.Fatal(stderr.String())
+		}
+		var rows []tui.ExportFork
+		if format == "json" {
+			var mixed tui.ExportData
+			if err := json.Unmarshal(stdout.Bytes(), &mixed); err != nil || mixed.TotalCount != 2 || mixed.EnrichedCount != 1 || !mixed.Degraded {
+				t.Fatalf("mixed coverage: %s %v", stdout.String(), err)
+			}
+			rows = mixed.Forks
+		} else {
+			for line := range strings.Lines(stdout.String()) {
+				var fork tui.ExportFork
+				if err := json.Unmarshal([]byte(line), &fork); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, fork)
+			}
+		}
+		seen := map[string]bool{}
+		for _, fork := range rows {
+			seen[fork.FullName] = true
+			switch fork.FullName {
+			case "alice/project":
+				if !fork.Enriched || fork.Divergence == nil || fork.Divergence.Ahead != 1 || fork.Divergence.Additions != 1 {
+					t.Errorf("%s dropped performed work: %+v", format, fork)
+				}
+			case "bob/project":
+				if fork.Enriched || fork.Divergence != nil {
+					t.Errorf("%s reported an unavailable comparison: %+v", format, fork)
+				}
+			}
+		}
+		if !seen["alice/project"] || !seen["bob/project"] || len(rows) != 2 {
+			t.Fatalf("%s: expected both forks, got %v", format, seen)
+		}
+	}
+	f.forks = f.forks[:1]
 	f.forks[0].Relationship = &forge.RelationshipEvidence{Kind: "shared_ancestry", CommonAncestorSHA: "abc"}
 	if run("--format", "ndjson") != 0 {
 		t.Fatal(stderr.String())
