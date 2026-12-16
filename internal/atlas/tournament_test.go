@@ -32,6 +32,17 @@ func TestMissingCentralityDoesNotBeatKnown(t *testing.T) {
 	}
 }
 
+func TestMixedNilDoesNotCycle(t *testing.T) {
+	got := RankUnits([]RankedUnit{
+		{ID: "a", Drift: new(0.5), Centrality: new(0.1)},
+		{ID: "b", Drift: new(1.0), Centrality: new(0.9)},
+		{ID: "c", Centrality: new(0.5)},
+	})
+	if len(got.Ranks) != 3 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestShuffleIsStable(t *testing.T) {
 	a := RankUnits([]RankedUnit{{ID: "b", Drift: new(1.0)}, {ID: "a", Drift: new(1.0)}})
 	b := RankUnits([]RankedUnit{{ID: "a", Drift: new(1.0)}, {ID: "b", Drift: new(1.0)}})

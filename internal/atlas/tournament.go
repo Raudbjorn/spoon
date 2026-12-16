@@ -41,8 +41,17 @@ func RankUnits(units []RankedUnit) Tournament {
 	for i, u := range units {
 		ranks[i] = Rank{ID: u.ID, Drift: u.Drift, Centrality: u.Centrality, Completeness: completeness(u)}
 	}
+	ignoreDrift, ignoreCent := false, false
+	for _, r := range ranks {
+		if r.Drift == nil {
+			ignoreDrift = true
+		}
+		if r.Centrality == nil {
+			ignoreCent = true
+		}
+	}
 	sort.SliceStable(ranks, func(i, j int) bool {
-		return compareRank(ranks[i], ranks[j]) < 0
+		return compareRank(ranks[i], ranks[j], ignoreDrift, ignoreCent) < 0
 	})
 	out := Tournament{Ranks: ranks}
 	if len(ranks) == 0 {
@@ -76,12 +85,16 @@ func completeness(u RankedUnit) float64 {
 	return s
 }
 
-func compareRank(a, b Rank) int {
-	if c := cmpPtr(a.Drift, b.Drift, true); c != 0 {
-		return c
+func compareRank(a, b Rank, ignoreDrift, ignoreCent bool) int {
+	if !ignoreDrift {
+		if c := cmpPtr(a.Drift, b.Drift, true); c != 0 {
+			return c
+		}
 	}
-	if c := cmpPtr(a.Centrality, b.Centrality, false); c != 0 {
-		return c
+	if !ignoreCent {
+		if c := cmpPtr(a.Centrality, b.Centrality, false); c != 0 {
+			return c
+		}
 	}
 	if a.Completeness != b.Completeness {
 		if a.Completeness > b.Completeness {
@@ -100,10 +113,7 @@ func compareRank(a, b Rank) int {
 
 // higherWins: a larger value sorts first. A nil does not beat a value and does not lose to one.
 func cmpPtr(a, b *float64, higherWins bool) int {
-	if a == nil || b == nil {
-		return 0
-	}
-	if *a == *b {
+	if a == nil || b == nil || *a == *b {
 		return 0
 	}
 	if higherWins == (*a > *b) {
