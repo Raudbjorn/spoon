@@ -860,6 +860,9 @@ func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
 	f := &m.forks[i]
 	f.RelationshipInvalidated, f.RelationshipCheckedAt = true, t2.RelationshipCheckedAt
 	f.ComparisonUnavailable = t2.UnavailableReason
+	if m.view == viewPatch && m.cursor == i {
+		m.showInvalidatedPatch(t2.UnavailableReason)
+	}
 	f.T2, f.Enriched, f.Enriching = nil, false, false
 	f.Heat = heat.HeatResult{} // Drop prior cluster fields and bonuses before rescoring.
 	m.recomputeT2Score(i)
@@ -1367,6 +1370,10 @@ func (m *Model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 	case keymap.Yank:
 		return m, m.yankCloneCommand()
 	case keymap.ViewPatch:
+		if m.cursor >= 0 && m.cursor < len(m.forks) && m.forks[m.cursor].RelationshipInvalidated {
+			m.showInvalidatedPatch(m.forks[m.cursor].ComparisonUnavailable)
+			return m, nil
+		}
 		// fetchPatchCmd returns nil when there is no provider or the cursor
 		// is out of range; switching to viewPatch anyway would render
 		// whatever patchBody a previous fork's fetch left behind. Only

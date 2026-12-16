@@ -21,6 +21,14 @@ import (
 // terminal's scrollback.
 const maxPatchChars = 200_000
 
+func (m *Model) showInvalidatedPatch(reason string) {
+	m.patchSeq++ // A successful comparison already in flight can no longer supply the patch.
+	m.patchLoading = false
+	m.patchOffset = 0
+	m.patchBody = "Patch unavailable: " + reason
+	m.view = viewPatch
+}
+
 // fetchPatchCmd issues a live provider.Compare call for the selected fork.
 // Unlike the enrichment sweep's cached T2 (store.go:1195-1202 deliberately
 // omits patch text to keep the snapshot small), the patch view needs the

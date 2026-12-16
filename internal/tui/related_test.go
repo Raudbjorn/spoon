@@ -524,3 +524,30 @@ func TestRelatedInvalidationClearsPublishedPeerBonuses(t *testing.T) {
 		}
 	}
 }
+
+func TestRelatedEnrichmentRetiresOpenPatch(t *testing.T) {
+	for _, loading := range []bool{false, true} {
+		m := movementModel(2)
+		proof := &forge.RelationshipEvidence{Kind: "shared_ancestry"}
+		m.forks[0].Fork.Relationship = proof
+		m.provider = &relatedRestoreForge{enabled: true}
+		m.view, m.patchBody, m.patchLoading = viewPatch, "old patch", loading
+		m.patchSeq, m.patchOffset = 5, 7
+		late := patchResultMsg{seq: m.patchSeq, forkID: "a/repo", witness: proof, t2: forge.T2Data{Performed: true, Diffs: []forge.FileDiff{{Path: "obsolete.go"}}}}
+		m.pendingUpdates = []tier2ResultMsg{{forkID: late.forkID, t2: forge.T2Data{RelationshipInvalidated: true, UnavailableReason: "witness_changed"}}}
+		m.processPendingUpdates()
+		const want = "Patch unavailable: witness_changed"
+		if m.patchBody != want || m.patchLoading || m.patchOffset != 0 {
+			t.Errorf("loading=%t: old patch was not retired", loading)
+		}
+		next, _ := m.Update(late)
+		got := modelValue(t, next)
+		if got.patchBody != want || got.patchLoading {
+			t.Error("late response restored an invalidated patch")
+		}
+		got.handlePatchKey("esc")
+		if _, cmd := got.handleDetailKey("p"); cmd != nil || got.view != viewPatch || got.patchBody != want {
+			t.Error("reopening an invalidated patch must keep its reason without another comparison")
+		}
+	}
+}
