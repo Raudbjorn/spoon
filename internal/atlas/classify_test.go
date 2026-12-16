@@ -35,6 +35,10 @@ func TestClassifyHunk(t *testing.T) {
 		{"app.go", "@@ -1 +1 @@\n-var x=1\n+var x = 2", "source"},
 		{"app.go", "@@ -1 +1 @@\n-a + +b\n+a++b", "source"},
 		{"app.go", "@@ -1,2 +1,2 @@\n-first()\n second()\n+first()", "source"},
+		// Equal comment tokens can change meaning when detached or indented.
+		{"app.go", "@@ -1,4 +1,5 @@\n package demo\n // #define ANSWER 42\n+\n import \"C\"\n const Value = C.ANSWER", "unknown"},
+		{"app.go", "@@ -1,2 +1,3 @@\n // +build always_off\n+\n package demo", "unknown"},
+		{"app.go", "@@ -1,2 +1,2 @@\n package demo\n-//go:generate echo ok\n+ //go:generate echo ok", "unknown"},
 		// Both raw-string delimiters may fall outside the available context.
 		{"app.go", "@@ -9,3 +9,3 @@\n before\n-hello world\n+hello  world\n after", "unknown"},
 		{"app.py", "@@ -1 +1 @@\n-  run()\n+run()", "unknown"},

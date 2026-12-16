@@ -83,9 +83,7 @@ func ClassifyHunk(filename string, h unidiff.Hunk) Classification {
 		if h.OldStart != 1 || h.NewStart != 1 {
 			return Classification{"unknown", "Earlier Go lines may open a raw string"}
 		}
-		if sameGoTokens(old.Bytes(), next.Bytes()) {
-			return Classification{"formatting", "Only whitespace differs and Go tokens match within the hunk"}
-		}
+		return classifyGoWhitespace(old.Bytes(), next.Bytes())
 	}
 	return Classification{"source", "Changed source rows"}
 }
@@ -99,9 +97,12 @@ func compact(s string) string {
 	}, s)
 }
 
-// Keep literal contents, token boundaries, comments and inserted semicolons significant.
-func sameGoTokens(old, next []byte) bool {
+// Keep literal contents, token boundaries and inserted semicolons significant.
+// Equal comment tokens alone cannot prove that a cgo preamble is still
+// attached to import "C" or that a build directive is still active.
+func classifyGoWhitespace(old, next []byte) Classification {
 	var a, b scanner.Scanner
+	hasComment := false
 	files := token.NewFileSet()
 	ignore := func(token.Position, string) {}
 	a.Init(files.AddFile("", -1, len(old)), old, ignore, scanner.ScanComments)
@@ -110,10 +111,16 @@ func sameGoTokens(old, next []byte) bool {
 		_, x, left := a.Scan()
 		_, y, right := b.Scan()
 		if a.ErrorCount != 0 || b.ErrorCount != 0 || x != y || left != right {
-			return false
+			return Classification{"source", "Go tokens differ or could not be verified"}
+		}
+		if x == token.COMMENT {
+			hasComment = true
 		}
 		if x == token.EOF {
-			return true
+			if hasComment {
+				return Classification{"unknown", "Whitespace may affect Go comments or directives"}
+			}
+			return Classification{"formatting", "Only whitespace differs and Go tokens match within the hunk"}
 		}
 	}
 }
