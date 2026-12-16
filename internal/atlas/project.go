@@ -70,9 +70,12 @@ func Project(in ForkView) Projection {
 	var rest []forge.FileDiff
 	for _, f := range kept {
 		if f.Patch == "" {
-			g := gap(in, f.Path, "missing patch", "slice", 0)
-			g.Additions, g.Deletions = f.Additions, f.Deletions
-			out.Gaps = append(out.Gaps, g)
+			// A compare response may omit patch text for binary, generated, or
+			// oversized files. Keep the file as a summary unit so the fork's
+			// change is retained and no "missing patch" drop is emitted.
+			u := fileUnit(in, f, GranularityFile)
+			u.Classification = "file_summary"
+			out.Units = append(out.Units, u)
 			continue
 		}
 		if len(f.Patch) > maxPatchBytes {
