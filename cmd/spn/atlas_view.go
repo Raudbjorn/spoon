@@ -8,8 +8,8 @@ import (
 	"github.com/svnbjrn/spoon/internal/forksops"
 )
 
-func writeAtlasView(w io.Writer, rows []forksops.Result, format, target string) error {
-	clusters := projectRows(rows)
+func writeAtlasView(w io.Writer, rows []forksops.Result, format, target, gitRepo string) error {
+	clusters := projectRows(rows, gitRepo)
 	if format == "digest" {
 		_, err := io.WriteString(w, atlas.Digest(clusters))
 		return err
@@ -26,7 +26,7 @@ func writeAtlasView(w io.Writer, rows []forksops.Result, format, target string) 
 	return atlas.WriteLedger(w, atlas.LedgerMeta{TargetRepo: target, SocialDisabled: true}, clusters)
 }
 
-func projectRows(rows []forksops.Result) []atlas.Cluster {
+func projectRows(rows []forksops.Result, gitRepo string) []atlas.Cluster {
 	order := []string{}
 	byHead := map[string]*atlas.Cluster{}
 	for _, r := range rows {
@@ -45,7 +45,7 @@ func projectRows(rows []forksops.Result) []atlas.Cluster {
 			c = &atlas.Cluster{HeadSHA: head, Forks: []string{r.Fork.ID}}
 			byHead[key] = c
 			order = append(order, key)
-			view := atlas.ForkView{ForkID: r.Fork.ID, HeadSHA: head, Branch: r.Fork.DefaultBranch}
+			view := atlas.ForkView{ForkID: r.Fork.ID, HeadSHA: head, Branch: r.Fork.DefaultBranch, GitDir: gitRepo}
 			if r.T2 != nil {
 				view.MergeBaseSHA = r.T2.BaseSHA
 				view.Ahead = r.T2.AheadCount

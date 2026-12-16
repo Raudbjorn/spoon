@@ -14,7 +14,7 @@ func TestWriteAtlasViewKeepsPaths(t *testing.T) {
 	err := writeAtlasView(&buf, []forksops.Result{{
 		Fork: forge.T1Data{ID: "o/f", DefaultTipSHA: "abc"},
 		T2:   &forge.T2Data{HeadSHA: "abc", BaseSHA: "base", AheadCount: 1, Diffs: []forge.FileDiff{{Path: "src/a.go", Patch: "@@ -1 +1 @@ func Dial() {\n-a\n+b\n", Status: "modified"}}},
-	}}, "json", "o/r")
+	}}, "json", "o/r", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestWriteAtlasViewDedupesHead(t *testing.T) {
 	}
 	other := row
 	other.Fork.ID = "o/b"
-	clusters := projectRows([]forksops.Result{row, other})
+	clusters := projectRows([]forksops.Result{row, other}, "")
 	if len(clusters) != 1 || len(clusters[0].Forks) != 2 || len(clusters[0].Units) == 0 {
 		t.Fatalf("%+v", clusters)
 	}
@@ -41,7 +41,7 @@ func TestDigestNamesTheFork(t *testing.T) {
 	err := writeAtlasView(&buf, []forksops.Result{{
 		Fork: forge.T1Data{ID: "o/f"},
 		T2:   &forge.T2Data{HeadSHA: "abc", AheadCount: 1, Diffs: []forge.FileDiff{{Path: "ggml/src/ggml.c", Patch: "@@ -1 +1 @@ func Quant() {\n-a\n+b\n"}}},
-	}}, "digest", "o/r")
+	}}, "digest", "o/r", "")
 	if err != nil || !strings.Contains(buf.String(), "ggml/src/ggml.c") || !strings.Contains(buf.String(), "o/f") {
 		t.Fatalf("%v %s", err, buf.String())
 	}

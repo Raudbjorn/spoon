@@ -136,6 +136,7 @@ type detailOptions struct {
 	atlasView    bool
 	atlasFormat  string
 	enrichSocial bool
+	gitRepo      string
 	seed         string
 	files        bool
 	commits      bool
@@ -255,6 +256,12 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			details.atlasFormat = "json"
 		case "--enrich=social":
 			details.enrichSocial = true
+		case "--git-repo":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return agentio.NewError(agentio.CodeBadInput, "--git-repo requires a path", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
+			i++
+			details.gitRepo = args[i]
 		case "--files":
 			details.files = true
 		case "--commits":
@@ -1087,7 +1094,7 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, details.gitRepo); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
@@ -2289,7 +2296,7 @@ func streamAndEmit(ctx context.Context, db *store.Store, auth forge.AuthInfo, pr
 		}
 	}
 	if details.atlasView {
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, upstream, details.gitRepo); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}
