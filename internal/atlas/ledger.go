@@ -231,7 +231,7 @@ func splitLedger(clusters []Cluster) (disp, ahead []Cluster, gaps []Gap) {
 		}
 		if len(c.Units) == 0 && (reason == "behind_only" || reason == "identical_to_parent") {
 			c.Reason = reason
-			disp = append(disp, c)
+			disp = append(disp, dispositionClusters(c)...)
 			continue
 		}
 		if len(c.Units) == 0 && len(c.FilteredPaths) == 0 {
