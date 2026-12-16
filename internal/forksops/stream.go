@@ -171,6 +171,9 @@ type Options struct {
 	// do not use Stream() can still observe it.
 	Report *forge.AcquisitionReport
 
+	// Parent receives the resolved baseline before Stream returns, even for an empty listing.
+	Parent *forge.ParentData
+
 	// NoBatchCompare disables the pre-dispatch GraphQL divergence batch
 	// (see batchcompare.go) even when the provider supports it, forcing
 	// every eligible fork through the per-fork REST Compare path as before
@@ -468,6 +471,9 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 				rl.ResetAt.UTC().Format(time.RFC3339), rl.RetryAfterSeconds(), err)
 		}
 		return nil, fmt.Errorf("fetch parent: %w", err)
+	}
+	if opts.Parent != nil {
+		*opts.Parent = parent
 	}
 	// Bounded whole-network dispatch: use ListForksBounded when scope is "all"
 	// and the provider implements it; fall back to ListForks for all other cases.

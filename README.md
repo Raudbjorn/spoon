@@ -211,6 +211,7 @@ spn forks list <repo> [--tier N] [--top N] [--budget N] [--shortlist N]
     [--commit-files] [--change-units] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
     [--no-batch-compare] [--no-tree-commit-info] [...]
 spn forks list topic:zig [--topic-repos 5] [...]
+spn forks export <repo> [--format json|ndjson] [--out FILE|-] [selection flags]
 spn search "oauth rate limiting" [--repo owner/repo] [--top N] [--voyage]
 spn forks eval <repo> --judgments FILE [--rank-prob | --from-export EXPORT --rank-variant V]
 spn repo centrality <owner/repo>
@@ -218,6 +219,16 @@ spn repo search "<github-query>" [--limit N] [--page N] [--sort S]
 ```
 
 Run `spn --help` for the complete flag surface and mutation policy.
+
+`spn forks export owner/repo -o forks.json` runs the single-repository list
+pipeline and saves a document in the TUI export format. Use it with
+`spn forks eval owner/repo --judgments labels.json --from-export forks.json`.
+JSON collects selected rows to calculate duplicate groups and coverage.
+`--format ndjson` streams one fork per line without grouping or an envelope.
+Both default to stdout. A file replaces the destination only after successful
+output. Per-fork errors and scan warnings stay on stderr. Selection, tier,
+clustering and embedding flags work as for `forks list`. Topic mode, CSV and
+list-only detail columns are unavailable for export.
 
 `spn repo search` is one bounded GitHub repository search: a single request,
 never paged on its own, that finds candidates for the fork pipeline. It prints

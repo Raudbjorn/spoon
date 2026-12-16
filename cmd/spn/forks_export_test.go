@@ -1,0 +1,107 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/svnbjrn/spoon/internal/agentio"
+	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/tui"
+)
+
+type exportForge struct {
+	*fakeForge
+	calls int
+	err   error
+}
+
+func (f *exportForge) Parent(context.Context, string, string) (forge.ParentData, error) {
+	f.calls++
+	return f.parent, f.err
+}
+
+func TestForksExport(t *testing.T) {
+	isolateSpoonRun(t)
+	t.Setenv("TURSO_DATABASE_URL", "")
+	t.Setenv("TURSO_AUTH_TOKEN", "")
+	f := &exportForge{fakeForge: &fakeForge{
+		parent: forge.ParentData{FullName: "team/project", DefaultBranch: "main", SourceFullPath: "root/project", SourceDefaultBranch: "next", PushedAt: time.Now()},
+		forks:  []forge.T1Data{{ID: "alice/project", Owner: "alice", Name: "project", DefaultBranch: "fix/one#2", PushedAt: time.Now()}},
+	}}
+	prev := providerFactory
+	t.Cleanup(func() { providerFactory = prev })
+	providerFactory = func(context.Context, string, string, string) (forge.Forge, string, *agentio.Error) {
+		return f, "team/project", nil
+	}
+	var stdout, stderr bytes.Buffer
+	run := func(flags ...string) int {
+		stdout.Reset()
+		stderr.Reset()
+		args := []string{"export", "team/project", "--no-embed", "--no-voyage", "--no-cluster", "--tier", "1"}
+		return runForksWith(append(args, flags...), &stdout, &stderr)
+	}
+	if run() != 0 {
+		t.Fatalf("export: %s", stderr.String())
+	}
+	var doc tui.ExportData
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls != 1 || doc.Parent.FullName != f.parent.FullName || !doc.Degraded || doc.EnrichedCount != 0 || doc.TotalCount != 1 || len(doc.Forks) != 1 {
+		t.Fatalf("parent calls %d, unexpected export %s", f.calls, stdout.String())
+	}
+	if got := doc.Forks[0].CompareURL; got != "https://github.com/root/project/compare/next...alice:fix%2Fone%232" {
+		t.Errorf("compare URL %q", got)
+	}
+	if run("--format", "ndjson", "-o", "-") != 0 {
+		t.Fatal(stderr.String())
+	}
+	var row tui.ExportFork
+	if err := json.Unmarshal(stdout.Bytes(), &row); err != nil || row.FullName != "alice/project" || row.CompareURL != doc.Forks[0].CompareURL || strings.Count(stdout.String(), "\n") != 1 {
+		t.Fatalf("ndjson %q, %v", stdout.String(), err)
+	}
+	path := filepath.Join(t.TempDir(), "export.json")
+	if run("--out", path) != 0 || stdout.Len() != 0 {
+		t.Fatalf("file export: %q %s", stdout.String(), stderr.String())
+	}
+	if pool, err := loadExportPool(path); err != nil || len(pool) != 1 || pool[0].Fork.ID != row.FullName {
+		t.Fatalf("offline eval read %v: %v", pool, err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.err = errors.New("fixture failure")
+	if run("-o", path) == 0 {
+		t.Fatal("parent failure should abort the export")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("lost previous export: %v", err)
+	}
+	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
+		t.Fatalf("left staging file: %v %v", files, err)
+	}
+	f.err = nil
+	f.forks = nil
+	if run() != 0 || !strings.Contains(stdout.String(), `"forks": []`) {
+		t.Fatalf("empty export %s %s", stdout.String(), stderr.String())
+	}
+}
+
+func TestForksExportRejectsBadInput(t *testing.T) {
+	isolateSpoonRun(t)
+	for _, args := range []string{"export a/b --format csv", "export a/b --out", "export topic:go", "export a/b --files", "export a/b --csv", "list a/b -o x"} {
+		var out, diagnostic bytes.Buffer
+		if code := runForksWith(strings.Fields(args), &out, &diagnostic); code == 0 || out.Len() != 0 || !strings.Contains(diagnostic.String(), "bad_input") {
+			t.Errorf("%s: %d %s %s", args, code, out.String(), diagnostic.String())
+		}
+	}
+}

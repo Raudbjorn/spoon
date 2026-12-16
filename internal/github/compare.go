@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/svnbjrn/spoon/internal/forge"
 	"net/http"
 	"net/url"
 	"strings"
 
 	gogithub "github.com/google/go-github/v90/github"
+	"github.com/svnbjrn/spoon/internal/forge"
 )
 
 func comparePath(owner, repo, base, forkOwner, head string) string {
