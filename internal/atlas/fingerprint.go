@@ -95,14 +95,26 @@ func noiseKind(kind string) bool {
 }
 
 func requireLines(patch string) []string {
-	if strings.Contains(patch, "\n+replace ") || strings.Contains(patch, "\nreplace ") {
-		return nil
-	}
 	var out []string
-	for _, line := range strings.Split(patch, "\n") {
-		if strings.HasPrefix(line, "+") && strings.Contains(line, "require") {
-			out = append(out, strings.TrimPrefix(line, "+"))
+	for line := range strings.Lines(patch) {
+		if !strings.HasPrefix(line, "+") {
+			continue
 		}
+		trimmed := strings.TrimSpace(strings.TrimPrefix(line, "+"))
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || trimmed == ")" || trimmed == "require (" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "require ") {
+			dep := strings.TrimSpace(strings.TrimPrefix(trimmed, "require "))
+			if dep != "" && dep != "(" {
+				out = append(out, dep)
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "module ") || strings.HasPrefix(trimmed, "go ") || strings.HasPrefix(trimmed, "toolchain ") || strings.HasPrefix(trimmed, "replace ") || strings.HasPrefix(trimmed, "exclude ") || strings.HasPrefix(trimmed, "retract ") {
+			continue
+		}
+		out = append(out, trimmed)
 	}
 	return out
 }
