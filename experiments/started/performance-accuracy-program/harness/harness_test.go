@@ -339,3 +339,28 @@ func TestRenderPreservesCallerOrder(t *testing.T) {
 		t.Fatal("Render reordered caller ledgers")
 	}
 }
+
+func TestEmptyLedgersAreCanonical(t *testing.T) {
+	m := baseMeasurements()
+	m.Coverage.FailureRows = nil
+	m.Coverage.MissingRows = nil
+	a, err := Render(baseInputs(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Measurements.Coverage.FailureRows == nil || a.Measurements.Coverage.MissingRows == nil {
+		t.Fatal("empty ledgers must encode as arrays")
+	}
+	b := a
+	b.Measurements.Coverage.FailureRows = nil
+	b.Measurements.Coverage.MissingRows = nil
+	for _, encode := range []func(manifest.Manifest) (string, error){MarshalCanonical, DeterministicHash} {
+		x, err := encode(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if y, err := encode(b); err != nil || x != y {
+			t.Errorf("nil and empty ledgers differ: %v", err)
+		}
+	}
+}

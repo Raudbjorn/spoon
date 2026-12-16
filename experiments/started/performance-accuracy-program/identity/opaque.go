@@ -41,6 +41,7 @@ func NewAuthID() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
+var schemeRe = regexp.MustCompile(`(?i)Bearer |Basic `)
 var loginRe = regexp.MustCompile(`(?:^|[-_/])([a-z][a-z0-9]{4,20})[-_/](?:stable|slot|token|cred)`)
 
 // ScanForCredentialMaterial scans the input for known GitHub credential
@@ -53,11 +54,12 @@ func ScanForCredentialMaterial(b []byte) (*CredentialHit, error) {
 			return &CredentialHit{Field: "input", Pattern: prefix, Offset: idx}, nil
 		}
 	}
-	if idx := strings.Index(s, "Bearer "); idx >= 0 {
-		return &CredentialHit{Field: "input", Pattern: "Bearer", Offset: idx}, nil
-	}
-	if idx := strings.Index(s, "Basic "); idx >= 0 {
-		return &CredentialHit{Field: "input", Pattern: "Basic", Offset: idx}, nil
+	if loc := schemeRe.FindIndex(b); loc != nil {
+		scheme := "Basic"
+		if strings.EqualFold(s[loc[0]:loc[1]], "Bearer ") {
+			scheme = "Bearer"
+		}
+		return &CredentialHit{Field: "input", Pattern: scheme, Offset: loc[0]}, nil
 	}
 	// Login-as-suffix pattern: matches login-name segments followed
 	// by a separator that suggests structured metadata. The regex

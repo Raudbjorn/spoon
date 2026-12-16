@@ -182,7 +182,7 @@ func Render(in Inputs, measurements manifest.Measurements) (manifest.Manifest, e
 	if err := manifest.Validate(m); err != nil {
 		return manifest.Manifest{}, err
 	}
-	return m, nil
+	return m.CanonicalCoverage(), nil
 }
 
 func buildTopLevelFailedRows(failures []manifest.FailureRow, missing []manifest.MissingRow) []manifest.FailureRow {
@@ -214,7 +214,7 @@ func MarshalCanonical(m manifest.Manifest) (string, error) {
 	buf := &bytes.Buffer{}
 	enc := json.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(m); err != nil {
+	if err := enc.Encode(m.CanonicalCoverage()); err != nil {
 		return "", fmt.Errorf("marshal: %w", err)
 	}
 	out := buf.Bytes()

@@ -114,3 +114,13 @@ func TestOpaqueIDRegex(t *testing.T) {
 		t.Fatalf("AuthID %q does not match opaqueIDRegex", id)
 	}
 }
+
+func TestRejectMixedCaseAuthSchemes(t *testing.T) {
+	const prefix = "á "
+	for _, scheme := range []string{"bAsiC", "bearer"} {
+		hit, err := ScanForCredentialMaterial([]byte(prefix + scheme + " fixture"))
+		if err != nil || hit == nil || hit.Offset != len(prefix) {
+			t.Errorf("missed %s at byte %d, error %v", scheme, len(prefix), err)
+		}
+	}
+}

@@ -595,6 +595,18 @@ func validateFailedRowsConsistency(m Manifest) error {
 
 // --- deterministic subset hashing ---------------------------------------
 
+// CanonicalCoverage encodes an empty ledger as [] regardless of how it was collected.
+func (m Manifest) CanonicalCoverage() Manifest {
+	c := &m.Measurements.Coverage
+	if c.FailureRows == nil {
+		c.FailureRows = []FailureRow{}
+	}
+	if c.MissingRows == nil {
+		c.MissingRows = []MissingRow{}
+	}
+	return m
+}
+
 // DeterministicSubset returns m with all nondeterministic measurements
 // (wall time, p50, p95, RSS, VRAM) zeroed.
 func DeterministicSubset(m Manifest) Manifest {
@@ -603,7 +615,7 @@ func DeterministicSubset(m Manifest) Manifest {
 		ArtifactDownloadBytes: m.Measurements.ArtifactDownloadBytes,
 		Coverage:              m.Measurements.Coverage,
 	}
-	return out
+	return out.CanonicalCoverage()
 }
 
 // DeterministicHash returns the SHA-256 of the canonical JSON encoding
