@@ -1,0 +1,63 @@
+# ADR 0007: Upstream Feature Atlas schema and embedder boundary
+
+**Status**: Accepted
+**Date**: 2026-12-16
+**Deciders**: Spoon core maintainers
+
+## Context
+
+[#152](https://github.com/Raudbjorn/spoon/issues/152) already decided that whole-fork ranking stays, change units are opt-in, and cluster ids, lineage rows, and embedding vectors are not change units. [#212](https://github.com/Raudbjorn/spoon/issues/212) freezes the document later atlas issues emit.
+
+v0 already ships. `spn forks list --change-units` emits `changeUnits.version = "v0"` from `cmd/spn/forks.go`. These tests pin that shape and must keep passing without a new flag: `TestChangeUnitsOutput`, `TestChangeUnitsRejectCSV`, `TestRelatedChangeUnitsUseComparisonBaseline`. `docs/superpowers/skills/using-spn-forks/SKILL.md` already tells agents to read `complete` and `unknown` before counting.
+
+The November redesign draws `cmd/spoon/ (alias: spn)` as a target topology (`docs/superpowers/plans/2026-11-03-unified-architecture-redesign.md`). Shipped code is two binaries, one pipeline, output shape only (`AGENTS.md`). This ADR does not collapse them.
+
+## Decision
+
+**Accept the recommended disposition. Do not add a second pipeline, and do not delete an embedder in this wave.**
+
+1. **Command.** `spn forks list --view=atlas` emits one JSON document, `schema_version: "atlas.v1"`. Default NDJSON and CSV stay as they are. `--change-units` keeps emitting v0 until a later CLI issue has a compatibility fixture. There is no `spn atlas` command and no `spn synthesize` subcommand. Naming and PR drafts stay in the skill. The TUI gains no atlas view and no merger view.
+2. **Embedders.** Atlas acquisition and the Stage 0 handoff call neither fastembed nor Voyage. `embedder.backend` remains `fastembed` only, with lexical `embed.LocalEmbedder` as the fallback. Voyage stays the optional search and rerank sibling. Slice-level embedding is not a global fork join. A later issue may use one local embedder inside a single anchor bucket, and only if the lexical signature cannot split it. Surfaces that stay until that later issue explicitly removes them: `embedder.backend`, `embedder.voyage`, `--no-embed`, `--no-voyage`, `SPOON_NO_VOYAGE`, `docs/embedders.md`, `.codex/agents/spoon-embedding-runtime.toml`.
+3. **Stage 0 handoff.** A deterministic list of at most `DefaultSurvivorCap` (50) surviving forks. Each entry has a lineage root when the provider returned one. Empty means unknown. Do not substitute the seed. Ranking and embeddings are not part of the handoff. A truncated compare is unavailable, not a complete tree.
+
+## Schema
+
+Types live in `internal/atlas/schema.go`. The snapshot is `internal/atlas/testdata/atlas.v1.json`. A rename of a required JSON field fails that test.
+
+`atlas.Gap` keeps its v0 JSON names (`path`, `reason`, `skippedFiles`). Every other atlas.v1 field is snake_case. Do not retag `Gap`. That would change v0.
+
+Unknown is omission, not a zero. A nil pointer or an omitted field means not computed. `null` on a blob sha means the path is absent on that side. An added file has a null base blob and no synthesized base span. `has_tests`, `patch_lines`, `mdg_centrality`, and `independent_source_count` are pointers so a real zero is not confused with "not filled".
+
+`unit_id` is `UnitID`. It is the lowercase hex SHA-256 of one canonical JSON line: `slicer_version`, `fork_id`, `merge_base_sha`, `head_sha`, then `file_ops` and `file_spans` sorted by their own JSON. Anchors are not in the hash. Two slices with empty anchors and different file ops must not collide. A slicer change bumps `slicer_version` and therefore the id. Nil and empty slices hash the same.
+
+`slice_containment` is `exact_commit_scoped`, `ast_sliced_clean`, or `entangled_shared_glue`. It is not mrgr's `LocalizationStatus` (`exact`, `ambiguous`, `unsupported-binary`, `unsupported-structural`). That enum describes diff3 conflict regions after replay. Spoon does not emit it. Default Git conflict style does not yield exact regions. Opting into `diff3` is a different replay baseline and is mrgr's choice.
+
+`replay_status` is `clean`, `conflicted`, `unrelated`, `unsupported-custom-driver`, `error`, or `unavailable`. `unavailable` means spoon did not run merge-tree. It is not `clean` and not `error`. `hunk_disjoint` is not a status. Path overlap is a metric, not proof that a merge is clean. `mdg_coupled` is a separate boolean. Spoon does not classify boilerplate overlap and does not run a build.
+
+`patch_preview` is capped at `PreviewLineCap` (80) changed lines and may set `patch_truncated`. `patch_oid` is the uncapped object a later merger may replay. A preview is never that object.
+
+Classification stays the v0 kinds (`source`, `test`, `docs`, `ci`, `vendored`, `lockfile`, `generated`, `formatting`, `unknown`). Do not add `feature` or `bugfix` here. A Git hunk header is an anchor of kind `header`, not a symbol.
+
+## Merger handoff
+
+Spoon stays deterministic through conflict extraction. No LLM, no sandbox, no build or test of fork code, no semantic resolution.
+
+A later issue may write a content-addressed manifest with `schema_version: "spoon-merge-bundle.v1"`. That manifest is not a mrgr `CorpusRecordV2`. A corpus record is an enumerated two-parent merge commit. A fork tip against upstream HEAD is a synthetic pair, and the manifest must say so. It carries both parent object ids, every merge-base, nullable stage object ids, conflict paths, the automatic tree id, raw `git --version`, and the command `git merge-tree --write-tree --messages -z P1 P2` when spoon ran it. It does not store source text. It does not pass an explicit merge-base. An external merge driver is quarantined, not executed.
+
+## Consequences
+
+- Later atlas issues implement this ADR. They do not invent a second document or a 4-state merge lattice.
+- Default `spn forks list` output does not change.
+- Embedder deletion is a separate decision. This ADR does not authorize it.
+- `cmd/spoon` and `cmd/spn` remain two binaries until a later ADR collapses them.
+
+## Falsifiers
+
+Reconsider the embedder boundary if a measured anchor-bucket split shows the lexical signature cannot separate opposite intents and one local embedder can. Reconsider the command shape only if `--view=atlas` cannot carry the document without breaking v0 consumers. Reconsider survivor cap 50 if a measured network drops a recurring feature that rank 51 would have kept and the extra fetch still fits the existing run-scoped commit-file budget.
+
+## Related
+
+- [#152](https://github.com/Raudbjorn/spoon/issues/152), [#212](https://github.com/Raudbjorn/spoon/issues/212)
+- Feature Atlas decision in `docs/superpowers/plans/2026-11-03-unified-architecture-redesign.md`
+- v0 emission: `cmd/spn/forks.go`
+- Schema: `internal/atlas/schema.go`, `internal/atlas/testdata/atlas.v1.json`
