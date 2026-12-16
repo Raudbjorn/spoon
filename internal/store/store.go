@@ -1009,6 +1009,10 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 	var existingScopeID string
 	_ = tx.QueryRowContext(ctx, `SELECT auth_scope_id FROM repos WHERE repo_key=?`, repoKey).Scan(&existingScopeID)
 	if existingScopeID != "" && snap.Repo.AuthScopeID != "" && snap.Repo.AuthScopeID != existingScopeID {
+		// touched_units has no cascading foreign key.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM touched_units WHERE fork_key IN (SELECT fork_key FROM forks WHERE repo_key=?)`, repoKey); err != nil {
+			return fmt.Errorf("clear stale-scope attribution: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM forks WHERE repo_key=?`, repoKey); err != nil {
 			return fmt.Errorf("clear stale-scope forks: %w", err)
 		}
@@ -1122,7 +1126,11 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 	// Only replace compare/commit rows when the incoming data is authoritative
 	// (T2 was fetched). Otherwise a degraded scan would erase prior enrichment.
 	if snap.T2Present {
-		for _, q := range []string{"DELETE FROM compare_files WHERE fork_key=?", "DELETE FROM commits WHERE fork_key=?"} {
+		for _, q := range []string{
+			"DELETE FROM compare_files WHERE fork_key=?",
+			"DELETE FROM commits WHERE fork_key=?",
+			"DELETE FROM touched_units WHERE fork_key=? AND tier=0",
+		} {
 			if _, err = tx.ExecContext(ctx, q, forkKey); err != nil {
 				return fmt.Errorf("replace snapshot: %w", err)
 			}
@@ -1130,6 +1138,11 @@ func upsertSnapshotTx(ctx context.Context, tx *wtx, snap Snapshot) error {
 		for _, f := range snap.CompareFiles {
 			if err = insertFile(ctx, tx, "compare_files", forkKey, "", f); err != nil {
 				return err
+			}
+			if snap.T2 != nil && snap.T2.BaseSHA != "" && snap.T2.HeadSHA != "" {
+				if err = storeAnchors(ctx, tx, forkKey, snap.T2, f); err != nil {
+					return err
+				}
 			}
 		}
 		for _, c := range snap.Commits {

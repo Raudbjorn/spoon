@@ -174,10 +174,10 @@ Nouns and verbs:
         the ordered list with each fork's key. This is the gate for changing
         --shortlist-rule / --eb defaults.
   forks list <repo|topic:NAME> [--tier 1|2|3] [--top N] [--budget N] [--shortlist N] [--shortlist-rule expected|membership] [--rank-diagnostics] [--eb [--prior-scale F]] [--bot-allowlist L] [--refresh|--no-cache] [--csv] [--forge github|gitlab] [--forge-host H]
-                    [--rpm N] [--files] [--commits] [--commit-files]
+                    [--rpm N] [--change-units] [--files] [--commits] [--commit-files]
                     [--commit-file-budget N] [--web-diff] [--local-branch-scan]
                     [--related-repo OWNER/REPO] (repeatable; max 20 public GitHub repos)
-                    [--no-related-discovery] (skip automatic discovery; keep explicit candidates)
+                    [--related-discovery] (search public GitHub history via commit search and local Git)
                     [--no-batch-compare] [--no-tree-commit-info]
                     [--no-cluster] [--cluster-top N] [--cluster-epsilon F] [--cluster-min-size N]
                     [--no-embed] [--heat-weights W] [--strict-mdg] [--full-mdg] [--no-mdg]
@@ -213,7 +213,8 @@ Nouns and verbs:
         than failing. Pass --no-embed (or SPOON_NO_EMBED=1) to skip embedding.
         Clustering runs in-process and needs nothing installed.
         FastEmbed requires ONNX_PATH and is the only local backend for durable
-        semantic indexing and 'spn search'. --commit-files implies --files and
+        semantic indexing and 'spn search'. --change-units emits experimental
+        v0 hunk groups in NDJSON only, using available comparisons. --commit-files implies --files and
         --commits and defaults to a 100-commit run budget. --web-diff is an
         unstable SPOON_GH_COOKIE-gated HTML fallback, not a supported API.
         Divergence is resolved for the whole network in a few GraphQL

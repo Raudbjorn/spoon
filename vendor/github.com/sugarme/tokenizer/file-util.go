@@ -3,7 +3,6 @@ package tokenizer
 import (
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path"
@@ -42,8 +41,8 @@ var (
 // 2. Check it at `CachedPath`, if exists, then return the candidate. If not
 // 3. Retrieves and Caches data to `CachedPath` and returns path to cached data
 //
-// NOTE. default `CachedDir` is at "{$HOME}/.cache/transformer"
-// Custom `CachedDir` can be changed by setting with environment `GO_TRANSFORMER`
+// NOTE. default `CachedDir` is at "{$HOME}/.cache/tokenizer"
+// Custom `CachedDir` can be changed by setting with environment `GO_TOKENIZER`
 func CachedPath(modelNameOrPath, fileName string) (resolvedPath string, err error) {
 
 	// Resolves to "candidate" filename at `CacheDir`
@@ -52,6 +51,12 @@ func CachedPath(modelNameOrPath, fileName string) (resolvedPath string, err erro
 	// 1. Cached candidate file exists
 	if _, err := os.Stat(cachedFileCandidate); err == nil {
 		return cachedFileCandidate, nil
+	}
+
+	// The cache is optional until first use. Report creation failures to the
+	// caller before trying a copy or network request.
+	if err := os.MkdirAll(path.Dir(cachedFileCandidate), 0755); err != nil {
+		return "", fmt.Errorf("create tokenizer cache: %w", err)
 	}
 
 	// 2. If valid fullpath to local file, caches it and return cached filename
@@ -99,15 +104,7 @@ func isValidURL(url string) bool {
 // the entire file into memory. An `io.TeeReader` is passed into Copy()
 // to report progress on the download.
 func downloadFile(url string, filepath string) error {
-	// Create path if not existing
-	dir := path.Dir(filepath)
 	filename := path.Base(filepath)
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			log.Fatal(err)
-		}
-	}
-
 	// Create the file with .tmp extension, so that we won't overwrite a
 	// file until it's downloaded fully
 	out, err := os.Create(filepath + ".tmp")
@@ -234,7 +231,7 @@ func copyFile(src, dst string) error {
 
 // CleanCache removes all files cached in transformer cache directory `CachedDir`.
 //
-// NOTE. custom `CachedDir` can be changed by setting environment `GO_TRANSFORMER`
+// NOTE. custom `CachedDir` can be changed by setting environment `GO_TOKENIZER`
 func CleanCache() error {
 	err := os.RemoveAll(CachedDir)
 	if err != nil {

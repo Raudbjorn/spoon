@@ -172,7 +172,8 @@ func (m *Model) startEmbedRunWith(all, useFast, useVoyage bool) tea.Cmd {
 	work := make([]target, 0, len(targets))
 	for _, i := range targets {
 		fork := m.forks[i]
-		snapshot := store.SnapshotFromForge(repo, fork.Fork, fork.T2, fork.Heat.Score, fork.Heat.Tier, time.Now().UTC())
+		// persistCompare owns comparison writes. Indexing may only have patch-free cached data.
+		snapshot := store.SnapshotFromForge(repo, fork.Fork, nil, fork.Heat.Score, fork.Heat.Tier, time.Now().UTC())
 		attachDocument(&snapshot, &fork)
 		if snapshot.Document.DocumentID == "" {
 			continue

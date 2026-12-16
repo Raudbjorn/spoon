@@ -123,15 +123,16 @@ Run `spoon --help` for the full flag list.
 
 ### Repositories with shared ancestry
 
-For a single public `github.com` upstream, Spoon automatically searches for
+Use `--related-discovery` on a single public `github.com` upstream to find
 repositories that retained its Git history but GitHub marks `fork:false`.
-It searches GitHub's commit index for sampled upstream ancestor SHAs, verifies
+By default Spoon skips this search and the associated Git fetches.
+With the flag, Spoon searches GitHub's commit index for sampled upstream ancestor SHAs, verifies
 shared ancestry locally, and adds verified candidates to the normal fork results.
 No candidate names are needed:
 
 ```sh
-spoon upstream/project
-spn forks list upstream/project
+spoon upstream/project --related-discovery
+spn forks list upstream/project --related-discovery
 ```
 
 Discovery is **best effort**, not an inventory of every related repository.
@@ -145,21 +146,22 @@ Automatic discovery queries at most four ancestor SHAs, two pages per SHA and
 100 results per page, retaining up to 20 candidates. The search stage has a
 60-second deadline, including at most 30 seconds to acquire upstream Git history.
 Automatic candidates share 60 seconds of Git work across verification and later
-comparisons; admission also has a 60-second wall-clock deadline. Discovery keeps
+comparisons. Admission also has a 60-second wall-clock deadline. With
+`--network-scope all`, native and related acquisition share the
+`--network-max-elapsed` deadline. Discovery keeps
 a 10% API rate reserve even with `SPOON_NO_RESERVE=1`, which affects enrichment.
 Rate reserves, search-index incompleteness, pagination caps and verification
 limits are surfaced in the discovery report. A candidate left unchecked when
 the budget expires is unverified, not unrelated.
 
-Use `--no-related-discovery` to skip automatic discovery. Repeatable
-`--related-repo OWNER/REPO` flags still let you union known repositories into
-the results, including candidates the automatic search missed. Explicit
-candidates are checked even when automatic discovery is disabled:
+Use `--related-repo OWNER/REPO` to check a known repository without searching
+the commit index. Repeat this flag to check multiple candidates or combine it
+with `--related-discovery` to check them alongside search results.
 
 ```sh
 spoon upstream/project --related-repo other/project
 spn forks list upstream/project --related-repo other/project --related-repo third/copy
-spn forks list upstream/project --no-related-discovery --related-repo known/copy
+spn forks list upstream/project --related-discovery --related-repo known/copy
 ```
 
 Explicit candidates are per invocation, limited to 20, and supported only for one
@@ -286,7 +288,8 @@ spn threads list-prs <owner/repo> [--limit N] [--state open]
 spn pr status <pr-ref>
 spn forks list <repo> [--tier N] [--top N] [--budget N] [--shortlist N]
     [--query "T"] [--priors PATH] [--touching PATH] [--files] [--commits]
-    [--commit-files] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
+    [--commit-files] [--change-units] [--cluster-top N] [--no-cluster] [--no-embed] [--csv]
+    [--related-discovery] [--related-repo OWNER/REPO]
     [--no-batch-compare] [--no-tree-commit-info] [...]
 spn forks list topic:zig [--topic-repos 5] [...]
 spn search "oauth rate limiting" [--repo owner/repo] [--top N] [--voyage]
@@ -335,6 +338,20 @@ lower bound only when that fallback itself could not confirm completeness.
 what the store retains. `--commit-files` implies both and attributes files
 to at most 100 commits per run by default; override with
 `--commit-file-budget N`.
+
+For experimental change discovery run
+`spn forks list owner/repo --tier 2 --change-units --no-embed --no-voyage`.
+The flag adds a `changeUnits` object to each NDJSON record. CSV rejects it.
+Version `v0` identifies the requested seed, known upstream, fork, compared
+branch, base and head. Each unit contains a heuristic confidence and
+one-based hunk references within each path. Old and new starts, candidate
+anchors, classification reasons and merge evidence support manual review.
+The groups are suggestions. A fork may contain unrelated edits in one unit.
+
+Check `complete` before interpreting an empty `units` array. When false,
+inspect `unknown` for missing identity, skipped comparisons, unavailable
+patches or limits. Cached comparisons may lack patch text. This option adds
+no forge requests and cannot recover missing content.
 
 GitHub GraphQL queries and mutations use [`githubv4`](https://github.com/shurcooL/githubv4).
 Credentials prefer Spoon's saved/configured tokens, then `GH_TOKEN` or

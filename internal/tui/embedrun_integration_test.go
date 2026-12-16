@@ -1,3 +1,5 @@
+//go:build fastembed_integration
+
 package tui
 
 import (
@@ -26,7 +28,9 @@ func TestEmbedRunIntegration(t *testing.T) {
 	if os.Getenv("ONNX_PATH") == "" {
 		t.Skip("ONNX_PATH not set")
 	}
+	t.Setenv("ONNX_PATH", os.Getenv("ONNX_PATH"))
 
+	t.Setenv("TURSO_DATABASE_URL", "")
 	db, raw := documentStore(t)
 	m := refreshModel(t)
 	m.db = db

@@ -75,7 +75,11 @@ func TestRelatedListingPreservesNativeCoverage(t *testing.T) {
 			}
 			p.SetCompareBaseline("up", "root", "main")
 			calls := 0
-			p.relatedInspect = func(_ context.Context, r relatedGitRequest) relatedGitResult {
+			p.relatedInspect = func(ctx context.Context, r relatedGitRequest) relatedGitResult {
+				// Related admission is part of the same bounded acquisition as native forks.
+				if deadline, ok := ctx.Deadline(); bounded && (!ok || time.Until(deadline) > time.Second) {
+					t.Error("related verification escaped the network elapsed limit")
+				}
 				calls++
 				if r.Compare || r.Candidate != "other/renamed" || r.Upstream != "up/root" {
 					t.Fatalf("bad request: %+v", r)

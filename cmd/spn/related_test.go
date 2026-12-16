@@ -58,7 +58,7 @@ func (f *relatedFakeForge) ListForks(ctx context.Context, owner, name string) (<
 	return ch, nil
 }
 
-func TestRelatedDiscoveryDefaultAndOptOut(t *testing.T) {
+func TestRelatedDiscoveryRequiresOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		args     []string
@@ -66,13 +66,15 @@ func TestRelatedDiscoveryDefaultAndOptOut(t *testing.T) {
 		manual   bool
 		authHost string
 	}{
-		{"default", []string{"up/repo"}, true, false, ""},
-		{"opt out", []string{"up/repo", "--no-related-discovery"}, false, false, ""},
-		{"manual with opt out", []string{"up/repo", "--no-related-discovery", "--related-repo", "other/copy"}, false, true, ""},
+		// Only --related-discovery authorizes commit search, even with manual candidates.
+		{"default", []string{"up/repo"}, false, false, ""},
+		{"opt in", []string{"up/repo", "--related-discovery"}, true, false, ""},
+		{"manual", []string{"up/repo", "--related-repo", "other/copy"}, false, true, ""},
+		{"both", []string{"up/repo", "--related-discovery", "--related-repo", "other/copy"}, true, true, ""},
 		{"gitlab URL", []string{"gitlab.com/up/repo"}, false, false, ""},
 		{"gitea flag", []string{"up/repo", "--forge", "gitea"}, false, false, ""},
 		{"enterprise host", []string{"up/repo", "--forge-host", "github.example.com"}, false, false, ""},
-		{"enterprise effective auth", []string{"up/repo"}, false, false, "github.example.com"},
+		{"enterprise effective auth", []string{"up/repo", "--related-discovery"}, false, false, "github.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateSpoonRun(t)
@@ -127,20 +129,20 @@ func TestRelatedDiscoveryBypassesAndPreservesNativeClusterCache(t *testing.T) {
 			t.Fatalf("code=%d stderr=%s", code, stderr.String())
 		}
 	}
-	run("--no-related-discovery")
+	run()
 	cachePath := cluster.CachePath("github", "up", "stream")
 	before, err := os.ReadFile(cachePath)
 	if err != nil || embedder.calls.Load() == 0 {
 		t.Fatalf("native fixture did not create cluster cache: %v; embed calls=%d", err, embedder.calls.Load())
 	}
 	embedder.calls.Store(0)
-	run("--no-related-discovery")
+	run()
 	if embedder.calls.Load() != 0 {
 		t.Fatal("native fixture did not reuse the populated cluster cache")
 	}
 	// Identical candidate counts intentionally exercise the cache-hit condition:
 	// automatic membership may change even when the capped count stays equal.
-	for _, extra := range [][]string{nil, {"--no-related-discovery", "--related-repo", "known/copy"}} {
+	for _, extra := range [][]string{{"--related-discovery"}, {"--related-repo", "known/copy"}} {
 		embedder.calls.Store(0)
 		run(extra...)
 		if embedder.calls.Load() == 0 {
@@ -167,7 +169,7 @@ func TestRelatedDiscoveryExportsWithoutManualCandidates(t *testing.T) {
 		return fake, "up/repo", nil
 	}
 	var stdout, stderr bytes.Buffer
-	if code := runForksWith([]string{"list", "up/repo", "--tier", "1", "--no-embed", "--no-voyage", "--no-cluster"}, &stdout, &stderr); code != 0 {
+	if code := runForksWith([]string{"list", "up/repo", "--related-discovery", "--tier", "1", "--no-embed", "--no-voyage", "--no-cluster"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("code=%d stderr=%s", code, stderr.String())
 	}
 	var row map[string]any
@@ -221,6 +223,7 @@ func TestRelatedInputsRejectBeforeProvider(t *testing.T) {
 		{"list", "gitlab.com/up/repo", "--related-repo", "other/repo"},
 		{"list", "up/repo", "--forge-host", "github.example.com", "--related-repo", "other/repo"},
 		{"list", "up/repo", "second/repo", "--related-repo", "other/repo"},
+		{"list", "--related-repo", "other/repo", "up/repo", "--", "second/repo"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := runForksWith(args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "bad_input") {
@@ -308,5 +311,18 @@ func TestRelatedInvalidationDeletesInsteadOfRepersistingSnapshot(t *testing.T) {
 	row := forkToJSON(r)
 	if row["relationship_invalidated"] != true || row["relationship"] == nil || row["t2"] != nil {
 		t.Fatalf("historical evidence lost invalidation: %v", row)
+	}
+}
+
+func TestRelatedChangeUnitsUseComparisonBaseline(t *testing.T) {
+	r := forksops.Result{
+		Fork: forge.T1Data{ID: "related/copy", Relationship: &forge.RelationshipEvidence{Kind: "shared_ancestry", UpstreamRepo: "seed/repo"}},
+		T2: &forge.T2Data{Performed: true, CompareSource: "local_git", BaselineRepo: "root/project", ComparedBranch: "dev", BaseSHA: "base", HeadSHA: "head",
+			Diffs: []forge.FileDiff{{Path: "a.go", Patch: "@@ -1 +1 @@ func Count() {\n-a\n+b\n", PatchSource: "local_git"}}},
+	}
+	row := forkToJSONDetailed(r, detailOptions{changeUnits: true, seed: "seed/repo"})
+	units := row["changeUnits"].(map[string]any)
+	if row["relationship"] == nil || units["complete"] != true || units["upstream"] != "root/project" || units["seed"] != "seed/repo" {
+		t.Fatalf("related change units lost comparison identity: %+v", row)
 	}
 }

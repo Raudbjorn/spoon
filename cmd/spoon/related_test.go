@@ -16,16 +16,16 @@ type discoveryConfigForge struct {
 	enabled bool
 }
 
-func TestSpoonDiscoveryOptOutRetainsManualCandidates(t *testing.T) {
+func TestSpoonDiscoveryOffByDefaultRetainsManualCandidates(t *testing.T) {
 	provider := gh.NewGHProvider(nil, gh.AuthStatus{})
 	if err := provider.ConfigureRelatedRepos([]string{"known/copy"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := configureRelatedDiscovery(provider, forge.AuthInfo{Provider: forge.ProviderGitHub}, "up/repo", "", true); err != nil {
+	if err := configureRelatedDiscovery(provider, forge.AuthInfo{Provider: forge.ProviderGitHub}, "up/repo", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if provider.RelatedDiscoveryEnabled() || !provider.ExplicitRelatedReposEnabled() || !provider.RelatedReposEnabled() {
-		t.Fatal("automatic opt-out removed explicit candidates")
+		t.Fatal("explicit candidates must not opt in to automatic search")
 	}
 }
 
@@ -36,25 +36,26 @@ func (f *discoveryConfigForge) ConfigureRelatedDiscovery(enabled bool) error {
 
 func TestSpoonRelatedDiscoveryScope(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		provider forge.Provider
-		host     string
-		repo     string
-		disabled bool
-		want     bool
+		name      string
+		provider  forge.Provider
+		host      string
+		repo      string
+		requested bool
+		want      bool
 	}{
-		{"default", forge.ProviderGitHub, "github.com", "up/repo", false, true},
-		{"picker", forge.ProviderGitHub, "github.com", "", false, true},
-		{"opt out", forge.ProviderGitHub, "github.com", "up/repo", true, false},
-		{"topic", forge.ProviderGitHub, "github.com", "topic:go", false, false},
-		{"enterprise", forge.ProviderGitHub, "github.example.com", "up/repo", false, false},
-		{"enterprise URL", forge.ProviderGitHub, "", "https://github.example.com/up/repo", false, false},
-		{"gitlab", forge.ProviderGitLab, "gitlab.com", "up/repo", false, false},
-		{"gitea", forge.ProviderGitea, "codeberg.org", "up/repo", false, false},
+		// Searching commit history and running local Git require explicit opt-in.
+		{"default", forge.ProviderGitHub, "github.com", "up/repo", false, false},
+		{"picker", forge.ProviderGitHub, "github.com", "", true, true},
+		{"opt in", forge.ProviderGitHub, "github.com", "up/repo", true, true},
+		{"topic", forge.ProviderGitHub, "github.com", "topic:go", true, false},
+		{"enterprise", forge.ProviderGitHub, "github.example.com", "up/repo", true, false},
+		{"enterprise URL", forge.ProviderGitHub, "", "https://github.example.com/up/repo", true, false},
+		{"gitlab", forge.ProviderGitLab, "gitlab.com", "up/repo", true, false},
+		{"gitea", forge.ProviderGitea, "codeberg.org", "up/repo", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &discoveryConfigForge{}
-			if err := configureRelatedDiscovery(fake, forge.AuthInfo{Provider: tc.provider, Host: tc.host}, tc.repo, tc.host, tc.disabled); err != nil {
+			if err := configureRelatedDiscovery(fake, forge.AuthInfo{Provider: tc.provider, Host: tc.host}, tc.repo, tc.host, tc.requested); err != nil {
 				t.Fatal(err)
 			}
 			if fake.enabled != tc.want {
@@ -78,7 +79,7 @@ func TestSpoonRelatedFlagsRejectBeforeAcquisition(t *testing.T) {
 	for _, args := range [][]string{
 		{"up/repo", "--related-repo"},
 		{"up/repo", "--related-repo", "../bad"},
-		{"up/repo", "--no-related-discovery", "--related-repo", "../bad"},
+		{"up/repo", "--related-discovery", "--related-repo", "../bad"},
 		{"topic:go", "--related-repo", "other/copy"},
 		{"gitlab.com/up/repo", "--related-repo", "other/copy"},
 		{"up/repo", "second/repo", "--related-repo", "other/copy"},

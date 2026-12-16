@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/agentio"
+	"github.com/svnbjrn/spoon/internal/atlas"
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -131,6 +132,8 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 }
 
 type detailOptions struct {
+	changeUnits bool
+	seed        string
 	files       bool
 	commits     bool
 	commitFiles bool
@@ -144,7 +147,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	deps = deps.withDefaults()
 	var repo, botList string
 	var relatedRepos []string
-	noRelatedDiscovery := false
+	relatedDiscovery := false
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
 	forgeHost := effective.Forge.Host.Value
 	details := detailOptions{}
@@ -212,6 +215,8 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 				return agentio.NewError(agentio.CodeBadInput, "--rpm must be in (0, 900]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			githubRPM = value
+		case "--change-units":
+			details.changeUnits = true
 		case "--files":
 			details.files = true
 		case "--commits":
@@ -235,8 +240,8 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			webDiffEnabled = true
 		case "--local-branch-scan":
 			localBranchScanEnabled = true
-		case "--no-related-discovery":
-			noRelatedDiscovery = true
+		case "--related-discovery":
+			relatedDiscovery = true
 		case "--related-repo":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--related-repo requires OWNER/REPO", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -530,6 +535,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "missing repository argument after --", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
+			if repo != "" {
+				return agentio.NewError(agentio.CodeBadInput, "unexpected positional: "+args[i+1], agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+			}
 			if i+2 < len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "unexpected positional argument after --: "+args[i+2], agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
@@ -561,6 +569,9 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 			return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 		}
 		opts.Cluster.DisableCache = true
+	}
+	if details.changeUnits && csvMode {
+		return agentio.NewError(agentio.CodeBadInput, "--change-units requires NDJSON output", "Drop --csv.").Emit(stderr)
 	}
 	if botList != "" {
 		opts.BotAllowlist = map[string]bool{}
@@ -875,7 +886,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 	if configurer, ok := provider.(interface{ ConfigureRelatedDiscovery(bool) error }); ok {
 		// Unsupported forges keep their normal acquisition path. This is after
 		// the topic/multi-repository paths, so only one upstream is searched.
-		enabled := !noRelatedDiscovery && auth.Provider == forge.ProviderGitHub &&
+		enabled := relatedDiscovery && auth.Provider == forge.ProviderGitHub &&
 			(auth.Host == "" || strings.EqualFold(auth.Host, "github.com")) &&
 			gh.ValidateRelatedTarget(repo, forgeFlag, forgeHost) == nil
 		if err := configurer.ConfigureRelatedDiscovery(enabled); err != nil {
@@ -890,6 +901,7 @@ func doForksListWithDeps(args []string, stdout, stderr io.Writer, effective conf
 		noLastTouchHookForTest(opts.NoLastTouch)
 	}
 	owner, name := splitRepoArg(repoArg)
+	details.seed = repoArg
 	warnDuplicateIdentityFor(provider, stderr)
 	if owner == "" || name == "" {
 		return agentio.NewError(agentio.CodeBadInput, "invalid repo: "+repo, agentio.RemediationBadInput("forks", "list")).Emit(stderr)
@@ -1389,6 +1401,45 @@ func forkToJSON(r forksops.Result) map[string]any {
 	return forkToJSONDetailed(r, detailOptions{})
 }
 
+func changeUnits(r forksops.Result, seed string) map[string]any {
+	result := atlas.Result{Units: []atlas.Unit{}}
+	root := r.Lineage.NetworkRoot
+	if r.Fork.IsRelated() && r.T2 != nil {
+		// A related repository has no fork-network lineage. Use the actual local comparison.
+		root = r.T2.BaselineRepo
+	}
+	if root == "" {
+		root = r.Fork.SourceFullPath
+	}
+	out := map[string]any{"version": "v0", "seed": seed, "upstream": root, "fork": r.Fork.ID}
+	t := r.T2
+	if t == nil || !t.Performed {
+		result.Unknown = append(result.Unknown, atlas.Gap{Reason: "comparison unavailable"})
+	} else {
+		out["branch"], out["base"], out["head"] = t.ComparedBranch, t.BaseSHA, t.HeadSHA
+		if r.T2FilesUnfetched || len(t.Diffs) == 0 && (t.TotalAdditions > 0 || t.TotalDeletions > 0) {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file evidence unavailable"})
+		} else {
+			result = atlas.Slice(t.Diffs)
+		}
+		if t.IsFilesTruncated() {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file list truncated"})
+		}
+		if t.PatchSkipReason != "" {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: t.PatchSkipReason})
+		}
+		if t.HeadSHA == "" || t.BaseSHA == "" || t.ComparedBranch == "" || root == "" || r.Fork.ID == "" {
+			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "incomplete comparison identity"})
+		}
+	}
+	out["units"] = result.Units
+	out["complete"] = len(result.Unknown) == 0
+	if len(result.Unknown) > 0 {
+		out["unknown"] = result.Unknown
+	}
+	return out
+}
+
 func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any {
 	out := map[string]any{
 		"id":          r.Fork.ID,
@@ -1413,6 +1464,9 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 	}
 	if r.ComparisonUnavailable != "" {
 		out["comparison_unavailable"] = r.ComparisonUnavailable
+	}
+	if details.changeUnits {
+		out["changeUnits"] = changeUnits(r, details.seed)
 	}
 	if r.QueryMethod != "" {
 		out["queryScore"] = r.QueryScore
@@ -2159,6 +2213,9 @@ func emitTopicPerForkError(stderr io.Writer, e *forksops.Error) error {
 }
 
 func forkToJSONDetailedUpstream(r forksops.Result, details detailOptions, upstream string) map[string]any {
+	if upstream != "" {
+		details.seed = upstream
+	}
 	out := forkToJSONDetailed(r, details)
 	if upstream != "" {
 		out["upstream"] = upstream

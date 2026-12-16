@@ -376,6 +376,17 @@ func (p *GHProvider) ListForksBounded(ctx context.Context, owner, repo string, o
 			MaxPages:   opts.MaxPages,
 			MaxElapsed: opts.MaxElapsed,
 		}
+		// Keep related acquisition within the native walk's elapsed limit.
+		// Use the caller context for delivery so a capped walk still reports partial results.
+		relatedCtx := ctx
+		if p.RelatedReposEnabled() {
+			if boundedOpts.MaxElapsed <= 0 {
+				boundedOpts.MaxElapsed = 2 * time.Minute
+			}
+			var cancel context.CancelFunc
+			relatedCtx, cancel = context.WithTimeout(ctx, boundedOpts.MaxElapsed)
+			defer cancel()
+		}
 		forks, extrasMap, report, err := p.client.FetchForksBounded(ctx, owner, repo, nil, boundedOpts)
 		// Emit partial forks first even on error. FetchForksBounded returns
 		// whatever it had already accepted when an in-flight GraphQL call
@@ -407,7 +418,7 @@ func (p *GHProvider) ListForksBounded(ctx context.Context, owner, repo string, o
 				return
 			}
 		}
-		report = p.emitRelated(ctx, owner, repo, forks, report, out)
+		report = p.emitRelated(relatedCtx, owner, repo, forks, report, out)
 		if report != nil {
 			select {
 			case out <- forge.ForkMsg{Report: report}:

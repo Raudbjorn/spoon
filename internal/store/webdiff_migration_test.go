@@ -127,6 +127,11 @@ func testWebDiffMigrationInvalidatesLegacyEvidence(t *testing.T, version int) {
 			[]LineageOccurrenceRecord{{LineageID: lineageID, RepoKey: repoKey, ClusterID: "cluster"}}); err != nil {
 			t.Fatal(err)
 		}
+		// Recreate the single historical fixture row. Today's snapshot writer
+		// also produces tier 0 records that the published writer never made.
+		if _, err := legacy.db.ExecContext(ctx, "DELETE FROM touched_units WHERE fork_key=?", snap.ForkKey()); err != nil {
+			t.Fatal(err)
+		}
 		if err := legacy.UpsertTouchedUnits(ctx, []TouchedUnitRecord{{ForkKey: snap.ForkKey(), Path: "maybe-web.go", UnitsJSON: `[]`}}); err != nil {
 			t.Fatal(err)
 		}
@@ -330,6 +335,11 @@ func testWebDiffMigrationInvalidatesLegacyEvidence(t *testing.T, version int) {
 func TestWebDiffMigrationUpgradesAlternateVersionSix(t *testing.T) {
 	ctx := t.Context()
 	legacy := historicalSchemaTestStore(t, 5)
+	// Today's writer clears tier 0 on replacement. Supply its DELETE target
+	// only on the fixture connection so the on-disk v5 schema stays exact.
+	if _, err := legacy.db.ExecContext(ctx, "CREATE TEMP TABLE touched_units (fork_key TEXT, tier INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	repo := RepoRecord{Provider: "github", Host: "github.com", Owner: "up", Name: "repo", FirstSeen: now, LastSeen: now}
 	seed := func(owner, source string) Snapshot {
