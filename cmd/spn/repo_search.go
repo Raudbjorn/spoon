@@ -245,7 +245,7 @@ func emitRepoSearchError(stderr io.Writer, err error) int {
 
 // doRepoSearch runs one bounded GitHub repository search and prints the
 // envelope. It never pages on its own: the caller follows next_page.
-func doRepoSearch(args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
+func doRepoSearch(ctx context.Context, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig) int {
 	badInput := func(message string) int {
 		return emitDataError(stderr, agentio.NewError(agentio.CodeBadInput, message, repoSearchUsage))
 	}
@@ -265,7 +265,7 @@ func doRepoSearch(args []string, stdout, stderr io.Writer, effective config.Effe
 		return emitDataError(stderr, agentio.NewError(agentio.CodeAuthRequired, "GitHub auth: "+err.Error(), agentio.RemediationAuthRequired()))
 	}
 
-	res, err := searchReposFn(context.Background(), client, parsed.query, opts)
+	res, err := searchReposFn(ctx, client, parsed.query, opts)
 	if err != nil {
 		return emitRepoSearchError(stderr, err)
 	}
