@@ -12,6 +12,7 @@ import (
 
 	"github.com/svnbjrn/spoon/internal/agentio"
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/tui"
 )
 
 // Fork commands must never read a developer's local corpus during tests.
@@ -23,7 +24,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestTopicIDFForksList(t *testing.T) {
+func TestTopicIDFForks(t *testing.T) {
+	for _, verb := range []string{"list", "export"} {
+		t.Run(verb, func(t *testing.T) { testTopicIDFForks(t, verb) })
+	}
+}
+func testTopicIDFForks(t *testing.T, verb string) {
+	t.Helper()
 	isolateSpoonRun(t)
 	previous := providerFactory
 	t.Cleanup(func() { providerFactory = previous })
@@ -41,13 +48,20 @@ func TestTopicIDFForksList(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"fork-fixture":4}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"list", "up/r", "--tier", "2", "--no-cluster", "--no-embed", "--no-voyage"}
+	args := []string{verb, "up/r", "--tier", "2", "--no-cluster", "--no-embed", "--no-voyage"}
 	run := func(env string, extra ...string) float64 {
 		t.Helper()
 		t.Setenv("SPOON_TOPIC_IDF", env)
 		var out, diag bytes.Buffer
 		if code := runForksWith(append(args, extra...), &out, &diag); code != 0 {
 			t.Fatalf("exit %d: %s", code, diag.String())
+		}
+		if verb == "export" {
+			var doc tui.ExportData
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil || len(doc.Forks) != 1 {
+				t.Fatalf("expected single-fork export: %s (%v)", out.String(), err)
+			}
+			return doc.Forks[0].Heat.Score
 		}
 		var row struct {
 			Heat float64 `json:"heat"`
@@ -77,7 +91,7 @@ func TestTopicIDFForksList(t *testing.T) {
 		}
 		var envelope struct{ Error agentio.Error }
 		code := runForksWith(append(args, extra...), &out, &diag)
-		if code != 2 || out.Len() != 0 || json.Unmarshal(diag.Bytes(), &envelope) != nil || envelope.Error.Code != agentio.CodeBadInput || !strings.Contains(envelope.Error.Message, source) || calls != before {
+		if code != 2 || out.Len() != 0 || json.Unmarshal(diag.Bytes(), &envelope) != nil || envelope.Error.Code != agentio.CodeBadInput || !strings.Contains(envelope.Error.Message, source) || !strings.Contains(envelope.Error.Remediation, "spn forks "+verb+" --help") || calls != before {
 			t.Fatalf("expected %s failure before acquisition, got %d %s", source, code, diag.String())
 		}
 	}

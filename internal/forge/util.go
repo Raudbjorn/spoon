@@ -2,6 +2,7 @@ package forge
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,12 @@ func DefaultHost(provider Provider) string {
 	}
 }
 
+// CompareRefs escapes each ref separately, preserving the comparison delimiters.
+func CompareRefs(parentBranch, forkOwner, forkBranch string) string {
+	escape := func(s string) string { return strings.ReplaceAll(url.PathEscape(s), ":", "%3A") }
+	return escape(parentBranch) + "..." + escape(forkOwner) + ":" + escape(forkBranch)
+}
+
 // CompareURL returns the compare view URL for a fork vs upstream.
 func CompareURL(provider Provider, host, parentFullPath, parentBranch, forkOwner, forkBranch string) string {
 	if host == "" {
@@ -102,11 +109,11 @@ func CompareURL(provider Provider, host, parentFullPath, parentBranch, forkOwner
 	}
 	switch provider {
 	case ProviderGitLab:
-		return fmt.Sprintf("https://%s/%s/-/compare/%s...%s:%s",
-			host, parentFullPath, parentBranch, forkOwner, forkBranch)
+		return fmt.Sprintf("https://%s/%s/-/compare/%s",
+			host, parentFullPath, CompareRefs(parentBranch, forkOwner, forkBranch))
 	default:
-		return fmt.Sprintf("https://%s/%s/compare/%s...%s:%s",
-			host, parentFullPath, parentBranch, forkOwner, forkBranch)
+		return fmt.Sprintf("https://%s/%s/compare/%s",
+			host, parentFullPath, CompareRefs(parentBranch, forkOwner, forkBranch))
 	}
 }
 

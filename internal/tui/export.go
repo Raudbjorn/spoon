@@ -95,6 +95,7 @@ type ExportParent struct {
 
 // ExportFork is the per-fork export data.
 type ExportFork struct {
+	Touching                map[string]any              `json:"touching,omitempty"`
 	Relationship            *forge.RelationshipEvidence `json:"relationship,omitempty"`
 	ComparisonUnavailable   string                      `json:"comparison_unavailable,omitempty"`
 	RelationshipInvalidated bool                        `json:"relationship_invalidated,omitempty"`
@@ -207,15 +208,17 @@ type ExportComponent struct {
 
 // ExportDiv is the divergence data from compare.
 type ExportDiv struct {
-	BaselineRepo    string `json:"baseline_repo,omitempty"`
-	BaselineBranch  string `json:"baseline_branch,omitempty"`
-	UpstreamHeadSHA string `json:"upstream_head_sha,omitempty"`
-	Source          string `json:"source,omitempty"`
-	Ahead           int    `json:"ahead"`
-	Behind          int    `json:"behind"`
-	FilesChanged    int    `json:"files_changed"`
-	Additions       int    `json:"additions"`
-	Deletions       int    `json:"deletions"`
+	FilesTruncated       bool   `json:"files_truncated,omitempty"`
+	FilesTruncatedReason string `json:"files_truncated_reason,omitempty"`
+	BaselineRepo         string `json:"baseline_repo,omitempty"`
+	BaselineBranch       string `json:"baseline_branch,omitempty"`
+	UpstreamHeadSHA      string `json:"upstream_head_sha,omitempty"`
+	Source               string `json:"source,omitempty"`
+	Ahead                int    `json:"ahead"`
+	Behind               int    `json:"behind"`
+	FilesChanged         int    `json:"files_changed"`
+	Additions            int    `json:"additions"`
+	Deletions            int    `json:"deletions"`
 
 	// The fields below are already computed during T2 and feed the heat score,
 	// but were previously dropped on the way to the export. They are what a
@@ -336,122 +339,9 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 	parent := m.parent
 	auth := m.auth
 	listing := exportListing(m.acquisition, len(m.forks), m.unreachable)
+	rank := m.shortlist
 	return func() tea.Msg {
-		data := ExportData{
-			Listing: listing,
-			Parent: ExportParent{
-				FullName:      parent.FullName,
-				URL:           parent.URL,
-				Stars:         parent.Stars,
-				DefaultBranch: parent.DefaultBranch,
-			},
-			ExportedAt: time.Now().UTC().Format(time.RFC3339),
-			RankReport: m.shortlist,
-		}
-		compareBase, compareBranch := parent.FullName, parent.DefaultBranch
-		if parent.SourceFullPath != "" {
-			compareBase = parent.SourceFullPath
-			if parent.SourceDefaultBranch != "" {
-				compareBranch = parent.SourceDefaultBranch
-			}
-		}
-
-		for _, sf := range toExport {
-			efHeat := ExportHeat{
-				Score:      sf.Heat.Score,
-				Tier:       sf.Heat.Tier,
-				Confidence: sf.Heat.Confidence,
-				Trust:      sf.Heat.Trust,
-				Penalties:  sf.Heat.Penalties,
-			}
-			if sf.Heat.TierScores != [3]float64{} {
-				ts := sf.Heat.TierScores
-				efHeat.TierScores = ts[:]
-			}
-
-			ef := ExportFork{
-				Relationship:            sf.Fork.Relationship,
-				ComparisonUnavailable:   sf.ComparisonUnavailable,
-				RelationshipInvalidated: sf.RelationshipInvalidated,
-				FullName:                sf.Fork.ID,
-				URL:                     sf.Fork.URL,
-				Owner:                   sf.Fork.Owner,
-				Stars:                   sf.Fork.Stars,
-				Forks:                   sf.Fork.SubForkCount,
-				OpenIssues:              sf.Fork.OpenIssues,
-				Language:                sf.Fork.Language,
-				PushedAt:                sf.Fork.PushedAt.Format(time.RFC3339),
-				CreatedAt:               formatOptionalTime(sf.Fork.CreatedAt),
-				Enriched:                sf.Enriched,
-				Heat:                    efHeat,
-				Rank:                    exportRank(sf.Rank),
-				CompareURL: forge.CompareURL(auth.Provider, auth.Host,
-					compareBase, compareBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
-			}
-			if sf.Fork.IsRelated() {
-				ef.CompareURL = ""
-			}
-
-			ef.Divergence = forgeT2ToExportDiv(sf.T2)
-			if sf.Enriched {
-				data.EnrichedCount++
-			}
-
-			// Components (v2 point budget breakdown).
-			if len(sf.Heat.Components) > 0 {
-				ef.Components = make([]ExportComponent, 0, len(sf.Heat.Components))
-				for _, c := range sf.Heat.Components {
-					ef.Components = append(ef.Components, ExportComponent{
-						Name:   c.Name,
-						Points: c.Points,
-						Max:    c.Max,
-						Raw:    c.Raw,
-					})
-				}
-			}
-
-			// Cluster + novelty fields (populated only if the cluster
-			// pipeline produced results for this fork).
-			ef.ClusterID = sf.Heat.ClusterID
-			ef.ClusterLabel = sf.Heat.ClusterLabel
-			ef.NoveltyScore = sf.Heat.NoveltyScore
-			ef.ClusterMemberCount = sf.Heat.ClusterMemberCount
-			ef.ChangeImpact = sf.Heat.ChangeImpact
-
-			// Lone wolf (v2)
-			if sf.Heat.LoneWolfV2 != nil && sf.Heat.LoneWolfV2.Detected {
-				lw := sf.Heat.LoneWolfV2
-				ef.LoneWolf = &ExportLoneWolf{
-					Detected:          true,
-					Strength:          lw.Strength,
-					Archetype:         lw.Archetype.String(),
-					Label:             lw.Label,
-					EffectiveContribs: lw.EffectiveContribs,
-					MeaningfulCommits: lw.MeaningfulCommits,
-					MNA:               lw.MNA,
-					CommitSpanDays:    lw.CommitSpanDays,
-					FileSpread:        lw.FileSpread,
-					RevertCount:       lw.RevertCount,
-					IsSquash:          lw.IsSquash,
-					MsgQualityScore:   lw.MsgQualityScore,
-				}
-			}
-
-			ef.WhyDistinct = GenerateWhyDistinct(sf, parent)
-
-			// Grouping is computed on the model (duplicates.go) so the export
-			// and the screen cannot disagree about what is a duplicate.
-			ef.SiblingGroup = sf.SiblingGroup
-			ef.SiblingCount = sf.SiblingCount
-			ef.SiblingPrimary = sf.SiblingPrimary
-			ef.SiblingCandidate = sf.SiblingCandidate
-
-			data.Forks = append(data.Forks, ef)
-		}
-
-		data.TotalCount = len(data.Forks)
-		data.Degraded = data.EnrichedCount < data.TotalCount
-
+		data := buildExport(parent, auth, toExport, listing, rank)
 		jsonData, err := json.MarshalIndent(data, "", "  ")
 		if err != nil {
 			return exportDoneMsg{err: err}
@@ -460,6 +350,148 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 		err = os.WriteFile(filename, jsonData, 0644)
 		return exportDoneMsg{path: filename, err: err}
 	}
+}
+
+// ScanExport groups the selected CLI rows before building the same document as the TUI.
+func ScanExport(parent *forge.ParentData, auth forge.AuthInfo, rows []ScoredFork, report *forge.AcquisitionReport, rank *forksops.RankReport, total int) ExportData {
+	m := Model{forks: rows}
+	m.assignDuplicateGroups()
+	return buildExport(parent, auth, rows, exportListing(report, total, 0), rank)
+}
+
+func buildExport(parent *forge.ParentData, auth forge.AuthInfo, rows []ScoredFork, listing *ExportListing, rank *forksops.RankReport) ExportData {
+	data := ExportData{
+		Listing: listing,
+		Parent: ExportParent{
+			FullName:      parent.FullName,
+			URL:           parent.URL,
+			Stars:         parent.Stars,
+			DefaultBranch: parent.DefaultBranch,
+		},
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
+		RankReport: rank,
+	}
+
+	data.Forks = make([]ExportFork, 0, len(rows))
+	for _, sf := range rows {
+		data.Forks = append(data.Forks, BuildExportFork(parent, auth, sf))
+		if sf.Enriched {
+			data.EnrichedCount++
+		}
+	}
+	data.TotalCount = len(data.Forks)
+	data.Degraded = data.EnrichedCount < data.TotalCount
+	return data
+}
+
+func (sf ScoredFork) compareURL(parent *forge.ParentData, auth forge.AuthInfo) string {
+	if sf.Fork.IsRelated() {
+		return ""
+	}
+	compareBase, compareBranch := parent.FullName, parent.DefaultBranch
+	if parent.SourceFullPath != "" {
+		compareBase = parent.SourceFullPath
+		if parent.SourceDefaultBranch != "" {
+			compareBranch = parent.SourceDefaultBranch
+		}
+	}
+
+	branch := sf.Fork.DefaultBranch
+	if t2 := sf.T2; t2 != nil {
+		if t2.ComparedBranch != "" {
+			branch = t2.ComparedBranch
+		} else if t2.IsBranchWork && t2.ActiveBranch != "" {
+			branch = t2.ActiveBranch
+		}
+	}
+	return forge.CompareURL(auth.Provider, auth.Host, compareBase, compareBranch, sf.Fork.Owner, branch)
+}
+
+// BuildExportFork converts one scored row for JSON documents and NDJSON streams.
+func BuildExportFork(parent *forge.ParentData, auth forge.AuthInfo, sf ScoredFork) ExportFork {
+	efHeat := ExportHeat{
+		Score:      sf.Heat.Score,
+		Tier:       sf.Heat.Tier,
+		Confidence: sf.Heat.Confidence,
+		Trust:      sf.Heat.Trust,
+		Penalties:  sf.Heat.Penalties,
+	}
+	if sf.Heat.TierScores != [3]float64{} {
+		ts := sf.Heat.TierScores
+		efHeat.TierScores = ts[:]
+	}
+
+	ef := ExportFork{
+		Touching:                sf.Touching,
+		Relationship:            sf.Fork.Relationship,
+		ComparisonUnavailable:   sf.ComparisonUnavailable,
+		RelationshipInvalidated: sf.RelationshipInvalidated,
+		FullName:                sf.Fork.ID,
+		URL:                     sf.Fork.URL,
+		Owner:                   sf.Fork.Owner,
+		Stars:                   sf.Fork.Stars,
+		Forks:                   sf.Fork.SubForkCount,
+		OpenIssues:              sf.Fork.OpenIssues,
+		Language:                sf.Fork.Language,
+		PushedAt:                sf.Fork.PushedAt.Format(time.RFC3339),
+		CreatedAt:               formatOptionalTime(sf.Fork.CreatedAt),
+		Enriched:                sf.Enriched,
+		Heat:                    efHeat,
+		Rank:                    exportRank(sf.Rank),
+		CompareURL:              sf.compareURL(parent, auth),
+	}
+	ef.Divergence = forgeT2ToExportDiv(sf.T2)
+
+	// Components (v2 point budget breakdown).
+	if len(sf.Heat.Components) > 0 {
+		ef.Components = make([]ExportComponent, 0, len(sf.Heat.Components))
+		for _, c := range sf.Heat.Components {
+			ef.Components = append(ef.Components, ExportComponent{
+				Name:   c.Name,
+				Points: c.Points,
+				Max:    c.Max,
+				Raw:    c.Raw,
+			})
+		}
+	}
+
+	// Cluster + novelty fields (populated only if the cluster
+	// pipeline produced results for this fork).
+	ef.ClusterID = sf.Heat.ClusterID
+	ef.ClusterLabel = sf.Heat.ClusterLabel
+	ef.NoveltyScore = sf.Heat.NoveltyScore
+	ef.ClusterMemberCount = sf.Heat.ClusterMemberCount
+	ef.ChangeImpact = sf.Heat.ChangeImpact
+
+	// Lone wolf (v2)
+	if sf.Heat.LoneWolfV2 != nil && sf.Heat.LoneWolfV2.Detected {
+		lw := sf.Heat.LoneWolfV2
+		ef.LoneWolf = &ExportLoneWolf{
+			Detected:          true,
+			Strength:          lw.Strength,
+			Archetype:         lw.Archetype.String(),
+			Label:             lw.Label,
+			EffectiveContribs: lw.EffectiveContribs,
+			MeaningfulCommits: lw.MeaningfulCommits,
+			MNA:               lw.MNA,
+			CommitSpanDays:    lw.CommitSpanDays,
+			FileSpread:        lw.FileSpread,
+			RevertCount:       lw.RevertCount,
+			IsSquash:          lw.IsSquash,
+			MsgQualityScore:   lw.MsgQualityScore,
+		}
+	}
+
+	ef.WhyDistinct = GenerateWhyDistinct(sf, parent)
+
+	// Grouping is computed on the model (duplicates.go) so the export
+	// and the screen cannot disagree about what is a duplicate.
+	ef.SiblingGroup = sf.SiblingGroup
+	ef.SiblingCount = sf.SiblingCount
+	ef.SiblingPrimary = sf.SiblingPrimary
+	ef.SiblingCandidate = sf.SiblingCandidate
+
+	return ef
 }
 
 // GenerateWhyDistinct produces human-readable reasons why a fork is distinct.
