@@ -88,3 +88,22 @@ func TestRateObservationsConcurrent(t *testing.T) {
 		t.Fatalf("out of order responses restored quota: %+v", got)
 	}
 }
+
+func TestRateObservationsWindowRollover(t *testing.T) {
+	ctx := WithRateLimitObservations(t.Context())
+	current := time.Now().UTC().Truncate(time.Second)
+	next := current.Add(time.Hour)
+
+	observeRateLimit(ctx, observationHeaders("core", "0", current.Unix()))
+	observeRateLimit(ctx, observationHeaders("core", "59", next.Unix()))
+	want := RateLimit{Limit: 60, Remaining: 59, Reset: next}
+	if got := ObservedRateLimits(ctx)["core"]; got != want {
+		t.Fatalf("new window did not replace exhausted window: got %+v, want %+v", got, want)
+	}
+
+	// A request sent before the reset can finish after the first new-window request.
+	observeRateLimit(ctx, observationHeaders("core", "1", current.Unix()))
+	if got := ObservedRateLimits(ctx)["core"]; got != want {
+		t.Fatalf("delayed response replaced newer window: got %+v, want %+v", got, want)
+	}
+}
