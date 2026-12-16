@@ -50,17 +50,35 @@ func (p *Provider) Parent(ctx context.Context, owner, repo string) (forge.Parent
 	if _, err := p.client.Get(ctx, "/repos/"+owner+"/"+repo, nil, &r); err != nil {
 		return forge.ParentData{}, fmt.Errorf("fetch parent %s/%s: %w", owner, repo, err)
 	}
+
+	// Resolve the default-branch tip SHA so the MDG cache (cluster
+	// pipeline's CentralityHeadSHA) can pin entries. Soft-fail: a missing
+	// SHA disables cache persistence but does not fail the parent fetch.
+	var headSHA string
+	if r.DefaultBranch != "" {
+		var b gtBranch
+		if _, err := p.client.Get(ctx,
+			fmt.Sprintf("/repos/%s/%s/branches/%s", owner, repo, r.DefaultBranch),
+			nil, &b); err == nil {
+			headSHA = b.Commit.ID
+		}
+	}
+
 	p.mu.Lock()
 	p.sourceOwner, p.sourceRepo = owner, repo
 	p.sourceFull = r.FullName
 	p.sourceDefault = r.DefaultBranch
-	p.sourceTip = "" // invalidate any tip cached for a previous upstream
+	p.sourceTip = headSHA // re-use the SHA we just resolved; the lazy path
+	// can still refresh it later, but pinning it here means a Parent call
+	// is sufficient on its own — the lazy fallback was only there to amortize
+	// the cost when Parent is never called.
 	p.mu.Unlock()
 
 	return forge.ParentData{
 		FullName:      r.FullName,
 		Description:   r.Description,
 		DefaultBranch: r.DefaultBranch,
+		HeadSHA:       headSHA,
 		Stars:         r.StarsCount,
 		Forks:         r.ForksCount,
 		Size:          r.Size,
@@ -143,6 +161,11 @@ func (p *Provider) buildT1(r gtRepo, upstream string) forge.T1Data {
 func (p *Provider) Branches(ctx context.Context, fork forge.T1Data, n int) ([]forge.BranchRef, error) {
 	owner, repo := splitFull(fork.ID)
 	var branches []gtBranch
+	// Over-fetch a sample (at least defaultPageSize) and sort by commit date
+	// client-side below. Unlike GitLab's API, Gitea/Forgejo's branches endpoint
+	// has no date ordering, so fetching only n would sort an arbitrary first-n
+	// slice and miss more-recently-active branches; the sample makes the
+	// date-descending top-n meaningful before we trim to n.
 	_, err := p.client.Get(ctx,
 		fmt.Sprintf("/repos/%s/%s/branches", owner, repo),
 		url.Values{"limit": []string{strconv.Itoa(maxInt(n, defaultPageSize))}},

@@ -37,6 +37,7 @@ func TestAnalyzeNilT2RecordsGap(t *testing.T) {
 
 func TestAlivenessLivingWhenSettled(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 3,
 		Commits: []forge.AheadCommit{
 			commit("a1", "add provider registry", 120, "internal/reg/reg.go"),
 			commit("a2", "wire registry into router", 110, "internal/router/route.go"),
@@ -55,6 +56,7 @@ func TestAlivenessLivingWhenSettled(t *testing.T) {
 
 func TestAlivenessDeadOnReeruptionWithFixTail(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 4,
 		Commits: []forge.AheadCommit{
 			commit("a1", "fix token refresh", 60, "internal/auth/token.go"),
 			commit("a2", "add streaming support", 50, "internal/stream/s.go"),
@@ -82,6 +84,7 @@ func TestAlivenessDeadOnReeruptionWithFixTail(t *testing.T) {
 
 func TestAlivenessDeadOnDoubleRevert(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 4,
 		Commits: []forge.AheadCommit{
 			commit("a1", "add cache layer", 90),
 			commit("a2", `Revert "add cache layer"`, 80),
@@ -100,6 +103,7 @@ func TestAlivenessDeadOnDoubleRevert(t *testing.T) {
 
 func TestAlivenessInsufficientOnTinyRecord(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 1,
 		Commits: []forge.AheadCommit{commit("a1", "fix typo", 5)},
 	}
 	p := Analyze(Inputs{T2: t2, Now: testNow})
@@ -110,6 +114,7 @@ func TestAlivenessInsufficientOnTinyRecord(t *testing.T) {
 
 func TestReeruptionFallsBackToSubjectsWithoutFiles(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 3,
 		Commits: []forge.AheadCommit{
 			{SHA: "a1", Message: "fix crash on empty input (#1)", Timestamp: testNow.Add(-50 * 24 * time.Hour)},
 			{SHA: "a2", Message: "add feature x", Timestamp: testNow.Add(-40 * 24 * time.Hour)},
@@ -148,6 +153,7 @@ func (f fakeCentrality) Core() []string { return nil }
 
 func TestSeamsConcentrationAndScale(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 3,
 		Commits: []forge.AheadCommit{
 			commit("a1", "rework router core", 100),
 			commit("a2", "more router work", 95),
@@ -182,6 +188,7 @@ func TestNewSeamIsUnknownNotZero(t *testing.T) {
 	// centrality-unknown — not "known, zero" — and the scale must come from
 	// the strongest KNOWN seam, not get dragged to local by the new one.
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 3,
 		Commits: []forge.AheadCommit{
 			commit("a1", "add everything-search backend", 100),
 			commit("a2", "wire backend into scan entry point", 95),
@@ -219,6 +226,7 @@ func TestNewSeamIsUnknownNotZero(t *testing.T) {
 
 func TestScaleWithoutCentralityIsBreadthOnlyAndRecorded(t *testing.T) {
 	t2 := &forge.T2Data{
+		Performed: true, AheadCount: 0,
 		Diffs: []forge.FileDiff{
 			{Path: "docs/a.md", Additions: 10},
 			{Path: "docs/b.md", Additions: 10},
@@ -236,5 +244,49 @@ func TestScaleWithoutCentralityIsBreadthOnlyAndRecorded(t *testing.T) {
 	}
 	if !noted {
 		t.Errorf("missing centrality must be recorded in Unavailable, got %v", p.Unavailable)
+	}
+}
+
+func TestIncompleteEvidenceDoesNotAssertNegativeSignals(t *testing.T) {
+	t2 := &forge.T2Data{
+		Commits:    []forge.AheadCommit{commit("a", "one", 80), commit("b", "two", 70), commit("c", "three", 60)},
+		Diffs:      []forge.FileDiff{{Path: "src/a.go", Additions: 10}},
+		AheadCount: 3,
+	}
+	for _, tc := range []string{"unperformed", "partial", "missing timestamp", "missing message"} {
+		switch tc {
+		case "partial":
+			t2.Performed, t2.FilesTruncated, t2.AheadCount = true, true, 5
+		case "missing timestamp":
+			t2.AheadCount = 3
+			t2.Commits[0].Timestamp = time.Time{}
+		case "missing message":
+			t2.Commits[0] = commit("a", " ", 80)
+		}
+		p := Analyze(Inputs{T2: t2, Now: testNow})
+		if len(p.Unavailable) == 0 || p.Aliveness.Verdict != VerdictInsufficient || p.Aliveness.CommitSignals != nil || p.Scale != "" || p.Seams != nil {
+			t.Fatalf("%s: %+v", tc, p)
+		}
+	}
+}
+
+func TestPartialFilesFallBackToSubjects(t *testing.T) {
+	t2 := &forge.T2Data{Performed: true, AheadCount: 3, Commits: []forge.AheadCommit{
+		commit("a", "fix race #12", 50, "src/a.go"), commit("b", "docs", 45), commit("c", "fix race #15", 40),
+	}}
+	p := Analyze(Inputs{T2: t2, Now: testNow})
+	if len(p.Misfits) != 1 || p.Misfits[0].Kind != "recurring-fix-subject" || p.Aliveness.Verdict != VerdictDead {
+		t.Fatalf("incomplete per-commit files hid recurrence: %+v", p)
+	}
+}
+
+func TestScaleIncludesSmallCoreSeam(t *testing.T) {
+	t2 := &forge.T2Data{Performed: true}
+	for _, path := range []string{"docs/a", "docs/b", "docs/c", "docs/d", "src/core"} {
+		t2.Diffs = append(t2.Diffs, forge.FileDiff{Path: path + "/x", Additions: 1})
+	}
+	p := Analyze(Inputs{T2: t2, Now: testNow, Centrality: fakeCentrality{scores: map[string]float64{"src/core": .8}}})
+	if len(p.Seams) != maxSeams || p.Scale != ScaleStructural || p.ScaleBasis != "centrality" {
+		t.Fatalf("lost low-volume core seam: %+v", p)
 	}
 }

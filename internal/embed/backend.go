@@ -5,54 +5,39 @@ import (
 	"strings"
 )
 
-// Backend names accepted by SelectBackend (and the --embedder-backend flag).
+// Backend names. fastembed is the only user-selectable persistent/semantic
+// embedder; builtin remains available to internal callers (clustering, the
+// --query lexical fallback) as the zero-setup, portable engine.
 const (
-	BackendBuiltin  = "builtin"
-	BackendOpenVINO = "openvino"
-	BackendOVMS     = "ovms"
+	BackendBuiltin   = "builtin"
+	BackendFastEmbed = "fastembed"
 )
 
-// IsSemantic reports whether the named backend produces dense semantic
-// embeddings (as opposed to the lexical builtin). Semantic backends unlock
-// zero-shot categories and use the tighter default cluster epsilon.
-func IsSemantic(backend string) bool {
-	switch strings.ToLower(backend) {
-	case BackendOpenVINO, BackendOVMS:
-		return true
-	}
-	return false
+type BackendConfig struct {
+	FastEmbed FastEmbedConfig
 }
 
-// SelectBackend constructs the embedder for the named backend.
+// SelectBackendConfig constructs an embedder for the named backend.
 //
-//	"" / "builtin" / "lexical" → the zero-setup lexical embedder
-//	"openvino"                 → in-process OpenVINO encoder (cfg required)
-//	"ovms"                     → HTTP client for a local OpenVINO Model Server
+//	"" / "fastembed"      → the fixed fastembed model (semantic search default)
+//	"builtin" / "lexical" → the zero-setup lexical embedder (internal use)
 //
 // It returns the embedder, its cache-identity string (used to key cluster
-// caches), and a close func (no-op for the builtin and ovms backends).
-// Errors are fail-fast: an openvino backend that cannot load its model, or
-// an ovms backend whose server is unreachable, must abort the run rather
-// than silently fall back, so a misconfigured setup is never mistaken for
-// lexical clustering. (Auto-detection of a running OVMS happens earlier, in
-// config resolution — by the time a name reaches here it is a commitment.)
-func SelectBackend(backend string, cfg OpenVINOConfig, ovmsCfg OVMSConfig) (Embedder, string, func(), error) {
+// caches), and a close func (no-op for the builtin backend). A fastembed
+// backend that cannot initialize (e.g. onnxruntime not installed) is a
+// fail-fast error; callers that want to degrade catch it and fall back to the
+// lexical engine.
+func SelectBackendConfig(backend string, cfg BackendConfig) (Embedder, string, func(), error) {
 	switch strings.ToLower(backend) {
-	case "", BackendBuiltin, "lexical":
+	case BackendBuiltin, "lexical":
 		return LocalEmbedder{}, BuiltinModelName, func() {}, nil
-	case BackendOpenVINO:
-		e, err := NewOpenVINOEmbedder(cfg)
+	case "", BackendFastEmbed:
+		e, err := NewFastEmbedEmbedder(cfg.FastEmbed)
 		if err != nil {
 			return nil, "", nil, err
 		}
-		return e, cfg.EmbedderID(), e.Close, nil
-	case BackendOVMS:
-		e, err := NewOVMSEmbedder(ovmsCfg)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		return e, ovmsCfg.EmbedderID(), func() {}, nil
+		return e, e.ModelID(), func() { _ = e.Close() }, nil
 	default:
-		return nil, "", nil, fmt.Errorf("unknown embedder backend %q (want %q, %q, or %q)", backend, BackendBuiltin, BackendOpenVINO, BackendOVMS)
+		return nil, "", nil, fmt.Errorf("unknown embedder backend %q (want %q or %q)", backend, BackendFastEmbed, BackendBuiltin)
 	}
 }

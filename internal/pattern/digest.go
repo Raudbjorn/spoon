@@ -2,130 +2,112 @@ package pattern
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/unidiff"
 )
 
-// Digest size caps. The encoder truncates around 512 tokens anyway, so a
-// digest much longer than this only pushes the discriminative material past
-// the truncation point.
 const (
-	DefaultDigestMaxChars = 1800
-	defaultDeltaMaxChars  = 700
-	maxFilesPerCommitLine = 6
+	maxDigestBytes    = 1800
+	maxReadmeBytes    = 700
+	maxPatchBytes     = 64 << 10
+	maxFilesPerCommit = 6
 )
 
-// ReadmeDelta returns the lines present in the fork's README but absent from
-// the upstream's, in fork order — the fork's *own words* about what it
-// changed, which is the closest natural-language match to the force-pair
-// anchors. Most forks leave the README untouched; for them this is empty,
-// which is itself signal. Badge/image-only lines are skipped; output is
-// capped at maxChars (defaultDeltaMaxChars when <= 0).
-func ReadmeDelta(upstream, fork string, maxChars int) string {
-	if maxChars <= 0 {
-		maxChars = defaultDeltaMaxChars
+// Use only README additions from the compared branch. Fetching default-branch
+// READMEs can describe an entirely different change.
+func readmeDelta(diffs []forge.FileDiff) (string, string) {
+	for _, d := range diffs {
+		name := strings.ToLower(d.Path)
+		if name != "readme" && (!strings.HasPrefix(name, "readme.") || strings.Contains(name, "/")) {
+			continue
+		}
+		hunks, err := unidiff.ParseHunks(d.Patch, maxPatchBytes)
+		if err != nil {
+			return "", "README delta unavailable (" + err.Error() + ")"
+		}
+		var b strings.Builder
+		added, removed := 0, 0
+		for _, h := range hunks {
+			for _, l := range h.Lines {
+				switch l.Kind {
+				case '-':
+					removed++
+				case '+':
+					added++
+					line := strings.TrimSpace(l.Text)
+					if len(line) < 4 || strings.HasPrefix(line, "![") || strings.HasPrefix(line, "[![") {
+						continue
+					}
+					if b.Len()+len(line)+1 <= maxReadmeBytes {
+						b.WriteString(line)
+						b.WriteByte('\n')
+					}
+				}
+			}
+		}
+		if (d.Additions != 0 || d.Deletions != 0) && (added != d.Additions || removed != d.Deletions) {
+			return "", "README patch counts disagree with file statistics"
+		}
+		return strings.TrimSpace(b.String()), ""
 	}
-	if strings.TrimSpace(fork) == "" {
-		return ""
-	}
-	base := make(map[string]struct{})
-	for _, line := range strings.Split(upstream, "\n") {
-		base[normalizeReadmeLine(line)] = struct{}{}
-	}
+	return "", ""
+}
+
+// BuildDigest prioritizes README additions, distinct non-merge subjects
+// with their available files, then the compared paths. Returns any README gap.
+func BuildDigest(t2 *forge.T2Data) (string, string) {
 	var b strings.Builder
-	for _, line := range strings.Split(fork, "\n") {
-		norm := normalizeReadmeLine(line)
-		if norm == "" || len(norm) < 4 {
-			continue
-		}
-		if strings.HasPrefix(norm, "![") || strings.HasPrefix(norm, "[![") {
-			continue // badges and images carry no prose signal
-		}
-		if _, ok := base[norm]; ok {
-			continue
-		}
-		trimmed := strings.TrimSpace(line)
-		if b.Len()+len(trimmed)+1 > maxChars {
-			break
+	write := func(line string) {
+		remaining := maxDigestBytes - b.Len()
+		if remaining <= 1 || line == "" {
+			return
 		}
 		if b.Len() > 0 {
 			b.WriteByte('\n')
+			remaining--
 		}
-		b.WriteString(trimmed)
-	}
-	return b.String()
-}
-
-func normalizeReadmeLine(line string) string {
-	return strings.Join(strings.Fields(strings.ToLower(line)), " ")
-}
-
-// BuildDigest composes the force-pair classification digest, most
-// discriminative material first:
-//
-//  1. the README delta (the fork's stated intent, in prose),
-//  2. commit subjects, each paired with the files it touched when
-//     per-commit files were fetched ("fix race in refresh :: auth/token.go"),
-//  3. the remaining touched-path list.
-//
-// Merge commits and duplicate subjects are dropped. Output is capped at
-// maxChars (DefaultDigestMaxChars when <= 0).
-func BuildDigest(commits []forge.AheadCommit, paths, readmeDelta string, maxChars int) string {
-	if maxChars <= 0 {
-		maxChars = DefaultDigestMaxChars
-	}
-	var b strings.Builder
-	if readmeDelta != "" {
-		b.WriteString(readmeDelta)
-	}
-
-	seen := make(map[string]struct{}, len(commits))
-	for _, c := range commits {
-		msg := firstLine(c.Message)
-		if msg == "" || strings.HasPrefix(strings.ToLower(msg), "merge") {
-			continue
-		}
-		key := strings.ToLower(msg)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		line := msg
-		if len(c.Files) > 0 {
-			fileNames := make([]string, 0, maxFilesPerCommitLine)
-			for _, f := range c.Files {
-				if f.Path == "" {
-					continue
-				}
-				fileNames = append(fileNames, f.Path)
-				if len(fileNames) == maxFilesPerCommitLine {
-					break
-				}
+		if len(line) > remaining {
+			for remaining > 0 && !utf8.RuneStart(line[remaining]) {
+				remaining--
 			}
-			if len(fileNames) > 0 {
-				line += " :: " + strings.Join(fileNames, " ")
-			}
-		}
-		if b.Len()+len(line)+1 > maxChars {
-			return b.String()
-		}
-		if b.Len() > 0 {
-			b.WriteByte('\n')
+			line = line[:remaining]
 		}
 		b.WriteString(line)
 	}
-
-	if paths != "" && b.Len() < maxChars {
-		remaining := maxChars - b.Len() - 1
-		if remaining > 0 {
-			if len(paths) > remaining {
-				paths = paths[:remaining]
-			}
-			if b.Len() > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(paths)
+	delta, gap := readmeDelta(t2.Diffs)
+	write(delta)
+	seen := make(map[string]bool)
+	for _, c := range t2.Commits {
+		if b.Len() >= maxDigestBytes-1 {
+			break
 		}
+		msg := firstLine(c.Message)
+		key := strings.ToLower(msg)
+		if key == "" || strings.HasPrefix(key, "merge ") || seen[key] {
+			continue
+		}
+		seen[key] = true
+		var files []string
+		for _, f := range c.Files {
+			if f.Path != "" {
+				files = append(files, f.Path)
+				if len(files) == maxFilesPerCommit {
+					break
+				}
+			}
+		}
+		if len(files) > 0 {
+			msg += " :: " + strings.Join(files, " ")
+		}
+		write(msg)
 	}
-	return b.String()
+	for _, d := range t2.Diffs {
+		if b.Len() >= maxDigestBytes-1 {
+			break
+		}
+		write(d.Path)
+	}
+	return strings.TrimSpace(b.String()), gap
 }

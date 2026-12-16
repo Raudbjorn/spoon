@@ -3,64 +3,43 @@ package pattern
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/svnbjrn/spoon/internal/forge"
 )
 
-func TestReadmeDeltaKeepsOnlyForkLines(t *testing.T) {
-	upstream := "# fd\n\nA fast alternative to find.\n\n## Install\n"
-	fork := "# fd\n\nA fast alternative to find.\n\nThis fork adds Everything-search integration on Windows.\n\n## Install\n"
-	got := ReadmeDelta(upstream, fork, 0)
-	if got != "This fork adds Everything-search integration on Windows." {
-		t.Errorf("delta = %q", got)
+func TestBuildDigest(t *testing.T) {
+	t2 := &forge.T2Data{
+		Diffs: []forge.FileDiff{
+			{Path: "README.md", Patch: "@@ -1,2 +1,3 @@\n title\n-old text\n+This fork adds a pluggable search backend.\n+[![CI](badge.svg)](link)\n"},
+			{Path: "src/scan.rs"},
+		},
+		Commits: []forge.AheadCommit{
+			{Message: "Merge branch main"},
+			{Message: "extract backend interface\nbody", Files: []forge.FileDiff{
+				{Path: "src/backend/mod.rs"}, {Path: "src/scan.rs"},
+			}},
+			{Message: "extract backend interface"},
+			{Message: "add everything backend"},
+		},
 	}
-}
-
-func TestReadmeDeltaIgnoresBadgesAndWhitespaceVariants(t *testing.T) {
-	upstream := "Title line here\n"
-	fork := "Title   line  here\n[![CI](badge.svg)](link)\n![logo](x.png)\nNew prose line worth keeping\n"
-	got := ReadmeDelta(upstream, fork, 0)
-	if got != "New prose line worth keeping" {
-		t.Errorf("delta = %q (whitespace variants and badges must be excluded)", got)
+	got, gap := BuildDigest(t2)
+	want := "This fork adds a pluggable search backend.\nextract backend interface :: src/backend/mod.rs src/scan.rs\nadd everything backend\nREADME.md\nsrc/scan.rs"
+	if got != want || gap != "" {
+		t.Errorf("digest = %q, gap = %q", got, gap)
 	}
-}
-
-func TestReadmeDeltaEmptyForkReadme(t *testing.T) {
-	if got := ReadmeDelta("anything", "  \n ", 0); got != "" {
-		t.Errorf("delta = %q, want empty", got)
-	}
-}
-
-func TestBuildDigestOrderAndCommitFilePairing(t *testing.T) {
-	commits := []forge.AheadCommit{
-		{Message: "Merge branch main"}, // dropped
-		{Message: "extract backend interface", Files: []forge.FileDiff{
-			{Path: "src/backend/mod.rs"}, {Path: "src/scan.rs"},
-		}},
-		{Message: "extract backend interface"}, // duplicate subject, dropped
-		{Message: "add everything backend"},    // no files fetched for this one
-	}
-	got := BuildDigest(commits, "src/backend/mod.rs\nsrc/scan.rs", "This fork adds a pluggable search backend.", 0)
-
-	lines := strings.Split(got, "\n")
-	if lines[0] != "This fork adds a pluggable search backend." {
-		t.Errorf("readme delta must lead the digest, got first line %q", lines[0])
-	}
-	if lines[1] != "extract backend interface :: src/backend/mod.rs src/scan.rs" {
-		t.Errorf("commit must be paired with its files, got %q", lines[1])
-	}
-	if lines[2] != "add everything backend" {
-		t.Errorf("file-less commit must appear bare, got %q", lines[2])
-	}
-	if !strings.Contains(got, "src/scan.rs") {
-		t.Errorf("paths block missing from digest:\n%s", got)
+	for _, patch := range []string{"", "@@ -1 +1 @@\n+partial", t2.Diffs[0].Patch} {
+		t2.Diffs[0].Patch = patch
+		t2.Diffs[0].Additions = 10
+		if got, gap := BuildDigest(t2); !strings.HasPrefix(got, "extract") || gap == "" {
+			t.Errorf("unavailable or partial README entered digest %q, gap = %q", got, gap)
+		}
 	}
 }
 
 func TestBuildDigestCaps(t *testing.T) {
-	commits := []forge.AheadCommit{{Message: strings.Repeat("x", 50)}}
-	got := BuildDigest(commits, strings.Repeat("p/", 600), "", 80)
-	if len(got) > 80 {
-		t.Errorf("digest length %d exceeds cap 80", len(got))
+	got, _ := BuildDigest(&forge.T2Data{Diffs: []forge.FileDiff{{Path: "a" + strings.Repeat("é", maxDigestBytes)}}})
+	if len(got) > maxDigestBytes || !utf8.ValidString(got) || got == "" {
+		t.Errorf("bad digest at UTF-8 boundary (%d bytes)", len(got))
 	}
 }

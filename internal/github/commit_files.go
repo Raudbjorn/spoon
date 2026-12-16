@@ -2,51 +2,43 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/url"
 
 	"github.com/svnbjrn/spoon/internal/forge"
 )
 
-// commitFilesResponse mirrors the files section of GitHub's single-commit
-// endpoint (GET /repos/{owner}/{repo}/commits/{sha}).
-type commitFilesResponse struct {
-	Files []struct {
-		Filename  string `json:"filename"`
-		Additions int    `json:"additions"`
-		Deletions int    `json:"deletions"`
-	} `json:"files"`
+func (c *Client) FetchCommitFiles(ctx context.Context, owner, repo, sha string) ([]FileChange, error) {
+	path := fmt.Sprintf("repos/%s/%s/commits/%s?per_page=100&page=1", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(sha))
+	var files []FileChange
+	err := c.GetPaginated(ctx, path, func(raw json.RawMessage) error {
+		var page struct {
+			Files []FileChange `json:"files"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return fmt.Errorf("decode commit files: %w", err)
+		}
+		files = append(files, page.Files...)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("commit files unavailable for %s: %w", sha, err)
+	}
+	return files, nil
 }
 
-// CommitFiles returns the per-file change stats of a single commit. The
-// response is immutable for a given SHA.
-//
-// Returns (nil, nil) on 404 (commit gone) or 403 (private / per-resource
-// rate limit) — callers should treat both as "unavailable, not broken",
-// mirroring FetchReadme.
-//
-// Gated by the caller: one REST call per commit, so callers must cap how
-// many commits they ask about. CommitFiles itself does NOT check headroom.
-func (c *Client) CommitFiles(ctx context.Context, owner, repo, sha string) ([]forge.FileDiff, error) {
-	if sha == "" {
-		return nil, nil
-	}
-	var r commitFilesResponse
-	path := fmt.Sprintf("repos/%s/%s/commits/%s", owner, repo, sha)
-	if err := c.Get(ctx, path, &r); err != nil {
-		if isNotFound(err) || isForbidden(err) {
-			return nil, nil
-		}
+func (p *GHProvider) CommitFiles(ctx context.Context, fork forge.T1Data, sha string) ([]forge.FileDiff, error) {
+	files, err := p.client.FetchCommitFiles(ctx, fork.Owner, fork.Name, sha)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]forge.FileDiff, 0, len(r.Files))
-	for _, f := range r.Files {
-		if f.Filename == "" {
-			continue
-		}
+	out := make([]forge.FileDiff, 0, len(files))
+	for _, file := range files {
 		out = append(out, forge.FileDiff{
-			Path:      f.Filename,
-			Additions: f.Additions,
-			Deletions: f.Deletions,
+			Path: file.Filename, PreviousPath: file.PreviousFilename, Status: file.Status,
+			Additions: file.Additions, Deletions: file.Deletions,
+			Patch: file.Patch, PatchSource: "commit_rest",
 		})
 	}
 	return out, nil

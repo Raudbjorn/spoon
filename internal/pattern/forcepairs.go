@@ -2,10 +2,13 @@ package pattern
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 
 	"github.com/svnbjrn/spoon/internal/embed"
+	"github.com/svnbjrn/spoon/internal/semantic"
 )
 
 // ForcePair is one recurring tension a change can pull on. Anchor is written
@@ -158,7 +161,16 @@ func EmbedForcePairs(ctx context.Context, e embed.Embedder, digests []string) ([
 		return nil, err
 	}
 	if len(vecs) != len(texts) {
-		return nil, nil
+		return nil, fmt.Errorf("pattern: got %d vectors, want %d", len(vecs), len(texts))
+	}
+	for i, v := range vecs {
+		if len(v) != e.Dim() {
+			return nil, fmt.Errorf("pattern: vector %d has dimension %d, want %d", i, len(v), e.Dim())
+		}
+		norm, err := semantic.Dot(v, v)
+		if err != nil || norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
+			return nil, fmt.Errorf("pattern: invalid vector %d", i)
+		}
 	}
 	anchors := vecs[:len(DefaultForcePairs)]
 	dvecs := vecs[len(DefaultForcePairs):]
@@ -168,7 +180,10 @@ func EmbedForcePairs(ctx context.Context, e embed.Embedder, digests []string) ([
 		sims := make([]float64, len(anchors))
 		var mean float64
 		for j, av := range anchors {
-			sims[j] = cosine(dv, av)
+			sims[j], err = semantic.Cosine(dv, av)
+			if err != nil {
+				return nil, err
+			}
 			mean += sims[j]
 		}
 		mean /= float64(len(anchors))
@@ -196,16 +211,4 @@ func sortForcePairs(pairs []ForcePairScore) {
 		}
 		return pairs[i].Score > pairs[j].Score
 	})
-}
-
-func cosine(a, b embed.Vector) float64 {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
-	var dot float64
-	for i := 0; i < n; i++ {
-		dot += float64(a[i]) * float64(b[i])
-	}
-	return dot // inputs are L2-normalized by the embedders
 }

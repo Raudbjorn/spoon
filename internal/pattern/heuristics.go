@@ -15,7 +15,7 @@ var (
 	revertRE  = regexp.MustCompile(`(?i)^\s*revert\b`)
 	// subjectNoise strips numbers and punctuation so recurring fix subjects
 	// normalize to the same key ("fix token refresh (#12)" == "Fix token refresh").
-	subjectNoise = regexp.MustCompile(`[^a-z\s]+`)
+	subjectNoise = regexp.MustCompile(`[^\pL\s]+`)
 )
 
 // fix-tail and quiet thresholds for the aliveness verdict. The verdict is
@@ -36,50 +36,25 @@ const (
 // any unavailable-signal notes.
 func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Misfit, []string) {
 	var unavailable []string
-	a := Aliveness{Verdict: VerdictInsufficient, QuietDays: -1}
-
+	a := Aliveness{Verdict: VerdictInsufficient}
+	if len(commits) == 0 {
+		return a, nil, []string{"no ahead-commit messages"}
+	}
 	ordered := make([]forge.AheadCommit, 0, len(commits))
 	for _, c := range commits {
-		if strings.TrimSpace(c.Message) == "" {
-			continue
+		c.Message = firstLine(c.Message)
+		if c.Message == "" || c.Timestamp.IsZero() {
+			return a, nil, []string{"missing commit subject or timestamp (correction history unavailable)"}
 		}
 		ordered = append(ordered, c)
 	}
-	if len(ordered) == 0 {
-		unavailable = append(unavailable, "no ahead-commit messages (aliveness unavailable)")
-		return a, nil, unavailable
-	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].Timestamp.Before(ordered[j].Timestamp)
+	})
+	last := ordered[len(ordered)-1].Timestamp
+	a.CommitSignals = &CommitSignals{QuietDays: max(0, int(now.Sub(last).Hours()/24))}
 
-	hasTimestamps := false
-	for _, c := range ordered {
-		if !c.Timestamp.IsZero() {
-			hasTimestamps = true
-			break
-		}
-	}
-	if hasTimestamps {
-		sort.SliceStable(ordered, func(i, j int) bool {
-			return ordered[i].Timestamp.Before(ordered[j].Timestamp)
-		})
-		last := ordered[len(ordered)-1].Timestamp
-		a.QuietDays = int(now.Sub(last).Hours() / 24)
-		if a.QuietDays < 0 {
-			a.QuietDays = 0
-		}
-	} else {
-		unavailable = append(unavailable, "commit timestamps missing (quiet/settle signals unavailable)")
-	}
-
-	for _, c := range ordered {
-		if revertRE.MatchString(c.Message) {
-			a.RevertCount++
-		}
-	}
-
-	window := fixTailWindow
-	if len(ordered) < window {
-		window = len(ordered)
-	}
+	window := min(fixTailWindow, len(ordered))
 	tail := ordered[len(ordered)-window:]
 	fixInTail := 0
 	for _, c := range tail {
@@ -94,6 +69,7 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 	unavailable = append(unavailable, noteUnavailable...)
 	for _, c := range ordered {
 		if revertRE.MatchString(c.Message) {
+			a.RevertCount++
 			misfits = append(misfits, Misfit{
 				Kind:     "revert",
 				Evidence: evidenceLine(c),
@@ -117,23 +93,22 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 	case a.ReeruptionCount >= 1 && a.FixTailRatio >= 0.5:
 		a.Verdict = VerdictDead
 		a.Signals = append(a.Signals,
-			fmt.Sprintf("%d re-erupting correction(s) and a fix-shaped tail (%.0f%%): the same misfit keeps re-lighting", a.ReeruptionCount, a.FixTailRatio*100))
-	case a.FixTailRatio >= deadMinFixTail && hasTimestamps && a.QuietDays >= abandonedQuietDays:
+			fmt.Sprintf("%d recurring correction(s), %.0f%% fixes in the tail", a.ReeruptionCount, a.FixTailRatio*100))
+	case a.FixTailRatio >= deadMinFixTail && a.QuietDays >= abandonedQuietDays:
 		a.Verdict = VerdictDead
 		a.Signals = append(a.Signals,
-			fmt.Sprintf("record ends mid-conflict: last %d commits are fix-shaped, then %dd of silence", window, a.QuietDays))
+			fmt.Sprintf("%d of the last %d commits look like fixes, then %dd of silence", fixInTail, window, a.QuietDays))
 	}
 
 	// LIVING: corrections stopped and stayed stopped.
 	if a.Verdict == VerdictInsufficient &&
-		hasTimestamps &&
 		a.FixTailRatio <= livingMaxFixTail &&
 		a.QuietDays >= settledQuietDays &&
 		a.RevertCount == 0 &&
 		a.ReeruptionCount == 0 {
 		a.Verdict = VerdictLiving
 		a.Signals = append(a.Signals,
-			fmt.Sprintf("settled: no fix-shaped tail, no re-eruption, quiet for %dd after the change", a.QuietDays))
+			fmt.Sprintf("%d fixes in the last %d commits, no observed recurrence, quiet for %dd", fixInTail, window, a.QuietDays))
 	}
 
 	return a, misfits, unavailable
@@ -143,17 +118,16 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 // works at path level (the strong signal); without them it falls back to
 // recurring normalized fix subjects and says so.
 func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
-	hasFiles := false
+	hasFiles := true
 	for _, c := range ordered {
-		if len(c.Files) > 0 {
-			hasFiles = true
+		if fixShaped.MatchString(c.Message) && len(c.Files) == 0 {
+			hasFiles = false
 			break
 		}
 	}
 
 	if !hasFiles {
-		var unavailable []string
-		unavailable = append(unavailable, "per-commit files not fetched (path-level re-eruption unavailable; using fix-subject recurrence)")
+		unavailable := []string{"per-commit files incomplete (using fix-subject recurrence)"}
 		subjectCount := make(map[string]int)
 		subjectSample := make(map[string]string)
 		for _, c := range ordered {
@@ -170,12 +144,10 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 			}
 		}
 		var misfits []Misfit
-		reeruptions := 0
 		for key, n := range subjectCount {
 			if n < 2 {
 				continue
 			}
-			reeruptions++
 			misfits = append(misfits, Misfit{
 				Kind:     "recurring-fix-subject",
 				Evidence: fmt.Sprintf("%q recurs %d times", subjectSample[key], n),
@@ -183,30 +155,31 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 			})
 		}
 		sortMisfits(misfits)
-		return misfits, reeruptions, unavailable
+		return misfits, len(misfits), unavailable
 	}
 
 	// Path-level: a path corrected by ≥2 fix-shaped commits, separated by a
 	// non-fix commit or by reeruptionGapDays, is a re-eruption.
 	type touch struct {
-		index int
-		when  time.Time
-		sha   string
+		nonFixCount int
+		when        time.Time
+		sha         string
 	}
 	fixTouches := make(map[string][]touch)
-	for i, c := range ordered {
+	nonFixCount := 0
+	for _, c := range ordered {
 		if !fixShaped.MatchString(c.Message) {
+			nonFixCount++
 			continue
 		}
 		for _, f := range c.Files {
 			if f.Path == "" {
 				continue
 			}
-			fixTouches[f.Path] = append(fixTouches[f.Path], touch{index: i, when: c.Timestamp, sha: shortSHA(c.SHA)})
+			fixTouches[f.Path] = append(fixTouches[f.Path], touch{nonFixCount: nonFixCount, when: c.Timestamp, sha: shortSHA(c.SHA)})
 		}
 	}
 	var misfits []Misfit
-	reeruptions := 0
 	for path, touches := range fixTouches {
 		if len(touches) < 2 {
 			continue
@@ -214,12 +187,7 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 		separated := false
 		for k := 1; k < len(touches); k++ {
 			prev, cur := touches[k-1], touches[k]
-			if cur.index-prev.index > 1 {
-				separated = true
-				break
-			}
-			if !prev.when.IsZero() && !cur.when.IsZero() &&
-				cur.when.Sub(prev.when) >= reeruptionGapDays*24*time.Hour {
+			if cur.nonFixCount > prev.nonFixCount || cur.when.Sub(prev.when) >= reeruptionGapDays*24*time.Hour {
 				separated = true
 				break
 			}
@@ -227,7 +195,6 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 		if !separated {
 			continue
 		}
-		reeruptions++
 		shas := make([]string, 0, len(touches))
 		for _, t := range touches {
 			if t.sha != "" {
@@ -241,29 +208,27 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 		})
 	}
 	sortMisfits(misfits)
-	return misfits, reeruptions, nil
+	return misfits, len(misfits), nil
 }
 
 // analyzeSeams groups the diff by directory, ranks by share of the change,
 // and cross-references upstream centrality when available.
-func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, float64, []string) {
+func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, []string) {
 	if len(diffs) == 0 {
-		return nil, 0, []string{"no file diffs (seam analysis unavailable)"}
+		return nil, []string{"no file diffs (seam analysis unavailable)"}
 	}
 	type dirAgg struct {
-		change int
+		change float64
 		paths  []string
 	}
 	byDir := make(map[string]*dirAgg)
-	total := 0
+	var total float64
 	for _, d := range diffs {
 		if d.Path == "" {
 			continue
 		}
-		change := d.Additions + d.Deletions
-		if change <= 0 {
-			change = 1 // renames/mode changes still mark the seam
-		}
+		// Renames and mode changes still mark the seam.
+		change := max(1, float64(d.Additions)+float64(d.Deletions))
 		dir := seamDir(d.Path)
 		agg := byDir[dir]
 		if agg == nil {
@@ -275,47 +240,39 @@ func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, 
 		total += change
 	}
 	if total == 0 {
-		return nil, 0, []string{"diff stats empty (seam analysis unavailable)"}
+		return nil, []string{"diff stats empty (seam analysis unavailable)"}
 	}
 
 	seams := make([]Seam, 0, len(byDir))
-	var unknownDirs []string
+	unknownDirs := 0
 	for dir, agg := range byDir {
-		s := Seam{Dir: dir, Share: float64(agg.change) / float64(total)}
+		s := Seam{Dir: dir, Share: agg.change / total}
 		if centrality != nil {
 			score := centrality.ScoreFork(agg.paths)
-			// A score of exactly 0 means none of the seam's paths exist in
-			// the upstream's centrality table — the fork created the
-			// directory, or the table is thin. That is "unknown", not
-			// "measured peripheral"; absence is not zero.
+			// The backend also returns zero for unknown paths.
 			if score > 0 {
 				s.Centrality = score
 				s.CentralityKnown = true
 			} else {
-				unknownDirs = append(unknownDirs, dir)
+				unknownDirs++
 			}
 		}
 		seams = append(seams, s)
 	}
-	sort.Strings(unknownDirs)
 	sort.Slice(seams, func(i, j int) bool {
 		if seams[i].Share == seams[j].Share {
 			return seams[i].Dir < seams[j].Dir
 		}
 		return seams[i].Share > seams[j].Share
 	})
-	concentration := seams[0].Share
-	if len(seams) > maxSeams {
-		seams = seams[:maxSeams]
-	}
 	var unavailable []string
 	if centrality == nil {
 		unavailable = append(unavailable, "upstream centrality unavailable (seam centrality and scale-by-centrality unavailable)")
-	} else if len(unknownDirs) > 0 {
+	} else if unknownDirs > 0 {
 		unavailable = append(unavailable,
-			fmt.Sprintf("seam(s) absent from upstream centrality (new directory, or thin data): %s", strings.Join(unknownDirs, ", ")))
+			fmt.Sprintf("%d seam(s) absent from upstream centrality", unknownDirs))
 	}
-	return seams, concentration, unavailable
+	return seams, unavailable
 }
 
 const maxSeams = 3
@@ -329,62 +286,34 @@ const (
 
 var peripheralDir = regexp.MustCompile(`(?i)^(docs?|examples?|\.github|ci|test|tests|testdata|locales?|po)(/|$)`)
 
-// classifyScale places the change on the language's gradient of scales. It
-// uses the strongest *known* centrality across the reported seams — a change
-// reaches as deep as its most central seam, even when most of its bulk lands
-// in a directory the upstream has never seen (a fork growing a new subsystem
-// still wires it into core files somewhere). When no seam has known
-// centrality, breadth and path shape are all that is left, and the basis
-// says so.
-func classifyScale(seams []Seam, dirCount int) (scale, basis string) {
-	if len(seams) == 0 {
-		return "", ""
-	}
-	maxKnown, anyKnown := 0.0, false
-	for _, s := range seams {
-		if s.CentralityKnown {
-			anyKnown = true
-			if s.Centrality > maxKnown {
-				maxKnown = s.Centrality
-			}
-		}
-	}
-	if anyKnown {
-		switch {
-		case maxKnown >= structuralImpact:
-			return ScaleStructural, "centrality"
-		case maxKnown >= subsystemImpact:
-			return ScaleSubsystem, "centrality"
-		default:
-			return ScaleLocal, "centrality"
-		}
-	}
+// Evaluate all seams before trimming the display to the largest three.
+func classifyScale(seams []Seam) (scale, basis string) {
+	var strongest float64
 	allPeripheral := true
 	for _, s := range seams {
-		if !peripheralDir.MatchString(s.Dir) {
-			allPeripheral = false
-			break
-		}
+		strongest = max(strongest, s.Centrality)
+		allPeripheral = allPeripheral && peripheralDir.MatchString(s.Dir)
 	}
-	if allPeripheral {
+	switch {
+	case strongest >= structuralImpact:
+		return ScaleStructural, "centrality"
+	case strongest >= subsystemImpact:
+		return ScaleSubsystem, "centrality"
+	case strongest > 0:
+		return ScaleLocal, "centrality"
+	case !allPeripheral && len(seams) >= breadthSubsystem:
+		return ScaleSubsystem, "breadth-only"
+	default:
 		return ScaleLocal, "breadth-only"
 	}
-	if dirCount >= breadthSubsystem {
-		return ScaleSubsystem, "breadth-only"
-	}
-	return ScaleLocal, "breadth-only"
 }
 
 func seamDir(path string) string {
-	parts := strings.Split(path, "/")
+	parts := strings.SplitN(path, "/", 3)
 	if len(parts) <= 1 {
 		return "./"
 	}
-	depth := 2
-	if len(parts)-1 < depth {
-		depth = len(parts) - 1
-	}
-	return strings.Join(parts[:depth], "/") + "/"
+	return strings.Join(parts[:len(parts)-1], "/") + "/"
 }
 
 func normalizeSubject(msg string) string {

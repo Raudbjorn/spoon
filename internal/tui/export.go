@@ -10,6 +10,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/svnbjrn/spoon/internal/forge"
+	"github.com/svnbjrn/spoon/internal/forksops"
+	"github.com/svnbjrn/spoon/internal/tui/keymap"
+	"github.com/svnbjrn/spoon/internal/tui/ui"
 )
 
 // ExportData is the top-level JSON export structure.
@@ -26,7 +29,56 @@ type ExportData struct {
 	EnrichedCount int  `json:"enriched_count"`
 	TotalCount    int  `json:"total_count"`
 
+	// RankReport is the pool-level shortlist summary (pool size, POTH,
+	// cPOTH_k) the per-fork rank blocks are relative to; absent when nothing
+	// was ranked. Same shape as the spn rank_report details.
+	RankReport *forksops.RankReport `json:"rank_report,omitempty"`
+
+	// Listing says how complete the fork list behind this export is. The
+	// counts above cover only the exported rows; a listing that fell short
+	// of the provider's own fork count means forks missing from the list
+	// entirely, which no enrichment can recover.
+	Listing *ExportListing `json:"listing,omitempty"`
+
 	Forks []ExportFork `json:"forks"`
+}
+
+// ExportListing summarises the fork-list acquisition for an export.
+type ExportListing struct {
+	// Listed is the number of unique forks spoon listed for the repo.
+	Listed int `json:"listed"`
+	// Expected is the provider's own count of direct forks; 0 when unknown.
+	Expected int `json:"expected,omitempty"`
+	// RepeatsDropped counts rows the provider returned more than once.
+	RepeatsDropped int `json:"repeats_dropped"`
+	// Unreachable counts listed forks dropped because their repository no
+	// longer exists (deleted, disabled or hidden); they are not in Forks.
+	Unreachable int    `json:"unreachable,omitempty"`
+	Method      string `json:"method,omitempty"`
+}
+
+// exportListing builds the Listing block, or nil when no acquisition report
+// was captured (e.g. a fork list served from the store cache).
+//
+// surviving is the number of rows still in the table. Listed counts every
+// unique fork the provider returned, including rows later dropped as
+// unreachable, so the three figures reconcile: the report's own count when it
+// has one, otherwise the surviving rows plus the dropped ones.
+func exportListing(report *forge.AcquisitionReport, surviving, unreachable int) *ExportListing {
+	if report == nil {
+		return nil
+	}
+	listed := report.UniqueRows
+	if listed == 0 {
+		listed = surviving + unreachable
+	}
+	return &ExportListing{
+		Listed:         listed,
+		Expected:       report.ExpectedRows,
+		RepeatsDropped: report.DuplicateRows,
+		Unreachable:    unreachable,
+		Method:         report.Method,
+	}
 }
 
 // ExportParent describes the parent repository.
@@ -48,7 +100,9 @@ type ExportFork struct {
 	OpenIssues int    `json:"open_issues"`
 	Language   string `json:"language,omitempty"`
 	PushedAt   string `json:"pushed_at"`
-	CreatedAt  string `json:"created_at"`
+	// CreatedAt is omitted rather than emitted as the zero time. Not every
+	// provider path supplies it, and "0001-01-01T00:00:00Z" reads as real data.
+	CreatedAt string `json:"created_at,omitempty"`
 
 	// Enriched is true when this fork's compare (divergence) actually ran. When
 	// false, Divergence is absent (omitted) rather than reported as zero — the
@@ -56,6 +110,7 @@ type ExportFork struct {
 	Enriched bool `json:"enriched"`
 
 	Heat        ExportHeat        `json:"heat"`
+	Rank        *ExportRank       `json:"rank,omitempty"`
 	Components  []ExportComponent `json:"components,omitempty"`
 	Divergence  *ExportDiv        `json:"divergence,omitempty"`
 	LoneWolf    *ExportLoneWolf   `json:"lone_wolf,omitempty"`
@@ -72,6 +127,28 @@ type ExportFork struct {
 	NoveltyScore       float64 `json:"novelty_score,omitempty"`
 	ClusterMemberCount int     `json:"cluster_member_count,omitempty"`
 	ChangeImpact       float64 `json:"change_impact,omitempty"`
+
+	// Sibling fields identify forks carrying the SAME work, which is common in a
+	// fork network: a popular fork gets re-forked, or many forks branch from one
+	// pre-restructure commit and all report an identical diff. Detection runs on
+	// the model (duplicates.go) and is unrelated to the embedder-backed
+	// cluster_* fields above. There are two tiers:
+	//
+	// Confirmed (proof): the forks share commit identity — a branch fingerprint
+	// ("f:") or the compared head SHA ("h:"). Only these get the
+	// group/count/primary trio; the primary is the member a consumer may keep
+	// when folding the rest.
+	//
+	// Candidate (signal): the forks merely report the same diff shape ("d:" —
+	// commit, file and line counts). They get only SiblingCandidate — never a
+	// primary — because equal totals do not prove equal work. Consumers must
+	// verify before collapsing candidate rows.
+	//
+	// Rows are never dropped — collapsing is the consumer's decision.
+	SiblingGroup     string `json:"sibling_group,omitempty"`
+	SiblingCount     int    `json:"sibling_count,omitempty"`
+	SiblingPrimary   bool   `json:"sibling_primary,omitempty"`
+	SiblingCandidate string `json:"sibling_candidate,omitempty"`
 }
 
 // ExportLoneWolf is the lone wolf signal export (v2 shape).
@@ -88,6 +165,19 @@ type ExportLoneWolf struct {
 	RevertCount       int     `json:"revertCount"`
 	IsSquash          bool    `json:"isSquash"`
 	MsgQualityScore   float64 `json:"msgQualityScore"`
+}
+
+// ExportRank is the shortlist rank section, present when the fork was in
+// the ranked pool at export time. Mirrors the `spn forks list --shortlist`
+// record fields (docs/ranking.md).
+type ExportRank struct {
+	ExpectedRank float64 `json:"expected_rank"`
+	PScore       float64 `json:"p_score"`
+	PTopK        float64 `json:"p_top_k"`
+	PFirst       float64 `json:"p_first"`
+	RankLo       int     `json:"rank_lo"`
+	RankHi       int     `json:"rank_hi"`
+	TieBand      bool    `json:"tie_band"`
 }
 
 // ExportHeat is the heat score section.
@@ -115,6 +205,21 @@ type ExportDiv struct {
 	FilesChanged int `json:"files_changed"`
 	Additions    int `json:"additions"`
 	Deletions    int `json:"deletions"`
+
+	// The fields below are already computed during T2 and feed the heat score,
+	// but were previously dropped on the way to the export. They are what a
+	// consumer needs to triage a fork without re-fetching the compare.
+	//
+	// Upstreamed is the strongest single signal: the fork's work is already
+	// merged upstream, so its divergence is historical and not worth reviewing.
+	Upstreamed   bool    `json:"upstreamed,omitempty"`
+	UpstreamedPR int     `json:"upstreamed_pr,omitempty"`
+	MNA          int     `json:"mna,omitempty"`
+	FeatureRatio float64 `json:"feature_commit_ratio,omitempty"`
+	IsBranchWork bool    `json:"is_branch_work,omitempty"`
+	ActiveBranch string  `json:"active_branch,omitempty"`
+	BaseSHA      string  `json:"base_sha,omitempty"`
+	HeadSHA      string  `json:"head_sha,omitempty"`
 }
 
 type exportDoneMsg struct {
@@ -145,13 +250,14 @@ func (m *Model) promptExportMarked() tea.Cmd {
 		}
 	}
 	if len(toExport) == 0 {
-		m.errMsg = "No forks marked — use Space to mark, then e to export"
+		m.errMsg = "No forks marked - use Space to mark, then e to export"
 		m.errMsgTime = time.Now()
 		return nil
 	}
 
 	m.exportForks = toExport
 	m.exportPath = m.defaultExportPath()
+	m.exportCursor = len([]rune(m.exportPath))
 	m.view = viewExportPath
 	return nil
 }
@@ -166,14 +272,16 @@ func (m *Model) promptExportAll() tea.Cmd {
 	copy(toExport, m.forks)
 	m.exportForks = toExport
 	m.exportPath = m.defaultExportPath()
+	m.exportCursor = len([]rune(m.exportPath))
 	m.view = viewExportPath
 	return nil
 }
 
 // handleExportPathKey handles input in the export path prompt.
-func (m *Model) handleExportPathKey(key string) (tea.Model, tea.Cmd) {
-	switch key {
-	case "enter":
+func (m *Model) handleExportPathKey(key string, typed string) (tea.Model, tea.Cmd) {
+	action := keymap.Dispatch(keymap.MainExport, key)
+	switch action {
+	case keymap.Submit:
 		path := strings.TrimSpace(m.exportPath)
 		if path == "" {
 			m.view = viewTable
@@ -183,19 +291,11 @@ func (m *Model) handleExportPathKey(key string) (tea.Model, tea.Cmd) {
 		m.exportForks = nil
 		m.view = viewTable
 		return m, cmd
-	case "esc":
+	case keymap.Back:
 		m.exportForks = nil
 		m.view = viewTable
-	case "backspace":
-		if len(m.exportPath) > 0 {
-			m.exportPath = m.exportPath[:len(m.exportPath)-1]
-		}
-	case "ctrl+u":
-		m.exportPath = ""
 	default:
-		if len(key) == 1 {
-			m.exportPath += key
-		}
+		m.exportPath, m.exportCursor, _ = lineEdit(m.exportPath, m.exportCursor, action, typed)
 	}
 	return m, nil
 }
@@ -205,17 +305,29 @@ func (m Model) viewExportPath() string {
 	var b strings.Builder
 	b.WriteString("\n")
 	count := len(m.exportForks)
-	b.WriteString(fmt.Sprintf("  Exporting %d fork(s) to JSON\n\n", count))
-	b.WriteString("  Save to: " + m.exportPath + "█\n\n")
-	b.WriteString("  " + helpStyle.Render("Enter confirm  Esc cancel  Ctrl+U clear") + "\n")
+	b.WriteString(fmt.Sprintf("  Exporting %d fork(s) to JSON\n", count))
+	// Export deliberately ignores the filter -- marks are global and `E` means
+	// all forks -- so say so here, where the user can still back out, rather
+	// than let a filtered view imply a filtered export.
+	if m.filter != "" {
+		b.WriteString(fmt.Sprintf("  %s\n", m.styles().help.Render(
+			fmt.Sprintf("filter %q is active but does not limit this export", m.filter))))
+	}
+	b.WriteString("\n")
+	b.WriteString("  Save to: " + ui.Input(m.themeContext(), ui.InputState{
+		Value: m.exportPath, Cursor: m.exportCursor, Focused: true, Enabled: true,
+	}, ui.ContentWidth(m.width)-13) + "\n\n")
+	b.WriteString("  " + ui.KeyLegend(m.themeContext(), ui.ContentWidth(m.width)-2, keymap.MainExport) + "\n")
 	return b.String()
 }
 
 func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 	parent := m.parent
 	auth := m.auth
+	listing := exportListing(m.acquisition, len(m.forks), m.unreachable)
 	return func() tea.Msg {
 		data := ExportData{
+			Listing: listing,
 			Parent: ExportParent{
 				FullName:      parent.FullName,
 				URL:           parent.URL,
@@ -223,6 +335,14 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 				DefaultBranch: parent.DefaultBranch,
 			},
 			ExportedAt: time.Now().UTC().Format(time.RFC3339),
+			RankReport: m.shortlist,
+		}
+		compareBase, compareBranch := parent.FullName, parent.DefaultBranch
+		if parent.SourceFullPath != "" {
+			compareBase = parent.SourceFullPath
+			if parent.SourceDefaultBranch != "" {
+				compareBranch = parent.SourceDefaultBranch
+			}
 		}
 
 		for _, sf := range toExport {
@@ -247,11 +367,12 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 				OpenIssues: sf.Fork.OpenIssues,
 				Language:   sf.Fork.Language,
 				PushedAt:   sf.Fork.PushedAt.Format(time.RFC3339),
-				CreatedAt:  sf.Fork.CreatedAt.Format(time.RFC3339),
+				CreatedAt:  formatOptionalTime(sf.Fork.CreatedAt),
 				Enriched:   sf.Enriched,
 				Heat:       efHeat,
+				Rank:       exportRank(sf.Rank),
 				CompareURL: forge.CompareURL(auth.Provider, auth.Host,
-					parent.FullName, parent.DefaultBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
+					compareBase, compareBranch, sf.Fork.Owner, sf.Fork.DefaultBranch),
 			}
 
 			ef.Divergence = forgeT2ToExportDiv(sf.T2)
@@ -300,6 +421,14 @@ func (m *Model) doExport(toExport []ScoredFork, filename string) tea.Cmd {
 			}
 
 			ef.WhyDistinct = GenerateWhyDistinct(sf, parent)
+
+			// Grouping is computed on the model (duplicates.go) so the export
+			// and the screen cannot disagree about what is a duplicate.
+			ef.SiblingGroup = sf.SiblingGroup
+			ef.SiblingCount = sf.SiblingCount
+			ef.SiblingPrimary = sf.SiblingPrimary
+			ef.SiblingCandidate = sf.SiblingCandidate
+
 			data.Forks = append(data.Forks, ef)
 		}
 
@@ -378,4 +507,16 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen-3] + "..."
+}
+
+// exportRank maps the in-memory rank summary to its export shape; nil in,
+// nil out, so unranked rows omit the block rather than emitting zeros.
+func exportRank(r *forksops.RankStats) *ExportRank {
+	if r == nil {
+		return nil
+	}
+	return &ExportRank{
+		ExpectedRank: r.ExpectedRank, PScore: r.PScore, PTopK: r.PTopK, PFirst: r.PFirst,
+		RankLo: r.Lo, RankHi: r.Hi, TieBand: r.TieBand,
+	}
 }

@@ -25,24 +25,36 @@ type ClusterOptions struct {
 	Enabled        bool
 	TopN           int
 	Epsilon        float64
+	EpsilonSet     bool
 	MinClusterSize int
 	Refresh        bool
 
 	// Embedder, when non-nil, replaces the built-in lexical embedder
-	// (openvino backend or tests). EmbedderID keys the cluster cache.
+	// (fastembed or tests; nil → built-in lexical embedder). EmbedderID keys the cluster cache.
 	Embedder   embed.Embedder
 	EmbedderID string
 
 	// Categorize enables zero-shot category assignment.
 	Categorize bool
 
-	// LabelPolisher, when non-nil, rewrites cluster labels (in-process LLM).
-	LabelPolisher cluster.LabelPolisher
-
 	// CentralityBackend is forwarded to cluster.PipelineOptions. "" or
 	// "directory" → directory-centrality proxy. "mdg" → Module Dependency
 	// Graph. See `--full-mdg` in `spoon --help`.
 	CentralityBackend string
+
+	// CentralityHeadSHA is forwarded to cluster.PipelineOptions. It pins
+	// the MDG cache to the upstream's current default-branch tip SHA so
+	// the 24h fast path is actually used. When empty (e.g., a Parent
+	// call that did not resolve a SHA), the cache is skipped and the MDG
+	// builds from scratch on every run.
+	CentralityHeadSHA string
+
+	// StrictMDG, when true, surfaces a non-fatal MDG build/cache failure
+	// as a ClusterSkip with code "mdg_unavailable" instead of silently
+	// falling back to the directory proxy. Off by default — the silent
+	// fallback is the right behavior for ordinary `--full-mdg` runs.
+	// See `--strict-mdg` in `spoon --help`.
+	StrictMDG bool
 }
 
 // waitForClusterMsg returns a tea.Cmd that blocks on the model's cluster
@@ -157,24 +169,38 @@ func runTUIClusterPipeline(
 			inputs.TreeSource = &gh.TreeSourceForRepo{Client: client, Ref: parent.DefaultBranch}
 			inputs.CommitSource = &gh.CommitSourceForRepo{Client: client}
 			inputs.ReadmeFetcher = client
+			inputs.ArchiveLink = client.ArchiveLink
 		}
 	} else {
 		inputs.Provider = "other"
 	}
 
+	// Resolve the MDG-cache pin: prefer the caller's explicit
+	// CentralityHeadSHA override (tests, future pinning beyond the
+	// upstream's HEAD), and fall back to parent.HeadSHA when the
+	// caller didn't supply one. The fallback is the common case for
+	// both the spn forks list and the spoon TUI — both end up here
+	// via the cluster_pipeline construction in cmd/spn and cmd/spoon
+	// respectively, which always set opts.CentralityHeadSHA = ""
+	// and rely on parent.HeadSHA being populated.
+	pin := parent.HeadSHA
+	if opts.CentralityHeadSHA != "" {
+		pin = opts.CentralityHeadSHA
+	}
 	pipelineOpts := cluster.PipelineOptions{
 		Enabled:           opts.Enabled,
 		TopN:              opts.TopN,
 		Epsilon:           opts.Epsilon,
+		EpsilonSet:        opts.EpsilonSet,
 		MinClusterSize:    opts.MinClusterSize,
 		Refresh:           opts.Refresh,
 		Embedder:          opts.Embedder,
 		EmbedderID:        opts.EmbedderID,
 		Categorize:        opts.Categorize,
-		LabelPolisher:     opts.LabelPolisher,
 		CentralityBackend: opts.CentralityBackend,
+		CentralityHeadSHA: pin,
+		StrictMDG:         opts.StrictMDG,
 	}
-
 	skip, err := cluster.RunPipeline(context.Background(), pipelineOpts, inputs, &silentWriter{})
 	send(out, clusterResultMsg{
 		Skip:        skip,
@@ -228,7 +254,7 @@ func (m *Model) handleClusterResult(msg clusterResultMsg) (tea.Model, tea.Cmd) {
 	}
 	// Re-sort so any score-influencing fields (none currently, but
 	// reserved) settle into a stable order.
-	m.sortForks()
+	m.reapplySort()
 	// Re-arm the message pump so we continue to receive any later
 	// cluster-related messages.
 	return m, waitForClusterMsg(m.clusterMsgs, m.lifecycleCtx)

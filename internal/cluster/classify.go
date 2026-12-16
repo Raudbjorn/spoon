@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -41,8 +42,8 @@ const classifyDigestMaxChars = 1500
 // ClassifyForks assigns a zero-shot category to each fork digest by cosine
 // similarity against DefaultCategories in one embedding batch. Returns
 // (categories, scores) parallel to features; empty category = unclassified.
-// Intended for semantic embedders (the openvino backend); lexical hashing
-// makes anchor matching meaningless, so callers gate on backend.
+// Intended for semantic embedders (fastembed); lexical hashing makes anchor
+// matching meaningless, so callers gate on backend.
 func ClassifyForks(ctx context.Context, e embed.Embedder, features []embed.ForkFeatures) ([]string, []float64, error) {
 	if len(features) == 0 {
 		return nil, nil, nil
@@ -59,7 +60,7 @@ func ClassifyForks(ctx context.Context, e embed.Embedder, features []embed.ForkF
 		return nil, nil, err
 	}
 	if len(vecs) != len(texts) {
-		return nil, nil, nil
+		return nil, nil, fmt.Errorf("classify: embedder returned %d vectors, want %d", len(vecs), len(texts))
 	}
 	anchors := vecs[:len(DefaultCategories)]
 	digests := vecs[len(DefaultCategories):]
@@ -92,8 +93,8 @@ func classifyDigest(f embed.ForkFeatures) string {
 		b.WriteString(f.Paths)
 	}
 	d := b.String()
-	if len(d) > classifyDigestMaxChars {
-		d = d[:classifyDigestMaxChars]
+	if runes := []rune(d); len(runes) > classifyDigestMaxChars {
+		d = string(runes[:classifyDigestMaxChars])
 	}
 	return d
 }

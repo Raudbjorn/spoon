@@ -2,6 +2,7 @@ package pattern
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -106,20 +107,11 @@ func TestForcePairAnchorsNameTwoOpposingPulls(t *testing.T) {
 	// Guard the library's discipline: every pair name must be of the form
 	// "<force>-vs-<force>" — a pair, not a category.
 	for _, fp := range DefaultForcePairs {
-		if !containsVs(fp.Name) {
+		if !strings.Contains(fp.Name, "-vs-") {
 			t.Errorf("force pair %q does not name two opposing pulls", fp.Name)
 		}
 		if len(fp.Keywords) < 5 {
 			t.Errorf("force pair %q has %d keywords; the keyword fallback needs >= 5", fp.Name, len(fp.Keywords))
 		}
 	}
-}
-
-func containsVs(name string) bool {
-	for i := 0; i+4 <= len(name); i++ {
-		if name[i:i+4] == "-vs-" {
-			return true
-		}
-	}
-	return false
 }
