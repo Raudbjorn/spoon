@@ -96,14 +96,8 @@ func (c *Client) requestBudget(b *backend, resource apiResource, reserve float64
 func (c *Client) updateSearchRateLimit(b *backend, headers http.Header) {
 	c.pool.mu.Lock()
 	defer c.pool.mu.Unlock()
-	previous := b.SearchBudget.RateLimit
-	updateRateLimitHeaders(&b.SearchBudget.RateLimit, headers)
 	rl := &b.SearchBudget.RateLimit
-	// Responses can finish out of order. Within one window, an older response
-	// must not restore quota already reserved or consumed by another request.
-	if previous.Limit > 0 && previous.Reset.Equal(rl.Reset) && previous.Remaining < rl.Remaining {
-		rl.Remaining = previous.Remaining
-	}
+	updateRateLimitHeaders(rl, headers)
 	if b.SearchBudget.Limiter != nil && rl.Limit > 0 {
 		b.SearchBudget.Limiter.SetRPM(float64(rl.Limit))
 	}

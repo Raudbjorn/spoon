@@ -719,6 +719,7 @@ func (c *Client) updateRateLimitFor(b *backend, resp *http.Response) {
 }
 
 func updateRateLimitHeaders(rl *RateLimit, h http.Header) {
+	previous := *rl
 	if v := h.Get("X-RateLimit-Limit"); v != "" {
 		rl.Limit, _ = strconv.Atoi(v)
 	}
@@ -731,6 +732,11 @@ func updateRateLimitHeaders(rl *RateLimit, h http.Header) {
 	if v := h.Get("X-RateLimit-Reset"); v != "" {
 		ts, _ := strconv.ParseInt(v, 10, 64)
 		rl.Reset = time.Unix(ts, 0)
+	}
+	// A slower response in the same window cannot restore another request's claim.
+	if previous.Limit > 0 && previous.Reset.Equal(rl.Reset) {
+		rl.Remaining = min(previous.Remaining, rl.Remaining)
+		rl.Used = max(previous.Used, rl.Used)
 	}
 }
 

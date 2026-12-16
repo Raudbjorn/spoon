@@ -193,3 +193,23 @@ func TestRelatedCoreReserveIncludesRetries(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreResponsesCannotRestoreClaims(t *testing.T) {
+	reset := time.Unix(time.Now().Add(time.Hour).Unix(), 0)
+	rl := RateLimit{Limit: 60, Remaining: 6, Used: 54, Reset: reset}
+	reply := func(at time.Time, remaining int) {
+		h := http.Header{}
+		h.Set("X-RateLimit-Remaining", fmt.Sprint(remaining))
+		h.Set("X-RateLimit-Used", fmt.Sprint(60-remaining))
+		h.Set("X-RateLimit-Reset", fmt.Sprint(at.Unix()))
+		updateRateLimitHeaders(&rl, h)
+	}
+	reply(reset, 15)
+	if rl.Remaining != 6 || rl.Used != 54 {
+		t.Fatalf("out-of-order response restored a claim: %+v", rl)
+	}
+	reply(reset.Add(time.Hour), 59)
+	if rl.Remaining != 59 || rl.Used != 1 {
+		t.Fatalf("new window did not replenish: %+v", rl)
+	}
+}
