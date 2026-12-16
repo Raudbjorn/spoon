@@ -307,3 +307,13 @@ func TestCappedMergeBaseWalkDoesNotImplyCompleteHistory(t *testing.T) {
 		t.Fatalf("lost valid history under a file-only cap: %+v", p)
 	}
 }
+
+func TestAnalyzePreservesComparisonOrderAndMessages(t *testing.T) {
+	t2 := &forge.T2Data{Performed: true, AheadCount: 2, Commits: []forge.AheadCommit{
+		commit("b", "add cache\nbody", 10), commit("a", "fix refresh", 20),
+	}}
+	Analyze(Inputs{T2: t2, Now: testNow})
+	if t2.Commits[0].SHA != "b" || t2.Commits[0].Message != "add cache\nbody" {
+		t.Fatal("profile changed the comparison shared with export and persistence")
+	}
+}

@@ -18,7 +18,8 @@ const (
 // Use only README additions from the compared branch. Fetching default-branch
 // READMEs can describe an entirely different change.
 func readmeDelta(diffs []forge.FileDiff) (string, string) {
-	for _, d := range diffs {
+	for i := range diffs {
+		d := &diffs[i]
 		name := strings.ToLower(d.Path)
 		if name != "readme" && (!strings.HasPrefix(name, "readme.") || strings.Contains(name, "/")) {
 			continue
@@ -79,7 +80,8 @@ func BuildDigest(t2 *forge.T2Data) (string, string) {
 	delta, gap := readmeDelta(t2.Diffs)
 	write(delta)
 	seen := make(map[string]bool)
-	for _, c := range t2.Commits {
+	for i := range t2.Commits {
+		c := &t2.Commits[i]
 		if b.Len() >= maxDigestBytes-1 {
 			break
 		}
@@ -90,9 +92,9 @@ func BuildDigest(t2 *forge.T2Data) (string, string) {
 		}
 		seen[key] = true
 		var files []string
-		for _, f := range c.Files {
-			if f.Path != "" {
-				files = append(files, f.Path)
+		for j := range c.Files {
+			if path := c.Files[j].Path; path != "" {
+				files = append(files, path)
 				if len(files) == maxFilesPerCommit {
 					break
 				}
@@ -103,11 +105,11 @@ func BuildDigest(t2 *forge.T2Data) (string, string) {
 		}
 		write(msg)
 	}
-	for _, d := range t2.Diffs {
+	for i := range t2.Diffs {
 		if b.Len() >= maxDigestBytes-1 {
 			break
 		}
-		write(d.Path)
+		write(t2.Diffs[i].Path)
 	}
 	return strings.TrimSpace(b.String()), gap
 }

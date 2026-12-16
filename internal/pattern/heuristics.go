@@ -3,6 +3,7 @@ package pattern
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -40,13 +41,13 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 	if len(commits) == 0 {
 		return a, nil, []string{"no ahead-commit messages"}
 	}
-	ordered := make([]forge.AheadCommit, 0, len(commits))
-	for _, c := range commits {
+	ordered := slices.Clone(commits)
+	for i := range ordered {
+		c := &ordered[i]
 		c.Message = firstLine(c.Message)
 		if c.Message == "" || c.Timestamp.IsZero() {
 			return a, nil, []string{"missing commit subject or timestamp (correction history unavailable)"}
 		}
-		ordered = append(ordered, c)
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return ordered[i].Timestamp.Before(ordered[j].Timestamp)
@@ -57,8 +58,8 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 	window := min(fixTailWindow, len(ordered))
 	tail := ordered[len(ordered)-window:]
 	fixInTail := 0
-	for _, c := range tail {
-		if fixShaped.MatchString(c.Message) {
+	for i := range tail {
+		if fixShaped.MatchString(tail[i].Message) {
 			fixInTail++
 		}
 	}
@@ -67,7 +68,8 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 	misfits, reeruptions, noteUnavailable := detectReeruption(ordered)
 	a.ReeruptionCount = reeruptions
 	unavailable = append(unavailable, noteUnavailable...)
-	for _, c := range ordered {
+	for i := range ordered {
+		c := &ordered[i]
 		if revertRE.MatchString(c.Message) {
 			a.RevertCount++
 			misfits = append(misfits, Misfit{
@@ -119,7 +121,8 @@ func analyzeCommits(commits []forge.AheadCommit, now time.Time) (Aliveness, []Mi
 // recurring normalized fix subjects and says so.
 func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 	hasFiles := true
-	for _, c := range ordered {
+	for i := range ordered {
+		c := &ordered[i]
 		if fixShaped.MatchString(c.Message) && len(c.Files) == 0 {
 			hasFiles = false
 			break
@@ -130,7 +133,8 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 		unavailable := []string{"per-commit files incomplete (using fix-subject recurrence)"}
 		subjectCount := make(map[string]int)
 		subjectSample := make(map[string]string)
-		for _, c := range ordered {
+		for i := range ordered {
+			c := &ordered[i]
 			if !fixShaped.MatchString(c.Message) {
 				continue
 			}
@@ -167,16 +171,18 @@ func detectReeruption(ordered []forge.AheadCommit) ([]Misfit, int, []string) {
 	}
 	fixTouches := make(map[string][]touch)
 	nonFixCount := 0
-	for _, c := range ordered {
+	for i := range ordered {
+		c := &ordered[i]
 		if !fixShaped.MatchString(c.Message) {
 			nonFixCount++
 			continue
 		}
-		for _, f := range c.Files {
-			if f.Path == "" {
+		for j := range c.Files {
+			path := c.Files[j].Path
+			if path == "" {
 				continue
 			}
-			fixTouches[f.Path] = append(fixTouches[f.Path], touch{nonFixCount: nonFixCount, when: c.Timestamp, sha: shortSHA(c.SHA)})
+			fixTouches[path] = append(fixTouches[path], touch{nonFixCount: nonFixCount, when: c.Timestamp, sha: shortSHA(c.SHA)})
 		}
 	}
 	var misfits []Misfit
@@ -223,7 +229,8 @@ func analyzeSeams(diffs []forge.FileDiff, centrality CentralityScorer) ([]Seam, 
 	}
 	byDir := make(map[string]*dirAgg)
 	var total float64
-	for _, d := range diffs {
+	for i := range diffs {
+		d := &diffs[i]
 		if d.Path == "" {
 			continue
 		}
@@ -290,7 +297,8 @@ var peripheralDir = regexp.MustCompile(`(?i)^(docs?|examples?|\.github|ci|test|t
 func classifyScale(seams []Seam) (scale, basis string) {
 	var strongest float64
 	allPeripheral := true
-	for _, s := range seams {
+	for i := range seams {
+		s := &seams[i]
 		strongest = max(strongest, s.Centrality)
 		allPeripheral = allPeripheral && peripheralDir.MatchString(s.Dir)
 	}
@@ -336,7 +344,7 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func evidenceLine(c forge.AheadCommit) string {
+func evidenceLine(c *forge.AheadCommit) string {
 	if sha := shortSHA(c.SHA); sha != "" {
 		return fmt.Sprintf("%s %s", sha, firstLine(c.Message))
 	}
