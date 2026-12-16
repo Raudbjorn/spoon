@@ -7,8 +7,8 @@
 
 pkgname=spoon-git
 _pkgname=spoon
-pkgver=r354.15d2c3b
-pkgrel=2
+pkgver=r421.d39d037
+pkgrel=1
 pkgdesc="Find useful forks of a Git repo (spoon) + agent-shaped CLI (spn)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Raudbjorn/spoon"
