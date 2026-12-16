@@ -127,6 +127,7 @@ func TestSpnForksEval_fromExport_flagValidation(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"o/r", "--from-export", exportPath, "--judgments", judgmentsPath, "--rank-prob"}, "--rank-prob cannot be used with --from-export"},
 		{[]string{"o/r", "--judgments", judgmentsPath, "--prior-scale", "2"}, "--prior-scale requires --from-export"},
 		{[]string{"o/r", "--from-export", exportPath, "--judgments", judgmentsPath, "--prior-scale", "2"}, "--prior-scale requires --rank-variant eb"},
 

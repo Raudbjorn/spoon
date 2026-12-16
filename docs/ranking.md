@@ -90,6 +90,37 @@ mark (`~50`), `s` cycles to the `pscore` sort, the status bar carries
 `rank` block per fork plus `rank_report`. Rows beyond the 200-fork pool show
 `-`.
 
+## Component weight sensitivity
+
+```bash
+spn forks eval owner/repo --judgments j.json --rank-prob
+```
+
+This live-only flag wraps the original evaluation in `report` and adds
+`rankProbability`. The pool contains the highest final heat scores from all
+successfully scored forks (`rankCandidates`), up to `rankPoolCap` (200).
+IDs break ties at the cutoff. Judgment labels do not select the pool.
+Without this flag the command writes the original report directly.
+Combining it with `--from-export` returns a `bad_input` error.
+
+Each of 1,000 draws (seed 1) samples an independent uniform multiplier
+from 0.75 to 1.25 for each named component and shares those multipliers
+across forks. The simulation scales each fork's **final heat** by the ratio
+of reweighted to original component points. A zero score stays zero and a
+fork with no component points keeps its score. Caps, trust, penalties and
+post-cluster bonuses are already reflected in final heat and are not
+recomputed. These frequencies measure sensitivity to the chosen weight
+range. They provide no calibrated uncertainty about fork quality and are
+separate from the Gaussian shortlist probabilities.
+
+The `rankProbability` rows are sorted by `mean_rank`, then `id`.
+Each includes the original `score` and a `rank_dist` array starting with
+the frequency of first place. Exact ties split mass equally over occupied
+ranks, including across the top-ten boundary. `top_k_prob` is the frequency
+of placing in the first `rankTopK` (10) ranks. `mean_rank` is one-based.
+For a pool of size n, `sucra` is `(n - mean_rank) / (n - 1)` (1 for a
+single fork). An empty pool gives an empty array.
+
 ## Evaluating a change offline
 
 ```bash

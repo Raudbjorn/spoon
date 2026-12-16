@@ -40,6 +40,7 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 	var repoArg, judgmentsPath, exportPath, rankVariant string
 	shortlistN := evalDefaultShortlistN
 	shortlistSet := false
+	rankProb := false
 	priorScale := 0.0
 	forgeFlag := strings.ToLower(effective.Forge.Provider.Value)
 	forgeHost := effective.Forge.Host.Value
@@ -66,6 +67,8 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 			}
 			i++
 			exportPath = args[i]
+		case "--rank-prob":
+			rankProb = true
 		case "--rank-variant":
 			if i+1 >= len(args) {
 				return agentio.NewError(agentio.CodeBadInput, "--rank-variant requires a value", agentio.RemediationBadInput("forks", "eval")).Emit(stderr)
@@ -161,6 +164,9 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 		}
 	}
 	if exportPath != "" {
+		if rankProb {
+			return agentio.NewError(agentio.CodeBadInput, "--rank-prob cannot be used with --from-export", agentio.RemediationBadInput("forks", "eval")).Emit(stderr)
+		}
 		if rankVariant == "" {
 			rankVariant = rankVariantHeat
 		}
@@ -230,6 +236,7 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 	// drain the upstream channel, but the cost is bounded by the
 	// per-fork budget reserve — see forksops.Stream's ctx wiring.
 	rows := make([]eval.ScoredFork, 0, len(jtmt.Forks))
+	pool := heat.RankPool{Limit: forksops.RankPoolCap}
 	for r := range ch {
 		if r.ClusterSkip != nil {
 			emitClusterWarning(stderr, r.ClusterSkip)
@@ -240,6 +247,11 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 		if r.Err != nil {
 			continue
 		}
+		if rankProb {
+			if err := pool.Add(r.Fork.ID, r.Heat); err != nil {
+				return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
+			}
+		}
 		rows = append(rows, eval.ScoredFork{
 			ID:        r.Fork.ID,
 			ClusterID: r.Heat.ClusterID,
@@ -248,7 +260,17 @@ func runEvalWithEffective(args []string, stdout, stderr io.Writer, effective con
 		})
 	}
 	report := eval.Compute(repo, rows, jtmt)
-	if err := writeDataJSON(stdout, report); err != nil {
+	var payload any = report
+	if rankProb {
+		payload = struct {
+			Report          eval.Report            `json:"report"`
+			RankCandidates  int                    `json:"rankCandidates"`
+			RankPoolCap     int                    `json:"rankPoolCap"`
+			RankTopK        int                    `json:"rankTopK"`
+			RankProbability []heat.RankProbability `json:"rankProbability"`
+		}{report, len(rows), pool.Limit, evalDefaultShortlistN, pool.Probabilities(evalDefaultShortlistN)}
+	}
+	if err := writeDataJSON(stdout, payload); err != nil {
 		return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 	}
 	return 0
