@@ -316,29 +316,25 @@ func TestCluster_EpsilonDefault(t *testing.T) {
 	}
 }
 
-func TestCluster_ExplicitZeroEpsilonSingletons(t *testing.T) {
-	// An explicit --cluster-epsilon 0 (EpsilonSet=true) must force singleton
-	// clusters: no pair of distinct points is within distance 0, so every
-	// point is its own component and all collapse to noise (MinClusterSize 3).
-	// Without EpsilonSet the same zero would be re-defaulted to 0.55 and the
-	// three close points would merge — that regression is what this pins.
-	base := []float32{1, 0, 0}
-	pts := []Point{
-		{ForkID: "a/1", Vec: jitter(base, 0.01, 1)},
-		{ForkID: "a/2", Vec: jitter(base, 0.01, 2)},
-		{ForkID: "a/3", Vec: jitter(base, 0.01, 3)},
+func TestCluster_ExplicitZeroEpsilon(t *testing.T) {
+	points := []Point{
+		{ForkID: "a/1", Vec: []float32{1, 0}},
+		{ForkID: "a/2", Vec: []float32{1, 0}},
+		{ForkID: "b/1", Vec: []float32{0.8, 0.6}},
 	}
-	clusters, assignments := Run(pts, Options{Epsilon: 0, EpsilonSet: true, MinClusterSize: 3})
-	// Run returns the noise pseudo-cluster as a regular entry; the contract is
-	// that no REAL cluster forms — every assignment must be noise.
-	for _, c := range clusters {
-		if c.ID != "noise" {
-			t.Fatalf("expected only noise cluster with explicit epsilon 0, got %+v", clusters)
+	for _, explicit := range []bool{false, true} {
+		_, assignments := Run(points, Options{EpsilonSet: explicit, MinClusterSize: 2})
+		wantThird := "c0"
+		if explicit {
+			wantThird = "noise"
 		}
-	}
-	for _, a := range assignments {
-		if a.Cluster != "noise" {
-			t.Errorf("fork %s in %q, want noise under explicit epsilon 0", a.ForkID, a.Cluster)
+		if assignments[0].Cluster != "c0" || assignments[1].Cluster != "c0" || assignments[2].Cluster != wantThird {
+			t.Fatalf("explicit zero=%v: assignments=%+v", explicit, assignments)
+		}
+		for _, assignment := range assignments {
+			if math.IsNaN(assignment.Novelty) || math.IsInf(assignment.Novelty, 0) {
+				t.Fatalf("explicit zero=%v: non-finite novelty: %+v", explicit, assignment)
+			}
 		}
 	}
 }
@@ -377,5 +373,25 @@ func TestCluster_AssignmentsSortedByForkID(t *testing.T) {
 	}
 	if !sort.StringsAreSorted(ids) {
 		t.Errorf("assignments not sorted by ForkID: %v", ids)
+	}
+}
+
+func TestExplicitZeroSeparatesNearbyPoints(t *testing.T) {
+	// Exact duplicates may cluster at zero. Nearby points must not use the default radius.
+	points := []Point{
+		{ForkID: "a", Vec: []float32{1, 0}},
+		{ForkID: "b", Vec: []float32{0.9998, 0.02}},
+		{ForkID: "c", Vec: []float32{0.9998, -0.02}},
+	}
+	for _, explicit := range []bool{false, true} {
+		_, assignments := Run(points, Options{EpsilonSet: explicit, MinClusterSize: 3})
+		if len(assignments) != len(points) {
+			t.Fatalf("got %d assignments for %d points", len(assignments), len(points))
+		}
+		for _, a := range assignments {
+			if (a.Cluster == "noise") != explicit {
+				t.Fatalf("explicit zero=%v: unexpected assignment %+v", explicit, a)
+			}
+		}
 	}
 }

@@ -1,32 +1,40 @@
 package embed
 
-// Model-evaluation harness for picking spoon's default OpenVINO models.
-// Uses the hand-labeled behavioral-embeddings dataset (53 same/different
-// intent pairs over 200 real PR/fork feature sets) that previously selected
-// the sidecar's model.
+// Model-evaluation harness over the hand-labeled behavioral-embeddings
+// dataset (53 same/different intent pairs over 200 real PR/fork feature sets).
 //
-// Gated manual tests (require a loadable OpenVINO runtime — see ovload.go):
+// Gated manual test:
 //
-//	SPOON_EVAL_EMBEDDERS="builtin,/path/model[:pooling],..." \
+//	SPOON_EVAL_EMBEDDERS="builtin,voyage" VOYAGE_AI_API_KEY=... \
 //	  go test -run TestEvalEmbedders_Manual -v ./internal/embed/
-//	SPOON_EVAL_RERANKERS="/path/model,..." \
-//	  go test -run TestEvalRerankers_Manual -v ./internal/embed/
+//
+// Legs that cannot be constructed on this host (e.g. no Voyage key) are reported
+// as skipped rather than silently dropped: a comparison that omits a leg without
+// saying so reads as a comparison that included it.
+//
+// There is deliberately no "fastembed" leg. Constructing one here was observed to
+// panic inside fastembed-go's own EncodeBatch goroutines (a nil encoding reaching
+// TruncateEncodings) — a goroutine this package cannot recover from, so the
+// harness aborts the whole test binary instead of reporting a skipped leg. The
+// trigger was not isolated; it may well work on a fully provisioned host, but a
+// leg that can kill the binary is not worth the coin flip. Compare against the
+// FastEmbed baseline through `spn search` output instead.
 //
 // Embedder metric: AUC of pair cosine vs the same-intent label (probability
 // a random same-intent pair outranks a random different-intent pair). 0.5 =
-// chance. Reranker metric: for each same-intent pair, rank the true partner
-// against 10 random negatives by Rerank score; report accuracy@1 and MRR.
+// chance.
 
 import (
 	"context"
 	"encoding/json"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/svnbjrn/spoon/internal/config"
 )
 
 type evalFeature struct {
@@ -93,7 +101,11 @@ func TestEvalEmbedders_Manual(t *testing.T) {
 
 	for _, entry := range strings.Split(spec, ",") {
 		entry = strings.TrimSpace(entry)
-		name, embedder, closeFn := buildEvalEmbedder(t, entry)
+		name, embedder, closeFn, skip := buildEvalEmbedder(t, entry)
+		if skip != "" {
+			t.Logf("%s: skipped (%s)", entry, skip)
+			continue
+		}
 
 		start := time.Now()
 		vecs, err := MultiModalEmbed(context.Background(), embedder, features)
@@ -125,27 +137,47 @@ func TestEvalEmbedders_Manual(t *testing.T) {
 	}
 }
 
-// buildEvalEmbedder parses "builtin" or "/model/dir[:pooling]".
-func buildEvalEmbedder(t *testing.T, entry string) (string, Embedder, func()) {
+// buildEvalEmbedder constructs one evaluation leg. A non-empty skip reason means
+// the leg cannot run on this host — the caller logs it and moves on, so a partial
+// comparison is visibly partial.
+func buildEvalEmbedder(t *testing.T, entry string) (name string, embedder Embedder, closeFn func(), skip string) {
 	t.Helper()
-	if entry == "builtin" {
-		return "builtin-lexical", LocalEmbedder{}, func() {}
-	}
-	dir, pooling := entry, Pooling("")
-	if i := strings.LastIndexByte(entry, ':'); i > 1 { // ":" after a path char, not C:\
-		if p, ok := ParsePooling(entry[i+1:]); ok {
-			dir, pooling = entry[:i], p
+	switch entry {
+	case "builtin", "lexical":
+		return "builtin-lexical", LocalEmbedder{}, func() {}, ""
+	case BackendFastEmbed:
+		// See the file comment: an in-process fastembed leg was observed aborting
+		// the test binary from a library goroutine, so it is refused, not attempted.
+		return "", nil, nil, "fastembed is not evaluable in-process (see the file comment)"
+	case "voyage":
+		cfg, active, err := ResolveVoyageConfig(context.Background(), config.VoyageConfig{}, false, evalNoopCache{})
+		if err != nil {
+			return "", nil, nil, "voyage unavailable: " + err.Error()
 		}
+		if !active {
+			return "", nil, nil, "voyage not configured (set " + VoyageAPIKeyEnv + ")"
+		}
+		model, err := NewVoyageEmbedder(cfg)
+		if err != nil {
+			return "", nil, nil, "voyage unavailable: " + err.Error()
+		}
+		return model.ModelID(), model, func() { _ = model.Close() }, ""
+	default:
+		return "", nil, nil, "unknown embedder " + entry
 	}
-	e, err := NewOpenVINOEmbedder(OpenVINOConfig{ModelPath: dir, Pooling: pooling})
-	if err != nil {
-		t.Fatalf("load %s: %v", entry, err)
-	}
-	name := filepath.Base(dir)
-	if pooling != "" {
-		name += ":" + string(pooling)
-	}
-	return name, e, e.Close
+}
+
+// evalNoopCache satisfies the durable-storage precondition without touching the
+// user's real store: the evaluation deliberately measures fresh model output, and
+// caching across legs would make a re-run report timings it did not incur.
+type evalNoopCache struct{}
+
+func (evalNoopCache) VoyageCacheWritable(context.Context) error { return nil }
+func (evalNoopCache) VoyageCacheGetMany(context.Context, []string) (map[string][]byte, error) {
+	return nil, nil
+}
+func (evalNoopCache) VoyageCachePutMany(context.Context, string, string, map[string][]byte) error {
+	return nil
 }
 
 // computeAUC is the Mann-Whitney estimate: P(same > diff) + 0.5*P(equal).
@@ -165,89 +197,4 @@ func computeAUC(same, diff []float64) float64 {
 		}
 	}
 	return (wins + ties/2) / float64(len(same)*len(diff))
-}
-
-func TestEvalRerankers_Manual(t *testing.T) {
-	spec := os.Getenv("SPOON_EVAL_RERANKERS")
-	if spec == "" {
-		t.Skip("SPOON_EVAL_RERANKERS not set")
-	}
-	byID, judgments := loadEvalData(t)
-
-	// Digests must fit a 512-token cross-encoder context as query+doc pairs:
-	// ~700 chars ≈ 180 tokens each, leaving room for specials.
-	digest := func(f ForkFeatures) string {
-		d := f.Commits + "\n" + f.Paths
-		if len(d) > 700 {
-			d = d[:700]
-		}
-		return d
-	}
-
-	// Build (query, positive, negatives) triples from same-intent pairs.
-	allIDs := make([]string, 0, len(byID))
-	for id := range byID {
-		allIDs = append(allIDs, id)
-	}
-	sort.Strings(allIDs)
-	rng := rand.New(rand.NewSource(42)) // fixed seed → comparable runs
-
-	type trial struct {
-		query string
-		docs  []string // docs[0] is the true partner
-	}
-	var trials []trial
-	for _, j := range judgments {
-		if j.Label != 1 {
-			continue
-		}
-		fa, oka := byID[j.A]
-		fb, okb := byID[j.B]
-		if !oka || !okb {
-			continue
-		}
-		docs := []string{digest(fb)}
-		for len(docs) < 11 {
-			cand := allIDs[rng.Intn(len(allIDs))]
-			if cand == j.A || cand == j.B {
-				continue
-			}
-			docs = append(docs, digest(byID[cand]))
-		}
-		trials = append(trials, trial{query: digest(fa), docs: docs})
-	}
-
-	for _, entry := range strings.Split(spec, ",") {
-		entry = strings.TrimSpace(entry)
-		r, err := NewReranker(RerankConfig{ModelPath: entry})
-		if err != nil {
-			t.Errorf("load %s: %v", entry, err)
-			continue
-		}
-		start := time.Now()
-		var hits, rr float64
-		for _, tr := range trials {
-			scores, rerr := r.Rerank(context.Background(), tr.query, tr.docs)
-			if rerr != nil {
-				t.Errorf("%s: rerank failed: %v", entry, rerr)
-				hits, rr = 0, 0
-				break
-			}
-			rank := 1
-			for i := 1; i < len(scores); i++ {
-				if scores[i] >= scores[0] {
-					rank++
-				}
-			}
-			if rank == 1 {
-				hits++
-			}
-			rr += 1 / float64(rank)
-		}
-		elapsed := time.Since(start)
-		n := float64(len(trials))
-		t.Logf("%-60s acc@1=%.3f MRR=%.3f  (%d trials × 11 docs in %s)",
-			filepath.Base(entry), hits/n, rr/n, len(trials), elapsed.Round(time.Millisecond))
-		r.Close()
-	}
 }

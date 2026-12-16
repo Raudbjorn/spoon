@@ -30,8 +30,7 @@ type Config struct {
 func (c Config) Validate() error {
 	// Negated range so NaN (which fails every comparison) is rejected too;
 	// a NaN epsilon would otherwise slip through and break json.Marshal in
-	// Fingerprint. Zero is valid: an explicit --cluster-epsilon 0 forces
-	// singleton clusters, so only negative and >=2 values are out of range.
+	// Fingerprint.
 	if !(c.Epsilon >= 0 && c.Epsilon < 2) {
 		return fmt.Errorf("epsilon %.3f out of range [0, 2)", c.Epsilon)
 	}

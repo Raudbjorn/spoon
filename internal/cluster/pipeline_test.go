@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -756,44 +758,33 @@ func TestRunPipeline_ZeroValueOptionDefaults(t *testing.T) {
 	}
 }
 
-// TestRunPipeline_ExplicitZeroEpsilon pins that an explicit --cluster-epsilon 0
-// (EpsilonSet=true) survives every defaulting layer: it must NOT be skipped as
-// invalid_config (Config.Validate now accepts 0) and must force every fork into
-// the noise pseudo-cluster (no pair of distinct embeddings is within distance 0).
-// The pre-fix behavior re-defaulted 0 → 0.55 and clustered these forks normally.
 func TestRunPipeline_ExplicitZeroEpsilon(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	// Distinct first letters → distinct stub-embedder axes → orthogonal vectors
-	// → cosine distance 1.0 > 0 → no edges at epsilon 0 → all singletons → noise.
-	forks := []EnrichedFork{
-		makePipelineFork("o/a1", 3, []string{"Alpha/x.go"}, 90),
-		makePipelineFork("o/a2", 4, []string{"Beta/y.go"}, 85),
-		makePipelineFork("o/a3", 5, []string{"Gamma/z.go"}, 80),
-	}
-	skip, err := RunPipeline(context.Background(), PipelineOptions{
-		Enabled:           true,
-		MinimumCandidates: 1,
-		TopN:              10,
-		Epsilon:           0,
-		EpsilonSet:        true,
-		MinClusterSize:    3,
-		Embedder:          pipelineStubEmbedder{},
-	}, PipelineInputs{
-		Provider:      "github",
-		UpstreamOwner: "up",
-		UpstreamRepo:  "stream",
-		Upstream:      parentDataFixture(),
-		Forks:         forks,
-	}, nil)
-	if err != nil {
-		t.Fatalf("RunPipeline: %v", err)
-	}
-	if skip != nil {
-		t.Fatalf("explicit epsilon 0 must not skip, got %+v", skip)
-	}
-	for _, fork := range forks {
-		if fork.Heat.ClusterID != "noise" {
-			t.Errorf("fork %s: ClusterID=%q, want noise under explicit epsilon 0", fork.T1.ID, fork.Heat.ClusterID)
+	// Reuse one cache location: explicit zero must not reuse the default's clusters.
+	for _, explicit := range []bool{false, true, false} {
+		forks := []EnrichedFork{
+			makePipelineFork("o/a", 3, []string{"Alpha/x.go"}, 90),
+			makePipelineFork("o/b", 3, []string{"Beta/x.go"}, 85),
+			makePipelineFork("o/c", 3, []string{"Gamma/x.go"}, 80),
+		}
+		skip, err := RunPipeline(context.Background(), PipelineOptions{
+			Enabled: true, MinimumCandidates: 1, EpsilonSet: explicit,
+			Embedder: pipelineStubEmbedder{},
+		}, PipelineInputs{
+			Provider: "github", UpstreamOwner: "up", UpstreamRepo: "stream",
+			Upstream: parentDataFixture(), Forks: forks,
+		}, nil)
+		if err != nil || skip != nil {
+			t.Fatalf("explicit zero=%v: err=%v skip=%+v", explicit, err, skip)
+		}
+		want := "c0"
+		if explicit {
+			want = "noise"
+		}
+		for _, fork := range forks {
+			if fork.Heat.ClusterID != want {
+				t.Errorf("explicit zero=%v: %s cluster=%q, want %q", explicit, fork.T1.ID, fork.Heat.ClusterID, want)
+			}
 		}
 	}
 }
@@ -877,5 +868,25 @@ func TestPipeline_CancelledContextDoesNotFallBack(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := RunPipeline(ctx, opts, inputs, &buf); err == nil && strings.Contains(buf.String(), "falling back to lexical") {
 		t.Errorf("cancelled run re-embedded lexically instead of bailing\nlog: %s", buf.String())
+	}
+}
+
+// The archive must match the SHA used to key the resulting MDG cache.
+func TestLoadOrComputeMDGRequestsPinnedArchive(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	want := errors.New("stop after resolving snapshot")
+	called := false
+	_, ok, err := loadOrComputeMDG(context.Background(), PipelineOptions{CentralityHeadSHA: "deadbeef"}, PipelineInputs{
+		Provider: "github", UpstreamOwner: "owner", UpstreamRepo: "repo",
+		ArchiveLink: func(ctx context.Context, owner, repo, ref string) (*url.URL, error) {
+			called = true
+			if owner != "owner" || repo != "repo" || ref != "deadbeef" {
+				t.Fatalf("unexpected snapshot: %s/%s@%s", owner, repo, ref)
+			}
+			return nil, want
+		},
+	}, io.Discard)
+	if !called || ok || !errors.Is(err, want) {
+		t.Fatalf("called=%v ok=%v err=%v", called, ok, err)
 	}
 }

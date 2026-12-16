@@ -1,7 +1,18 @@
+// Package github is the GitHub forge backend.
+//
+// Acquisition contract (see docs/research/2026-08-19-spoon-endpoint-networking.md):
+// REST clients pin X-GitHub-Api-Version to 2022-11-28; GraphQL does not send
+// that header. Default fork inventory is direct children. Whole-network
+// discovery is opt-in and bounded. Fork-list cache keys include API version,
+// auth mode, and a non-reversible AuthScopeID. Undocumented /network/meta,
+// /network/chunk, /network_meta, /network_data_chunk, and /networks/.../events
+// routes are rejected.
 package github
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,20 +20,24 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
-	ghAPI "github.com/cli/go-gh/v2/pkg/api"
+	gogithub "github.com/google/go-github/v90/github"
+	"github.com/shurcooL/githubv4"
+	"github.com/svnbjrn/spoon/internal/github/treecommitinfo"
 	"github.com/svnbjrn/spoon/internal/github/webdiff"
 )
 
 // requestTimeout bounds a single GitHub HTTP request end to end.
 //
-// go-gh builds &http.Client{Transport: ..., Timeout: opts.Timeout}, so leaving
-// Timeout zero means no deadline at all. A backend that completes the TCP
+// An http.Client with a zero Timeout has no deadline at all. A backend that completes the TCP
 // handshake and then never sends response headers — the characteristic failure
 // of a free datacenter proxy — otherwise blocks forever: the gateway-retry loop
 // never runs because no error is returned, and the proxy is never scored
@@ -55,6 +70,46 @@ type ClientOptions struct {
 
 type apiResource uint8
 
+// defaultHost is used for public GitHub credentials and anonymous access.
+const defaultHost = "github.com"
+
+// Host reports the repository host served by this client.
+func (c *Client) Host() string {
+	if c.rest == nil {
+		return defaultHost
+	}
+	api, err := url.Parse(c.rest.BaseURL())
+	if err != nil {
+		return ""
+	}
+	if api.Path == "/" {
+		return strings.TrimPrefix(api.Host, "api.")
+	}
+	return api.Host
+}
+
+// computeAuthScopeID returns the first 16 lowercase hex chars of SHA-256 over
+// provider, normalized host, and the sorted trimmed credential token set joined
+// by NUL bytes. Anonymous clients receive the same treatment for an empty token
+// set — the scope ID is deterministic for (provider, host, no-credentials).
+func computeAuthScopeID(provider, host string, tokens []string) string {
+	// Sort tokens so the same credential set always produces the same ID regardless
+	// of config order.
+	sorted := make([]string, len(tokens))
+	copy(sorted, tokens)
+	sort.Strings(sorted)
+	h := sha256.New()
+	h.Write([]byte(provider))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.ToLower(host)))
+	h.Write([]byte{0})
+	for _, tok := range sorted {
+		h.Write([]byte{0})
+		h.Write([]byte(strings.TrimSpace(tok)))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))[:16]
+}
+
 const (
 	resourceREST apiResource = iota
 	resourceGraphQL
@@ -67,8 +122,8 @@ type budgetState struct {
 }
 
 type backend struct {
-	Rest          *ghAPI.RESTClient
-	GraphQL       *ghAPI.GraphQLClient
+	Rest          *gogithub.Client
+	GraphQL       *githubv4.Client
 	Login         string
 	REST          budgetState
 	GraphQLBudget budgetState
@@ -90,9 +145,23 @@ type Client struct {
 	global   *limiter
 	webDiff  *webdiff.Client
 
-	rest                *ghAPI.RESTClient
-	gql                 *ghAPI.GraphQLClient
+	// treeCommitInfo is the opt-in client for GitHub's undocumented
+	// tree-commit-info endpoint (internal/github/treecommitinfo), used to
+	// resolve a fork's own last-touch commit for a path without a REST
+	// compare. Nil until EnableTreeCommitInfo is called.
+	treeCommitInfo *treecommitinfo.Client
+
+	// localBranchScan gates ScanBranchesLocal (localbranchscan.go), the
+	// git-ls-remote/fetch/merge-base alternative to the REST/GraphQL-only
+	// ScanBranches. Opt-in: shells out to a git subprocess, a real failure
+	// mode ScanBranches doesn't have.
+	localBranchScan bool
+
+	rest                *gogithub.Client
+	gql                 *githubv4.Client
 	authenticated       bool
+	tokenSource         string
+	authScopeID         string // computed once; non-reversible scope fingerprint
 	duplicateIdentities int
 
 	currentUserLogin     string
@@ -160,6 +229,16 @@ func rateForREST(rl RateLimit) float64 {
 func NewClient() (*Client, error) { return NewClientWithOptions(ClientOptions{}) }
 
 func NewClientWithOptions(opts ClientOptions) (*Client, error) {
+	lookup := githubCLIToken
+	// Unit tests must not read the developer's gh keyring. Credential tests
+	// inject a lookup into the same constructor instead.
+	if testing.Testing() {
+		lookup = nil
+	}
+	return newClientWithOptions(opts, lookup)
+}
+
+func newClientWithOptions(opts ClientOptions, lookup func(context.Context, string) string) (*Client, error) {
 	rpm := opts.RequestsPerMinute
 	if rpm == 0 {
 		rpm = defaultRPM
@@ -170,37 +249,48 @@ func NewClientWithOptions(opts ClientOptions) (*Client, error) {
 	proxies, _ := bootstrapProxyPool(context.Background(), opts.Proxy)
 	rotating := newRotatingProxyTransport(proxies)
 	c := &Client{proxies: proxies, rotating: rotating, global: newLimiterRPM(rpm, globalBurst), authenticated: len(opts.Tokens) > 0}
+	// Compute the AuthScopeID once per Client lifetime. It is deterministic
+	// for (provider, host, sorted trimmed credential token set); anonymous
+	// clients get a stable scope ID for an empty token set.
+	host, token, source := githubEnvironmentAuth()
+	tokens := append([]string(nil), opts.Tokens...)
+	if len(tokens) > 0 {
+		source = "config"
+	} else {
+		if token == "" && lookup != nil {
+			token = lookup(context.Background(), host)
+			if token != "" {
+				source = "gh"
+			}
+		}
+		if token != "" {
+			tokens = []string{token}
+		}
+	}
+	c.tokenSource = source
+	c.authScopeID = computeAuthScopeID("github", host, tokens)
 
 	if len(opts.Tokens) == 0 {
-		// Proxy routing only attaches to explicit config-token backends (and the
-		// unauthenticated fallback). go-gh's DefaultRESTClient builds its own
-		// transport, so a proxy configured without config tokens silently does
-		// nothing — warn rather than mislead.
-		if opts.Proxy.Enabled {
-			slog.Warn("github: proxy configured but no github.tokens set; proxy routing is inactive on the gh-default token path (add github.tokens to enable it)")
-		}
-		// Not ghAPI.DefaultRESTClient(): that is NewRESTClient(ClientOptions{}),
-		// which leaves Timeout zero. Passing only Timeout still triggers go-gh's
-		// option resolution (it keys off an empty Host), so host and token are
-		// read from the gh config exactly as before — this is the default path
-		// when no github.tokens are configured, so it must be bounded too.
-		defaultOpts := ghAPI.ClientOptions{Timeout: requestTimeout}
-		rest, err := ghAPI.NewRESTClient(defaultOpts)
-		if err == nil {
-			b := &backend{Rest: rest, REST: newBudget(), GraphQLBudget: newBudget()}
-			if gql, gqlErr := ghAPI.NewGraphQLClient(defaultOpts); gqlErr == nil {
-				b.GraphQL = gql
+		// Spoon OAuth tokens arrive through opts.Tokens. With no saved token,
+		// use the environment, gh login, or an anonymous REST-only backend.
+		if token != "" {
+			rest, err := newRESTClientForHost(host, token, rotating)
+			if err == nil {
+				b := &backend{Rest: rest, REST: newBudget(), GraphQLBudget: newBudget()}
+				b.GraphQL = newGraphQLClient(token, host, rotating)
+				c.authenticated = true
+				c.installBackends([]*backend{b})
+				c.initRateControls()
+				return c, nil
 			}
-			c.authenticated = true
-			c.installBackends([]*backend{b})
-			c.initRateControls()
-			return c, nil
+			slog.Debug("github: building authenticated REST client failed; falling back to anonymous", "error", err)
 		}
-		rest, err = ghAPI.NewRESTClient(ghAPI.ClientOptions{AuthToken: "x", Host: "github.com", Transport: &unauthTransport{base: rotating}, Timeout: requestTimeout})
+		rest, err := newRESTClient("", rotating)
 		if err != nil {
 			return nil, fmt.Errorf("creating unauthenticated client: %w", err)
 		}
 		c.authenticated = false
+		c.tokenSource = "none"
 		c.installBackends([]*backend{{Rest: rest, REST: newBudget(), GraphQLBudget: newBudget()}})
 		c.initRateControls()
 		return c, nil
@@ -212,15 +302,11 @@ func NewClientWithOptions(opts ClientOptions) (*Client, error) {
 		if token == "" {
 			return nil, fmt.Errorf("github token list contains an empty entry")
 		}
-		clientOpts := ghAPI.ClientOptions{AuthToken: token, Host: "github.com", Transport: rotating, Timeout: requestTimeout}
-		rest, err := ghAPI.NewRESTClient(clientOpts)
+		rest, err := newRESTClient(token, rotating)
 		if err != nil {
 			return nil, fmt.Errorf("creating GitHub REST backend: %w", err)
 		}
-		gql, err := ghAPI.NewGraphQLClient(clientOpts)
-		if err != nil {
-			return nil, fmt.Errorf("creating GitHub GraphQL backend: %w", err)
-		}
+		gql := newGraphQLClient(token, defaultHost, rotating)
 		backends = append(backends, &backend{Rest: rest, GraphQL: gql, REST: newBudget(), GraphQLBudget: newBudget()})
 	}
 	c.installBackends(backends)
@@ -275,15 +361,50 @@ func (c *Client) EnableWebDiff(cookie string) {
 	})
 }
 
-type unauthTransport struct{ base http.RoundTripper }
+// EnableLocalBranchScan turns on the git-ls-remote/fetch/merge-base branch
+// scan (see ScanBranchesLocal in localbranchscan.go) in place of the
+// REST/GraphQL-only ScanBranches when the default branch shows no work.
+func (c *Client) EnableLocalBranchScan() {
+	c.localBranchScan = true
+}
 
-func (t *unauthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Del("Authorization")
-	return t.base.RoundTrip(req)
+// EnableTreeCommitInfo turns on the explicitly undocumented, best-effort
+// lookup against GitHub's tree-commit-info endpoint (see
+// internal/github/treecommitinfo), used to resolve a fork's own last-touch
+// commit for a path without a REST compare. Unlike EnableWebDiff there is no
+// cookie: the endpoint is called anonymously.
+//
+// No shared gate is wired in: unlike webDiff, whose gate gives it a share of
+// c.global (the REST pacing pool), tree-commit-info traffic must not draw
+// from that budget at all -- it hits github.com outside the REST/GraphQL
+// surface entirely, with its own unknown limit, which is exactly why the
+// package carries its own conservative bucket and run-scoped breaker.
+func (c *Client) EnableTreeCommitInfo() {
+	c.treeCommitInfo = treecommitinfo.New(nil)
+}
+
+// TreeCommitInfo returns the tree-commit-info client, or nil when
+// EnableTreeCommitInfo was never called.
+func (c *Client) TreeCommitInfo() *treecommitinfo.Client {
+	return c.treeCommitInfo
 }
 
 func (c *Client) IsAuthenticated() bool { return c.authenticated }
+
+// AuthScopeID returns the deterministic scope fingerprint computed once per
+// Client lifetime. It is a 16-character hex string derived from SHA-256 over
+// (provider, normalized host, sorted trimmed credential token set). It is safe
+// to log and to store; it is not a secret and cannot be reversed to recover
+// any token.
+func (c *Client) AuthScopeID() string { return c.authScopeID }
+
+// AuthMode returns "authenticated" when a real token is present, "anonymous" otherwise.
+func (c *Client) AuthMode() string {
+	if c.authenticated {
+		return "authenticated"
+	}
+	return "anonymous"
+}
 
 func (c *Client) DuplicateIdentities() int { return c.duplicateIdentities }
 
@@ -369,27 +490,64 @@ func (c *Client) waitRequest(ctx context.Context, lim *limiter) error {
 }
 
 func (c *Client) doGet(ctx context.Context, path string) (*http.Response, error) {
+	return c.doGetAccept(ctx, path, "")
+}
+
+// doGetDiff is doGet's counterpart for FetchCompareDiff: identical backend
+// selection, retry, limiter wait, and rate-limit accounting, but with Accept:
+// diffAcceptHeader so GitHub returns a unified diff instead of JSON. It still
+// draws on the REST budget/limiter — GitHub bills this as one ordinary core API
+// call; only the Accept header differs, not the resource.
+func (c *Client) doGetDiff(ctx context.Context, path string) (*http.Response, error) {
+	return c.doGetAccept(ctx, path, diffAcceptHeader)
+}
+
+// restGet issues one GET through a go-github client and returns the raw
+// response, so callers keep the path-based, raw-JSON contract the rest of the
+// package is written against. go-github reports 202 Accepted as an error with
+// the payload attached; here it is an ordinary success, as the stats endpoints
+// (FetchContributors) expect.
+func restGet(ctx context.Context, rc *gogithub.Client, path, accept string) (*http.Response, error) {
+	req, err := rc.NewRequest(ctx, http.MethodGet, path, nil, restRequestOptions(accept)...)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := rc.BareDo(req)
+	if err != nil {
+		var accepted *gogithub.AcceptedError
+		if errors.As(err, &accepted) && resp != nil && resp.Response != nil {
+			resp.Response.Body = io.NopCloser(bytes.NewReader(accepted.Raw))
+			return resp.Response, nil
+		}
+		return nil, err
+	}
+	return resp.Response, nil
+}
+
+// doGetAccept is the shared implementation of doGet and doGetDiff. The backend
+// is selected inside doWithRetry's closure so a retry after a rate-limit sleep
+// can land on a different backend, not silently reuse the one just disabled.
+func (c *Client) doGetAccept(ctx context.Context, path, accept string) (*http.Response, error) {
 	c.ensurePool()
 	var (
 		resp *http.Response
 		b    *backend
 	)
-	// Select the identity inside the closure. doWithRetry calls fn again after
-	// a rate-limit sleep, and that retry has to land on a different identity
-	// than the one it just disabled — otherwise a spent token absorbs the retry
-	// and healthy tokens are never tried, which is the only path multi-token
-	// dispatch exists for.
 	err := c.doWithRetry(ctx, func() error {
 		var berr error
 		if b, berr = c.pool.nextBackend(time.Now()); berr != nil {
 			return berr
+		}
+		rc := b.Rest
+		if rc == nil {
+			return fmt.Errorf("github: no REST client configured for this backend/request")
 		}
 		var requestErr error
 		for attempt := range 3 {
 			if err := c.waitRequest(ctx, b.REST.Limiter); err != nil {
 				return err
 			}
-			resp, requestErr = b.Rest.RequestWithContext(ctx, http.MethodGet, path, nil)
+			resp, requestErr = restGet(ctx, rc, path, accept)
 			if requestErr == nil || !isGatewayOrTransportError(requestErr) || attempt == 2 {
 				break
 			}
@@ -444,20 +602,64 @@ func (c *Client) GetRaw(ctx context.Context, path string) (*http.Response, error
 }
 
 func (c *Client) GetPaginated(ctx context.Context, path string, onPage func(json.RawMessage) error) error {
-	for path != "" {
+	_, err := c.getPaginated(ctx, path, 0, onPage)
+	return err
+}
+
+// getPaginated walks rel="next" links like GetPaginated but, when
+// maxPages > 0, stops after that many pages without requesting the
+// next one. truncated reports whether a next link was still on offer
+// at the stop, so a caller can tell "exactly maxPages of results" from
+// "more results existed". maxPages <= 0 means unbounded.
+func (c *Client) getPaginated(ctx context.Context, path string, maxPages int, onPage func(json.RawMessage) error) (truncated bool, err error) {
+	c.ensurePool()
+	for pages := 1; path != ""; pages++ {
+		if pages > 1 {
+			// The next link is response-controlled. A client attaches its token
+			// to every request it sends, so an off-host link would leak it.
+			if err := c.requireAPIOrigin(path); err != nil {
+				return false, err
+			}
+		}
 		resp, err := c.doGet(ctx, path)
 		if err != nil {
-			return err
+			return false, err
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
-			return fmt.Errorf("reading response: %w", readErr)
+			return false, fmt.Errorf("reading response: %w", readErr)
 		}
 		if err := onPage(body); err != nil {
-			return err
+			return false, err
 		}
 		path = nextPageURL(resp.Header.Get("Link"))
+		if maxPages > 0 && pages >= maxPages {
+			return path != "", nil
+		}
+	}
+	return false, nil
+}
+
+// requireAPIOrigin rejects an absolute pagination URL that is not on the
+// configured REST API origin. Relative references are resolved against it.
+func (c *Client) requireAPIOrigin(next string) error {
+	u, err := url.Parse(next)
+	if err != nil {
+		return fmt.Errorf("invalid pagination link: %w", err)
+	}
+	if !u.IsAbs() && u.Host == "" {
+		return nil
+	}
+	var base *url.URL
+	if c.rest != nil {
+		base, _ = url.Parse(c.rest.BaseURL())
+	}
+	if base == nil || base.Host == "" {
+		return fmt.Errorf("refusing pagination link %q: no API origin configured", u.Host)
+	}
+	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) {
+		return fmt.Errorf("refusing pagination link to %s://%s: not the API origin %s://%s", u.Scheme, u.Host, base.Scheme, base.Host)
 	}
 	return nil
 }
@@ -505,7 +707,7 @@ type gqlRateLimitCarrier interface {
 	graphqlRateLimit() *gqlRateLimit
 }
 
-func (c *Client) doGraphQL(ctx context.Context, query string, variables map[string]interface{}, out interface{}) error {
+func (c *Client) doGraphQL(ctx context.Context, query interface{}, variables map[string]interface{}, out interface{}) error {
 	c.ensurePool()
 	var b *backend
 	// Wrapped in doWithRetry for the same reason as doGet, and selecting inside
@@ -523,14 +725,18 @@ func (c *Client) doGraphQL(ctx context.Context, query string, variables map[stri
 		if err := c.waitRequest(ctx, b.GraphQLBudget.Limiter); err != nil {
 			return err
 		}
-		if err := b.GraphQL.DoWithContext(ctx, query, variables, out); err != nil {
+		if err := queryGraphQL(ctx, b.GraphQL, query, variables, out); err != nil {
 			if rl := detectRateLimitFromHTTPError(err); rl != nil {
 				c.pool.disableUntil(b, rl.ResetAt, false)
 				return rl
 			}
 			if statusCode(err) == http.StatusUnauthorized {
 				c.pool.disableUntil(b, time.Time{}, true)
-			} else if !isGatewayOrTransportError(err) {
+			} else if !isGatewayOrTransportError(err) && !isGraphQLResponseError(err) {
+				// A GraphQL-level error rides on an HTTP 200: the backend
+				// answered correctly and the query was at fault. Counting it
+				// against the token would, after five partial-result queries,
+				// trip the 70% failure ratio and disable a healthy identity.
 				c.pool.reportFailure(b)
 			}
 			return err
@@ -578,11 +784,8 @@ func (c *Client) sleep() func(context.Context, time.Duration) error {
 }
 
 func statusCode(err error) int {
-	var httpErr *ghAPI.HTTPError
-	if errors.As(err, &httpErr) {
-		return httpErr.StatusCode
-	}
-	return 0
+	status, _, _ := httpFailure(err)
+	return status
 }
 
 func isGatewayOrTransportError(err error) bool {

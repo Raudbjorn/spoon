@@ -2,6 +2,8 @@ package threads
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -135,6 +137,7 @@ func TestHelpKeyToggles(t *testing.T) {
 
 func TestViewIncludesStatusHeader(t *testing.T) {
 	m := New(nil, "owner", "repo", 42, false)
+	m.width, m.height = 120, 30
 	m.prStatus = gh.PullRequestStatus{
 		Title:            "Test",
 		MergeStateStatus: "CLEAN",
@@ -154,6 +157,7 @@ func TestViewIncludesStatusHeader(t *testing.T) {
 
 func TestViewSurfacesOutdated(t *testing.T) {
 	m := New(nil, "owner", "repo", 1, false)
+	m.width, m.height = 120, 30
 	m.prStatus = gh.PullRequestStatus{
 		Title:             "Test",
 		UnresolvedThreads: 2,
@@ -183,6 +187,7 @@ func TestViewSurfacesOutdated(t *testing.T) {
 
 func TestViewRendersCodeContextBlock(t *testing.T) {
 	m := New(nil, "owner", "repo", 1, false)
+	m.width, m.height = 120, 30
 	m.threads = []gh.ReviewThread{
 		{ID: "PRRT_1", Path: "foo.go", Line: 5, IsResolved: false, IsOutdated: false,
 			Comments: []gh.ThreadComment{{Author: "alice", AuthorType: "User", Body: "fix this"}}},
@@ -216,6 +221,7 @@ func TestViewRendersCodeContextBlock(t *testing.T) {
 
 func TestViewRendersOutdatedCodeContext(t *testing.T) {
 	m := New(nil, "owner", "repo", 1, false)
+	m.width, m.height = 120, 30
 	m.threads = []gh.ReviewThread{
 		{ID: "PRRT_1", Path: "foo.go", Line: 5, IsOutdated: true,
 			Comments: []gh.ThreadComment{{Author: "alice", AuthorType: "User", Body: "fix this"}}},
@@ -236,6 +242,7 @@ func TestViewRendersOutdatedCodeContext(t *testing.T) {
 
 func TestViewSurfacesActiveThread(t *testing.T) {
 	m := New(nil, "owner", "repo", 1, false)
+	m.width, m.height = 120, 30
 	m.threads = []gh.ReviewThread{
 		{ID: "a", Path: "foo.go", Line: 1, IsResolved: false, IsOutdated: false,
 			Comments: []gh.ThreadComment{{Author: "alice", AuthorType: "User", Body: "x"}}},
@@ -317,5 +324,40 @@ func TestCounterPropose_nonEmptyContent_postsWrappedReply(t *testing.T) {
 	}
 	if !strings.Contains(m.status, "COMMENT_99") {
 		t.Errorf("status should mention posted comment ID, got %q", m.status)
+	}
+}
+
+func TestApplySuggestionUsesSelectedCheckout(t *testing.T) {
+	workspace := t.TempDir()
+	selected := filepath.Join(workspace, "checkout")
+	if err := os.Mkdir(selected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{workspace, selected} {
+		if err := os.WriteFile(filepath.Join(dir, "same.txt"), []byte("first\nmiddle\nlast\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(workspace)
+	model := New(nil, "acme", "project", 42, false)
+	model.RepoRoot = selected
+	model.prStatus.HeadSHA = "remote-head"
+	model.threads = []gh.ReviewThread{
+		{ID: "first-thread", Path: "same.txt", Line: 1},
+		{ID: "last-thread", Path: "same.txt", Line: 3},
+	}
+	// A loaded PR head must not prevent a second local edit after the first.
+	for i, body := range []string{"changed first", "changed last"} {
+		model.cursor = i
+		msg := model.applySuggestionCmd(threadsops_pkg.Suggestion{CommentID: "comment", Body: body})().(mutationDoneMsg)
+		if msg.err != nil {
+			t.Fatalf("suggestion %d: %v", i, msg.err)
+		}
+	}
+	for dir, want := range map[string]string{workspace: "first\nmiddle\nlast\n", selected: "changed first\nmiddle\nchanged last\n"} {
+		got, err := os.ReadFile(filepath.Join(dir, "same.txt"))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q want %q: %v", dir, got, want, err)
+		}
 	}
 }
