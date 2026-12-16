@@ -201,3 +201,20 @@ func TestRunSetup_loadsConfigAsDefaults(t *testing.T) {
 		t.Errorf("config provider not used as default:\n%s", stdout.String())
 	}
 }
+
+func TestSetupHelpAdvertisesSupportedBackend(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := runSetupWith(context.Background(), []string{"--help"}, strings.NewReader(""), false, &out, &errOut); code != 0 {
+		t.Fatalf("help exited %d: %s", code, errOut.String())
+	}
+	for line := range strings.Lines(out.String()) {
+		if !strings.Contains(line, "--embedder-backend") {
+			continue
+		}
+		if !strings.Contains(line, "fastembed") || strings.Contains(line, "openvino") || strings.Contains(line, "builtin") {
+			t.Fatalf("backend help disagrees with setup validation: %s", line)
+		}
+		return
+	}
+	t.Fatal("missing --embedder-backend in setup help")
+}
