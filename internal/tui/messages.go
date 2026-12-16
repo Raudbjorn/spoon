@@ -20,6 +20,7 @@ type authReadyMsg struct {
 // sweep. counts maps fork ID to the number of branches ahead of upstream; a
 // fork absent from the map stayed unknown.
 type branchDivergenceMsg struct {
+	ctx    context.Context
 	counts map[string]int
 	// fingerprints maps fork ID to its divergent-branch identity; forks sharing
 	// one carry identical work.

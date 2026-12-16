@@ -213,19 +213,25 @@ func TestFinishT2_DiffFallbackRecoversTruncatedFiles(t *testing.T) {
 			path, path, path)
 	}
 
+	var p *GHProvider
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Accept") == diffAcceptHeader {
+			if !strings.Contains(r.URL.Path, "/compare/main...") {
+				t.Errorf("diff used a different baseline: %s", r.URL.Path)
+			}
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte(diffBuilder.String()))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		// A refresh can change the baseline between the JSON and fallback requests.
+		p.SetCompareBaseline("second", "repo", "dev")
 		_ = json.NewEncoder(w).Encode(jsonResp)
 	}))
 	defer srv.Close()
 
 	c := newDiffTestClient(t, srv)
-	p := NewGHProvider(c, AuthStatus{})
+	p = NewGHProvider(c, AuthStatus{})
 	p.SetCompareBaseline("up", "stream", "main")
 
 	fork := forge.T1Data{ID: "forkowner/repo", Owner: "forkowner", Name: "repo", DefaultBranch: "main"}

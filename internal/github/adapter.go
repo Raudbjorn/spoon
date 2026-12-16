@@ -105,11 +105,7 @@ func (p *GHProvider) DivergentBranchCounts(ctx context.Context, forks []forge.T1
 		}
 		targets = append(targets, ForkTarget{ID: f.ID, Owner: f.Owner, Name: f.Name})
 	}
-	p.mu.RLock()
-	sourceOwner := p.sourceOwner
-	sourceRepo := p.sourceRepo
-	sourceDefaultBranch := p.sourceDefaultBranch
-	p.mu.RUnlock()
+	sourceOwner, sourceRepo, sourceDefaultBranch := p.compareBaseline()
 	if len(targets) == 0 {
 		return map[string]int{}, map[string]string{}, nil, nil
 	}
@@ -134,11 +130,7 @@ func (p *GHProvider) BatchCompare(ctx context.Context, forks []forge.T1Data, cac
 	if !p.client.HasGraphQL() {
 		return nil, forge.BatchStats{}, forge.ErrBatchCompareUnavailable
 	}
-	p.mu.RLock()
-	sourceOwner := p.sourceOwner
-	sourceRepo := p.sourceRepo
-	sourceDefaultBranch := p.sourceDefaultBranch
-	p.mu.RUnlock()
+	sourceOwner, sourceRepo, sourceDefaultBranch := p.compareBaseline()
 
 	targets := make([]BatchTarget, 0, len(forks))
 	for _, f := range forks {
@@ -204,7 +196,8 @@ func (p *GHProvider) MergeCommitHistory(ctx context.Context, forks []forge.T1Dat
 	if len(targets) == 0 {
 		return map[string][]int{}, nil, nil
 	}
-	hist, err := p.client.FetchMergeCommitHistory(ctx, p.sourceOwner, p.sourceRepo, p.sourceDefaultBranch, targets)
+	owner, repo, branch := p.compareBaseline()
+	hist, err := p.client.FetchMergeCommitHistory(ctx, owner, repo, branch, targets)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -219,11 +212,7 @@ var _ forge.LinearHistoryProvider = (*GHProvider)(nil)
 // commits landed there since. See DivergentBranchCounts for why the baseline
 // is read under p.mu rather than taken from a field directly.
 func (p *GHProvider) PathLastTouch(ctx context.Context, paths []string) (map[string]forge.PathLastTouch, error) {
-	p.mu.RLock()
-	sourceOwner := p.sourceOwner
-	sourceRepo := p.sourceRepo
-	sourceDefaultBranch := p.sourceDefaultBranch
-	p.mu.RUnlock()
+	sourceOwner, sourceRepo, sourceDefaultBranch := p.compareBaseline()
 	return p.client.FetchPathLastTouch(ctx, sourceOwner, sourceRepo, sourceDefaultBranch, paths)
 }
 
@@ -257,6 +246,12 @@ func forgeLastTouchOutcome(o treecommitinfo.Outcome) forge.LastTouchOutcome {
 }
 
 var _ forge.LastTouchProvider = (*GHProvider)(nil)
+
+func (p *GHProvider) compareBaseline() (owner, repo, branch string) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.sourceOwner, p.sourceRepo, p.sourceDefaultBranch
+}
 
 // SetCompareBaseline implements forge.CompareBaselineSetter. Parent() calls it
 // on the live path; a caller that serves the fork list from a local cache must
@@ -460,11 +455,7 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 	// which 404s for every fork and — because a 404 is not a run-ending error —
 	// used to surface as a fork list where everything is 0 ahead / 0 behind.
 	// Fail loudly instead; the gitea provider already guards this the same way.
-	p.mu.RLock()
-	sourceOwner := p.sourceOwner
-	sourceRepo := p.sourceRepo
-	sourceDefaultBranch := p.sourceDefaultBranch
-	p.mu.RUnlock()
+	sourceOwner, sourceRepo, sourceDefaultBranch := p.compareBaseline()
 	if sourceOwner == "" || sourceRepo == "" {
 		return forge.T2Data{}, fmt.Errorf("compare %s@%s: upstream not resolved (Parent not called)", fork.ID, branch)
 	}
@@ -498,7 +489,7 @@ func (p *GHProvider) Compare(ctx context.Context, fork forge.T1Data, branch stri
 		return forge.T2Data{}, fmt.Errorf("compare %s@%s: %w", fork.ID, branch, err)
 	}
 
-	return p.finishT2(ctx, sourceOwner, sourceRepo, scan, fork), nil
+	return p.finishT2(ctx, sourceOwner, sourceRepo, parentBranch, scan, fork), nil
 }
 
 // CompareResolved implements forge.ResolvedCompareProvider. The branch to
@@ -514,11 +505,7 @@ func (p *GHProvider) CompareResolved(ctx context.Context, fork forge.T1Data, sel
 	// Same baseline guard as Compare: without it the compare path degrades to
 	// "repos///compare/HEAD...", which 404s and would otherwise launder into
 	// a false "0 ahead, 0 behind" result.
-	p.mu.RLock()
-	sourceOwner := p.sourceOwner
-	sourceRepo := p.sourceRepo
-	sourceDefaultBranch := p.sourceDefaultBranch
-	p.mu.RUnlock()
+	sourceOwner, sourceRepo, sourceDefaultBranch := p.compareBaseline()
 	if sourceOwner == "" || sourceRepo == "" {
 		return forge.T2Data{}, fmt.Errorf("compare resolved %s@%s: upstream not resolved (Parent not called)", fork.ID, sel.Branch)
 	}
@@ -540,7 +527,7 @@ func (p *GHProvider) CompareResolved(ctx context.Context, fork forge.T1Data, sel
 		UpstreamedPR: sel.UpstreamedPR,
 	}
 
-	return p.finishT2(ctx, sourceOwner, sourceRepo, scan, fork), nil
+	return p.finishT2(ctx, sourceOwner, sourceRepo, parentBranch, scan, fork), nil
 }
 
 var _ forge.ResolvedCompareProvider = (*GHProvider)(nil)
@@ -551,12 +538,12 @@ var _ forge.ResolvedCompareProvider = (*GHProvider)(nil)
 // upstreamed flags carried by scan. Compare (full branch scan) and
 // CompareResolved (single pre-selected branch) differ only in how scan is
 // produced; from here on they finish identically.
-func (p *GHProvider) finishT2(ctx context.Context, sourceOwner, sourceRepo string, scan BranchScan, fork forge.T1Data) forge.T2Data {
+func (p *GHProvider) finishT2(ctx context.Context, sourceOwner, sourceRepo, parentBranch string, scan BranchScan, fork forge.T1Data) forge.T2Data {
 	t2 := compareToT2(scan.Compare)
 	t2.ComparedBranch = scan.Branch
 
 	if t2.FilesTruncated {
-		p.fillTruncatedFiles(ctx, sourceOwner, sourceRepo, scan, fork, &t2)
+		p.fillTruncatedFiles(ctx, sourceOwner, sourceRepo, parentBranch, scan, fork, &t2)
 	}
 
 	if p.client.webDiff != nil {
@@ -662,22 +649,11 @@ func applyWebDiffPatches(t2 *forge.T2Data, patches map[string]string, truncated 
 // runs afterward and can top up any file — from the original 300 or from the
 // newly recovered ones — that still lacks a patch (binary files, oversize
 // patches).
-func (p *GHProvider) fillTruncatedFiles(ctx context.Context, sourceOwner, sourceRepo string, scan BranchScan, fork forge.T1Data, t2 *forge.T2Data) {
+func (p *GHProvider) fillTruncatedFiles(ctx context.Context, sourceOwner, sourceRepo, parentBranch string, scan BranchScan, fork forge.T1Data, t2 *forge.T2Data) {
 	forkBranch := scan.Branch
 	if forkBranch == "" {
 		forkBranch = fork.DefaultBranch
 	}
-	// The same baseline compareToT2/Compare/CompareResolved already used —
-	// re-read here rather than threaded through BranchScan because both
-	// callers derive it identically from p.sourceDefaultBranch and this is
-	// the only place downstream of them that needs it a second time.
-	p.mu.RLock()
-	parentBranch := p.sourceDefaultBranch
-	p.mu.RUnlock()
-	if parentBranch == "" {
-		parentBranch = "HEAD"
-	}
-
 	files, complete, err := p.client.FetchCompareDiff(ctx, sourceOwner, sourceRepo, parentBranch, fork.Owner, forkBranch)
 	switch {
 	case err == nil && complete && len(files) >= len(t2.Diffs):

@@ -33,7 +33,7 @@ func TestFinishT2WebDiffSkipsUnverifiedHead(t *testing.T) {
 				TotalCommits: tc.total,
 				Files:        []FileChange{{Filename: "a.go", Additions: 1}},
 			}}
-			t2 := p.finishT2(ctx, "o", "r", scan, forge.T1Data{})
+			t2 := p.finishT2(ctx, "o", "r", "main", scan, forge.T1Data{})
 			if tc.total == 1 {
 				if t2.PatchSkipReason != context.Canceled.Error() {
 					t.Fatalf("verified head did not reach the fetcher: %q", t2.PatchSkipReason)

@@ -201,6 +201,8 @@ type Model struct {
 	enrichTotal  int
 	enrichCtx    context.Context
 	enrichCancel context.CancelFunc
+	sweepCtx     context.Context
+	sweepCancel  context.CancelFunc
 
 	// tierCeiling is the user's maximum enrichment tier, cycled by `c`.
 	// It is a pointer to an atomic rather than a plain int because
@@ -563,6 +565,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					continue
 				}
 				m.invalidateRelated(i, msg.t2)
+				m.persistCompare(i, nil)
 				m.assignDuplicateGroups()
 				m.sortKeepingSelection()
 				break
@@ -790,6 +793,9 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 		if next != nil && m.parent != nil {
 			restoreCompareBaseline(m.provider, m.parent, m.parent.FullName)
 		}
+		if msg.Report != nil {
+			m.invalidateDisprovenRows(msg.Report.Related)
+		}
 		m.errMsg = fmt.Sprintf("Error fetching forks: %s", msg.err)
 		// The footer renders errMsg only while errMsgTime is within five
 		// seconds, so leaving the timestamp zero -- as this branch did, unlike
@@ -865,6 +871,37 @@ func (m *Model) handleForksFetched(msg forksFetchedMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+// A fatal native listing can still disprove a relationship. fetchForks
+// already invalidated the store. Retire only matching, older evidence here.
+func (m *Model) invalidateDisprovenRows(outcomes []forge.RelatedRepoOutcome) {
+	changed := false
+	for _, outcome := range outcomes {
+		if outcome.Status != "unrelated" || outcome.ObservedAt.IsZero() {
+			continue
+		}
+		for i := range m.forks {
+			f := &m.forks[i]
+			if !f.Fork.IsRelated() || f.RelationshipInvalidated || !strings.EqualFold(f.Fork.ID, outcome.Repository) {
+				continue
+			}
+			proof := f.Fork.Relationship
+			at := proof.ObservedAt
+			if at.IsZero() {
+				at = proof.VerifiedAt
+			}
+			if !at.After(outcome.ObservedAt) {
+				m.invalidateRelated(i, forge.T2Data{UnavailableReason: outcome.Reason, RelationshipCheckedAt: outcome.ObservedAt})
+				changed = true
+			}
+			break
+		}
+	}
+	if changed {
+		m.assignDuplicateGroups()
+		m.sortKeepingSelection()
+	}
+}
+
 func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
 	m.discardClusters()
 	f := &m.forks[i]
@@ -877,7 +914,6 @@ func (m *Model) invalidateRelated(i int, t2 forge.T2Data) {
 	f.Heat = heat.HeatResult{} // Drop prior cluster fields and bonuses before rescoring.
 	m.recomputeT2Score(i)
 	m.acquisition.MarkRelatedChanged(f.Fork.ID, t2.UnavailableReason, t2.RelationshipCheckedAt)
-	m.persistCompare(i, nil)
 }
 
 func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
@@ -955,6 +991,7 @@ func (m *Model) processPendingUpdates() (tea.Model, tea.Cmd) {
 					m.forks[i].ComparisonUnavailable = t2.UnavailableReason
 					if t2.RelationshipInvalidated {
 						m.invalidateRelated(i, t2)
+						m.persistCompare(i, nil)
 						sortDirty = true
 					} else if m.forks[i].Fork.IsRelated() {
 						m.persistCompare(i, nil)
@@ -1683,7 +1720,7 @@ func (m *Model) fetchForks() tea.Cmd {
 		// showing zero forks. Surface it instead — but only when nothing came
 		// through, so partial results from per-fork failures are still kept.
 		if len(forks) == 0 && streamErr != nil {
-			return forksFetchedMsg{err: streamErr}
+			return forksFetchedMsg{err: streamErr, Report: report}
 		}
 
 		// Report-only message (e.g. zero-fork repo with acquisition metadata).
@@ -1940,6 +1977,10 @@ func (m *Model) startEnrichment() tea.Cmd {
 }
 
 func (m *Model) cancelEnrichment() {
+	if m.sweepCancel != nil {
+		m.sweepCancel()
+		m.sweepCtx, m.sweepCancel = nil, nil
+	}
 	for i := range m.forks {
 		m.forks[i].Enriching = false
 	}

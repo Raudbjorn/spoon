@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -236,5 +237,67 @@ func TestRefreshInstallsParentWithMatchingRows(t *testing.T) {
 	defer m.cancelEnrichment()
 	if m.parent.DefaultBranch != "next" || len(m.forks) != 1 || m.forks[0].Fork.ID != "fresh/tool" || provider.branch != "dev" {
 		t.Fatal("successful refresh did not install the replacement list and parent together")
+	}
+}
+
+type refreshSweepForge struct{ restoreFakeForge }
+
+func (*refreshSweepForge) DivergentBranchCounts(context.Context, []forge.T1Data) (map[string]int, map[string]string, []string, error) {
+	return map[string]int{"alice/tool": 2}, nil, nil, nil
+}
+
+func (*refreshSweepForge) MergeCommitHistory(context.Context, []forge.T1Data) (map[string][]int, []string, error) {
+	return map[string][]int{"alice/tool": {1, 2}}, nil, nil
+}
+
+func TestRefreshDiscardsOldSweeps(t *testing.T) {
+	m := refreshModel(t)
+	m.provider = &refreshSweepForge{}
+	defer m.cancelEnrichment()
+	branches, history := m.startBranchDivergenceSweep(), m.startLinearHistorySweep()
+	m.doRefresh()
+	m.handleBranchDivergence(branches().(branchDivergenceMsg))
+	m.handleLinearHistory(history().(linearHistoryMsg))
+	if m.forks[0].Fork.DivergentBranches != nil || m.forks[0].Fork.LinearHistory != nil {
+		t.Error("a cancelled sweep changed the retained rows")
+	}
+	m.handleForksFetched(forksFetchedMsg{forks: []forge.T1Data{{ID: "alice/tool", PushedAt: time.Now()}}})
+	m.handleBranchDivergence(branches().(branchDivergenceMsg))
+	m.handleLinearHistory(history().(linearHistoryMsg))
+	if m.forks[0].Fork.DivergentBranches != nil || m.forks[0].Fork.LinearHistory != nil {
+		t.Fatal("a cancelled sweep changed the replacement list")
+	}
+	m.handleBranchDivergence(m.startBranchDivergenceSweep()().(branchDivergenceMsg))
+	m.handleLinearHistory(m.startLinearHistorySweep()().(linearHistoryMsg))
+	if m.forks[0].Fork.DivergentBranches == nil || m.forks[0].Fork.LinearHistory == nil {
+		t.Fatal("new list did not accept its own sweeps")
+	}
+}
+
+func TestFailedRefreshHonorsOnlyNewNegativeEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		status   string
+		observed time.Time
+		invalid  bool
+	}{
+		{"unrelated", now, true},
+		{"unrelated", now.Add(-2 * time.Hour), false},
+		{"unverified", now, false},
+	} {
+		m := refreshModel(t)
+		proof := &forge.RelationshipEvidence{Kind: "shared_ancestry", VerifiedAt: now.Add(-time.Hour)}
+		m.forks[0].Fork.Relationship = proof
+		m.forks[0].Enriched = true
+		m.forks[0].T2 = &forge.T2Data{Performed: true, AheadCount: 2}
+		m.acquisition = &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "alice/tool", Status: "verified"}}}
+		m.doRefresh()
+		report := &forge.AcquisitionReport{Related: []forge.RelatedRepoOutcome{{Repository: "Alice/Tool", Status: tc.status, ObservedAt: tc.observed, Reason: "no common ancestor"}}}
+		m.handleForksFetched(forksFetchedMsg{Report: report, err: errors.New("failed native listing")})
+		m.restoreCursorByID("alice/tool")
+		row := BuildExportFork(m.parent, m.auth, m.forks[m.cursor])
+		if row.RelationshipInvalidated != tc.invalid || row.Enriched == tc.invalid || (row.Divergence == nil) != tc.invalid || (m.acquisition.Related[0].Status == "changed") != tc.invalid {
+			t.Fatalf("status %s, observed %v: inconsistent retained evidence", tc.status, tc.observed)
+		}
 	}
 }
