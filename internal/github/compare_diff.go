@@ -64,6 +64,30 @@ func (c *Client) FetchCompareDiff(ctx context.Context, parentOwner, parentRepo, 
 	return files, true, nil
 }
 
+// FetchCompareDiffRefs uses recorded immutable commit identities instead of
+// mutable branch names, so recovery cannot silently describe a later fork tip.
+func (c *Client) FetchCompareDiffRefs(ctx context.Context, parentOwner, parentRepo, baseSHA, forkOwner, headSHA string) ([]forge.FileDiff, bool, error) {
+	path := comparePath(parentOwner, parentRepo, baseSHA, forkOwner, headSHA)
+	resp, err := c.doGetDiff(ctx, path)
+	if err != nil {
+		if isNotFound(err) || isNotAcceptable(err) || isUnprocessableEntity(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("fetching compare diff: %w", err)
+	}
+	defer resp.Body.Close()
+	counted := &countingReader{r: io.LimitReader(resp.Body, maxDiffBytes+1)}
+	files, parseErr := unidiff.Parse(counted, maxPatchBytes)
+	if counted.n > maxDiffBytes {
+		return nil, false, fmt.Errorf("compare diff exceeds %d byte cap", maxDiffBytes)
+	}
+	if parseErr != nil {
+		return nil, false, fmt.Errorf("parsing compare diff: %w", parseErr)
+	}
+	return files, true, nil
+}
+
+// countingReader tracks bytes read through it so a caller wrapping the
 // countingReader tracks bytes read through it so a caller wrapping the
 // underlying stream in io.LimitReader can tell, after the fact, whether the
 // limit actually truncated it (Read returns io.EOF at the limit either way,

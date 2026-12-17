@@ -147,6 +147,10 @@ type Options struct {
 	// count against the cap.
 	OwnerProfileCap int
 
+	// SkipSocial omits contributor and owner-profile calls. The atlas view
+	// does not use them. --enrich=social turns this off.
+	SkipSocial bool
+
 	// OwnerCacheTTL overrides the owner-profile on-disk cache TTL.
 	// 0 disables cache reads (always fetch live). Set to a negative
 	// value to force a fresh fetch (the test/refresh path). The CLI
@@ -651,6 +655,9 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		if tier == 0 {
 			tier = 3
 		}
+		if opts.SkipSocial && tier > 2 {
+			tier = 2
+		}
 
 		auth, _ := provider.Auth(ctx)
 		cachedT2 := make(map[string]*forge.T2Data)
@@ -812,6 +819,23 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 		var wg sync.WaitGroup
 		var budgetSkipped atomic.Int64
 		var ownerProfileCalls atomic.Int64
+		type tipFlight struct {
+			once sync.Once
+			t2   *forge.T2Data
+			err  error
+		}
+		var tipMu sync.Mutex
+		tipFlights := map[string]*tipFlight{}
+		flight := func(tip string) *tipFlight {
+			tipMu.Lock()
+			defer tipMu.Unlock()
+			f := tipFlights[tip]
+			if f == nil {
+				f = &tipFlight{}
+				tipFlights[tip] = f
+			}
+			return f
+		}
 		// Compare-source tally for Options.CompareReport; written from
 		// workers, so atomic rather than mutex-guarded like `collected`.
 		var compareCached atomic.Int64
@@ -862,7 +886,7 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 					// Fork.OwnerProfile == nil (no penalty). The live fetch is
 					// gated on the same headroom floor as compare/contributors;
 					// the cap is the hard bound, headroom is the courtesy floor.
-					if s.fork.Owner != "" {
+					if s.fork.Owner != "" && !opts.SkipSocial {
 						ownerCap := opts.OwnerProfileCap
 						if ownerCap <= 0 {
 							ownerCap = ownerProfileDefaultCap
@@ -989,7 +1013,32 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 						}
 					}
 					if tier >= 2 && enrich && r.T2 == nil {
-						t2, terr := compareFork(ctx, provider, s.fork, sel, logger)
+						var t2 forge.T2Data
+						var terr error
+						if sameComparedTip(s.fork.DefaultTipSHA, sel) {
+							f := flight(sel.TipSHA)
+							f.once.Do(func() {
+								got, err := compareFork(ctx, provider, s.fork, sel, logger)
+								if err != nil {
+									f.err = err
+									return
+								}
+								t2 = got
+								if got.Performed {
+									f.t2 = &got
+								}
+							})
+							terr = f.err
+							if f.t2 != nil {
+								t2 = *f.t2
+							} else if terr == nil && !t2.Performed {
+								// An unperformed comparison is not shareable.
+								// Retry for this fork rather than caching failure.
+								t2, terr = compareFork(ctx, provider, s.fork, sel, logger)
+							}
+						} else {
+							t2, terr = compareFork(ctx, provider, s.fork, sel, logger)
+						}
 						if terr != nil {
 							var rl *gh.RateLimitError
 							if errors.As(terr, &rl) {

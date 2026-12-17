@@ -25,6 +25,8 @@ type Reference struct {
 	Hunk         int    `json:"hunk"`
 	OldStart     int    `json:"oldStart"`
 	NewStart     int    `json:"newStart"`
+	OldLines     int    `json:"oldLines,omitempty"`
+	NewLines     int    `json:"newLines,omitempty"`
 	Anchor       string `json:"anchor,omitempty"`
 	Classification
 	Weight   int      `json:"weight,omitempty"`
@@ -40,6 +42,14 @@ type Gap struct {
 	Path         string `json:"path,omitempty"`
 	Reason       string `json:"reason"`
 	SkippedFiles int    `json:"skippedFiles,omitempty"`
+	SourceFork   string `json:"source_fork,omitempty"`
+	HeadSHA      string `json:"head_sha,omitempty"`
+	Stage        string `json:"stage,omitempty"`
+	Additions    int    `json:"additions,omitempty"`
+	Deletions    int    `json:"deletions,omitempty"`
+	PatchBytes   int    `json:"patch_bytes,omitempty"`
+	HunkCount    int    `json:"hunk_count,omitempty"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 type Result struct {
@@ -56,7 +66,7 @@ type node struct {
 var identifier = regexp.MustCompile(`[A-Za-z_][A-Za-z_0-9]{5,}`)
 
 func describe(f forge.FileDiff, index int, h unidiff.Hunk) node {
-	r := Reference{Path: f.Path, PreviousPath: f.PreviousPath, Hunk: index + 1, OldStart: h.OldStart, NewStart: h.NewStart, Classification: ClassifyHunk(f.Path, h)}
+	r := Reference{Path: f.Path, PreviousPath: f.PreviousPath, Hunk: index + 1, OldStart: h.OldStart, NewStart: h.NewStart, OldLines: h.OldCount, NewLines: h.NewCount, Classification: ClassifyHunk(f.Path, h)}
 	if f.Status != "added" {
 		r.Anchor = unidiff.AnchorFor(h)
 	}

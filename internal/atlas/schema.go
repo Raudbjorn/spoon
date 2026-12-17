@@ -97,6 +97,8 @@ type FileSpan struct {
 	Path      string `json:"path"`
 	BaseStart *int   `json:"base_start,omitempty"`
 	BaseEnd   *int   `json:"base_end,omitempty"`
+	HeadStart *int   `json:"head_start,omitempty"`
+	HeadEnd   *int   `json:"head_end,omitempty"`
 }
 
 // Anchor is a Git hunk header unless Kind is a symbol kind. A header is not a symbol.
@@ -125,6 +127,7 @@ type ChangeUnit struct {
 	FileOps           []FileOp     `json:"file_ops,omitempty"`
 	HasTests          *bool        `json:"has_tests,omitempty"`
 	DepDelta          []string     `json:"dep_delta,omitempty"`
+	PatchPayload      string       `json:"-"`
 	PatchPreview      string       `json:"patch_preview,omitempty"`
 	PatchLines        *int         `json:"patch_lines,omitempty"`
 	PatchTruncated    *bool        `json:"patch_truncated,omitempty"`
