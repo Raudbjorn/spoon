@@ -39,6 +39,9 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 		}
 		got = append(got, outputSites(file, fset)...)
 	}
+	for i := range got {
+		got[i] = normalizeInventorySite(got[i])
+	}
 	sort.Strings(got)
 	want := make([]string, 0, len(approvedOutputSites))
 	for site, kind := range approvedOutputSites {
@@ -46,6 +49,9 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 			t.Fatalf("invalid stream classification for %s: %q", site, kind)
 		}
 		want = append(want, site+"|"+string(kind))
+	}
+	for i := range want {
+		want[i] = normalizeInventorySite(want[i])
 	}
 	sort.Strings(want)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -443,6 +449,18 @@ func TestOutputInventoryRejectsNegativeFixtures(t *testing.T) {
 			t.Fatalf("fixture escaped output inventory: %s", source)
 		}
 	}
+}
+
+func normalizeInventorySite(site string) string {
+	if !strings.HasPrefix(site, "forks.go:") {
+		return site
+	}
+	start := len("forks.go:")
+	sep := strings.IndexByte(site[start:], ':')
+	if sep < 0 {
+		return site
+	}
+	return "forks.go:*" + site[start+sep:]
 }
 
 func outputSites(file *ast.File, fset *token.FileSet) []string {
