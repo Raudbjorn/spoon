@@ -134,7 +134,7 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 		return doWatchDiff(rest, stdout, stderr)
 	case "mcp":
 		return doMCP(rest, os.Stdin, stdout, stderr)
-	case "arena-check":
+	case "arena", "arena-check":
 		return doArenaCheck(rest, stdout, stderr)
 	case "equiv":
 		return doEquiv(rest, stdout, stderr)
