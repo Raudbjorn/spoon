@@ -36,3 +36,37 @@ func TestArenaPreflight(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+func TestArenaRunsCommandInDetachedWorktree(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = sanitizedGitEnv()
+		cmd.Env = append(cmd.Env, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
+	}
+	run("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "a")
+	run("commit", "-m", "base")
+	patch := filepath.Join(t.TempDir(), "change.patch")
+	if err := os.WriteFile(patch, []byte("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-one\n+two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := Arena(t.Context(), dir, []string{patch}, "test \"$(cat a)\" = two")
+	if len(got) != 1 || got[0].Status != "passed" {
+		t.Fatalf("%+v", got)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "one\n" {
+		t.Fatalf("baseline changed: %q", content)
+	}
+}
