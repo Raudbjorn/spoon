@@ -599,6 +599,9 @@ func unitRecord(u ChangeUnit, clusterID string) map[string]any {
 		"patch_oid":       oid,
 		"patch_preview":   u.PatchPreview,
 	}
+	if u.PatchPayload != "" {
+		rec["patch_payload"] = u.PatchPayload
+	}
 	if len(u.CommitSHAs) > 0 {
 		rec["commit_shas"] = u.CommitSHAs
 	}

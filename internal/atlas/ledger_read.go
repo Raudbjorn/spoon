@@ -13,7 +13,8 @@ func ReadUnits(r io.Reader) ([]ChangeUnit, error) {
 	sc.Buffer(make([]byte, 0, 64*1024), 64<<20)
 	for sc.Scan() {
 		var entry struct {
-			Type string `json:"type"`
+			Type         string `json:"type"`
+			PatchPayload string `json:"patch_payload"`
 			ChangeUnit
 		}
 		if err := json.Unmarshal(sc.Bytes(), &entry); err != nil {
@@ -23,6 +24,7 @@ func ReadUnits(r io.Reader) ([]ChangeUnit, error) {
 			continue
 		}
 		u := entry.ChangeUnit
+		u.PatchPayload = entry.PatchPayload
 		if len(u.FileOps) == 0 || allEmptyFileOps(u.FileOps) {
 			var shaped struct {
 				FileOps []struct {
