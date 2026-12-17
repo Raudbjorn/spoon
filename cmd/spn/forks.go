@@ -140,6 +140,16 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 		return doEquiv(rest, stdout, stderr)
 	case "validate":
 		return doValidate(rest, stdout, stderr)
+	case "compose":
+		return doCompose(rest, stdout, stderr)
+	case "serve-mcp":
+		return doServeMCP(rest, os.Stdin, stdout, stderr)
+	case "port":
+		return doPort(rest, stdout, stderr)
+	case "explore":
+		return doSearchLedger(rest, stdout, stderr)
+	case "watch":
+		return doWatchDiff(rest, stdout, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
