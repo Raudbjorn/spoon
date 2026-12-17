@@ -17,6 +17,11 @@ embed/sidecar/
 experiments/**/*.log
 experiments/**/*_vectors.json
 
+# Local and historical scratch output
+.local/
+*.log
+.superpowers/
+
 # Isolated implementation worktrees
 .worktrees/
 
