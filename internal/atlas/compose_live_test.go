@@ -1,11 +1,27 @@
 package atlas
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+func TestLedgerComposePreservesPatchPayload(t *testing.T) {
+	unit := ChangeUnit{UnitID: "u1", PatchPayload: "full patch", PatchPreview: "preview"}
+	var ledger bytes.Buffer
+	if err := WriteLedger(&ledger, LedgerMeta{TargetRepo: "owner/repo"}, []Cluster{{HeadSHA: "head", Forks: []string{"owner/fork"}, Units: []ChangeUnit{unit}}}); err != nil {
+		t.Fatal(err)
+	}
+	units, err := ReadUnits(bytes.NewReader(ledger.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(units) != 1 || units[0].PatchPayload != unit.PatchPayload {
+		t.Fatalf("patch payload was not preserved: %+v", units)
+	}
+}
 
 func TestComposeLedgerAgainstCheckout(t *testing.T) {
 	dir := t.TempDir()
