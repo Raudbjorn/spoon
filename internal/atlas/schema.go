@@ -127,6 +127,7 @@ type ChangeUnit struct {
 	FileOps           []FileOp     `json:"file_ops,omitempty"`
 	HasTests          *bool        `json:"has_tests,omitempty"`
 	DepDelta          []string     `json:"dep_delta,omitempty"`
+	PatchPayload      string       `json:"-"`
 	PatchPreview      string       `json:"patch_preview,omitempty"`
 	PatchLines        *int         `json:"patch_lines,omitempty"`
 	PatchTruncated    *bool        `json:"patch_truncated,omitempty"`

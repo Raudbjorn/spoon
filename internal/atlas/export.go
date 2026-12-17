@@ -19,7 +19,14 @@ func ExportPatches(dir string, units []ChangeUnit, ids []string) ([]string, erro
 	var missing []string
 	for i, id := range ids {
 		u, ok := by[id]
-		if !ok || u.PatchPreview == "" {
+		payload := ""
+		if ok {
+			payload = u.PatchPayload
+			if payload == "" {
+				payload = u.PatchPreview
+			}
+		}
+		if !ok || payload == "" {
 			missing = append(missing, id)
 			continue
 		}
@@ -28,7 +35,7 @@ func ExportPatches(dir string, units []ChangeUnit, ids []string) ([]string, erro
 			short = short[:12]
 		}
 		name := fmt.Sprintf("%02d-%s.patch", i+1, short)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(u.PatchPreview), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(payload), 0o644); err != nil {
 			return missing, err
 		}
 	}

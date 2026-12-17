@@ -1023,11 +1023,18 @@ func Stream(ctx context.Context, provider forge.Forge, owner, repo string, opts 
 									f.err = err
 									return
 								}
-								f.t2 = &got
+								t2 = got
+								if got.Performed {
+									f.t2 = &got
+								}
 							})
 							terr = f.err
 							if f.t2 != nil {
 								t2 = *f.t2
+							} else if terr == nil && !t2.Performed {
+								// An unperformed comparison is not shareable.
+								// Retry for this fork rather than caching failure.
+								t2, terr = compareFork(ctx, provider, s.fork, sel, logger)
 							}
 						} else {
 							t2, terr = compareFork(ctx, provider, s.fork, sel, logger)

@@ -253,6 +253,7 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 	if class != "" {
 		cu.Classification = class
 	}
+	cu.PatchPayload = fullPatch.String()
 	cu.PatchPreview = preview.String()
 	cu.PatchOID = patchOID(fullPatch.String())
 	if patchLines > 0 {
@@ -277,6 +278,7 @@ func fileUnit(in ForkView, f forge.FileDiff, gran string) ChangeUnit {
 		Classification:   "source",
 	}
 	p := Materialize(f, PreviewLineCap)
+	cu.PatchPayload = f.Patch
 	cu.PatchPreview = p.Preview
 	if p.Lines > 0 {
 		n := p.Lines
