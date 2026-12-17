@@ -40,7 +40,7 @@ Protect these contracts:
   and strict failure; file-level search is not fork-level semantic similarity.
 
 For work on the proposed redesign, consult
-`docs/superpowers/plans/2026-11-03-unified-architecture-redesign.md` and verify
+`docs/archive/plans/2026-11-03-unified-architecture-redesign.md` and verify
 which parts are implemented before applying its recipes.
 
 Start with `go test ./internal/heat ./internal/priors ./internal/eval ./internal/mdg ./internal/cluster`, plus affected forksops rank

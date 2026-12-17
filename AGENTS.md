@@ -78,11 +78,11 @@ boundaries in `docs/architecture.md`.
 
 - Tests sit beside their package; external credentials, paid services and native runtimes (FastEmbed/ONNX, Voyage) are opt-in via build tag or env, so `go test ./...` must stay hermetic.
 - `spoon-export-*.json` and `.do-not-commit/` are gitignored. `.do-not-commit/` holds third-party reference clones (shhgit, GitDorker, codeql, ...) used for research; do not vendor or copy code from it (Treasure has no licence).
-- Long-form references live in `docs/` (`embedders.md`, `keymap.md`, `ranking.md`); dated research in `docs/research/`; specs and plans in `docs/superpowers/`.
+- Long-form references live in `docs/` (`embedders.md`, `keymap.md`, `ranking.md`); dated research in `docs/archive/research/`; specs and plans in `docs/superpowers/`.
 
 ## Planned work: GitHub recon capabilities
 
-Read `docs/research/2026-10-01-github-recon-capabilities.md` before touching dangling-commit enumeration, secret scanning, SARIF output or `go-github`. Key points from it (live-observed 2026-10-01, small samples):
+Read `docs/archive/research/2026-10-01-github-recon-capabilities.md` before touching dangling-commit enumeration, secret scanning, SARIF output or `go-github`. Key points from it (live-observed 2026-10-01, small samples):
 
 - GH Archive PushEvents no longer carry `size`/`commits` (dropped between 2025-09-15 and 2025-10-15), so the "zero-commit force-push" filter is gone. Detect rewrites with `compare before...head` (`diverged`, `behind`, no common ancestor).
 - Orphaned `before` commits were still served by SHA; GraphQL `object(oid:)` aliases cost 1 point per ~20 lookups, so batch existence checks in GraphQL and use REST `compare` only on survivors.
