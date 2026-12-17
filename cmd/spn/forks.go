@@ -1133,7 +1133,7 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 		if details.gitFallback {
 			_ = ensureBareIfMissing(ctx, gitRepo, "https://github.com/"+repo+".git")
 		}
-		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, gitRepo, details.ledgerMeta()); err != nil {
+		if err := writeAtlasView(stdout, atlasRows, details.atlasFormat, repo, gitRepo, details.ledgerMeta(acquisitionReport.ExpectedRows)); err != nil {
 			return agentio.NewError(agentio.CodeInternal, err.Error(), agentio.RemediationInternal()).Emit(stderr)
 		}
 	}

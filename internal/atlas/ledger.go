@@ -27,6 +27,7 @@ type LedgerMeta struct {
 	RawDiffFetches      int
 	LocalGitDiffs       int
 	RESTCompareRequests int
+	ExpectedForks       int
 }
 
 // WriteLedger emits one atlas.v2 record per line in contract order, then a checksum trailer.
@@ -69,6 +70,10 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 		when = time.Now().UTC()
 	}
 	fatal := fatalCount(gaps)
+	expected := meta.ExpectedForks
+	if expected < discovered {
+		expected = discovered
+	}
 	metaRec := map[string]any{
 		"type":           "meta",
 		"schema_version": "atlas.v2",
@@ -76,7 +81,8 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 		"generated_at":   when.UTC().Format(time.RFC3339),
 		"target_repo":    meta.TargetRepo,
 		"census": map[string]any{
-			"forks_discovered":               discovered,
+			"forks_discovered":               expected,
+			"forks_acquired":                 discovered,
 			"forks_identical_or_behind":      len(dispositions),
 			"forks_ahead":                    aheadForks(aheadClusters),
 			"unique_head_clusters":           len(aheadClusters),
@@ -92,8 +98,8 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 			"rest_compare_requests":    meta.RESTCompareRequests,
 			"social_enrichment":        socialState(meta.SocialDisabled),
 		},
-		"complete":          fatal == 0,
-		"completeness_note": completenessNote(fatal, gaps),
+		"complete":          fatal == 0 && expected == discovered,
+		"completeness_note": completenessNote(fatal, gaps, expected-discovered),
 	}
 	if meta.TargetDefaultBranch != "" {
 		metaRec["target_default_branch"] = meta.TargetDefaultBranch
@@ -371,14 +377,14 @@ func aheadForks(clusters []Cluster) int {
 	return n
 }
 
-func completenessNote(fatal int, gaps []Gap) string {
+func completenessNote(fatal int, gaps []Gap, unacquired int) string {
 	missing := 0
 	for _, g := range gaps {
 		if g.Reason == "missing patch" {
 			missing++
 		}
 	}
-	return fmt.Sprintf("%d forks had non-recoverable acquisition; %d missing-patch drops", fatal, missing)
+	return fmt.Sprintf("%d forks had non-recoverable acquisition; %d unacquired forks; %d missing-patch drops", fatal, unacquired, missing)
 }
 
 func clusterRecord(c Cluster, id string) map[string]any {

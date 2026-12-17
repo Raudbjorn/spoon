@@ -41,7 +41,11 @@ func ValidateLedger(r io.Reader) ([]string, error) {
 		switch rec["type"] {
 		case "meta":
 			if census, ok := rec["census"].(map[string]any); ok {
-				if v, ok := census["forks_discovered"].(float64); ok {
+				field := "forks_discovered"
+				if _, ok := census["forks_acquired"]; ok {
+					field = "forks_acquired"
+				}
+				if v, ok := census[field].(float64); ok {
 					discovered = int(v)
 				}
 			}
