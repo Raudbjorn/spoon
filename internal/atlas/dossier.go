@@ -1,13 +1,15 @@
 package atlas
 
-import "strings"
+import (
+	"strings"
+)
 
 // Dossier is the source material for a missing backend. It does not generate code.
 type Dossier struct {
-	From    []string
-	To      string
-	Have    []ChangeUnit
-	Missing bool
+	From    []string     `json:"from"`
+	To      string       `json:"to"`
+	Have    []ChangeUnit `json:"have"`
+	Missing bool         `json:"missing"`
 }
 
 // PortingDossier keeps units whose paths name a source backend and reports
