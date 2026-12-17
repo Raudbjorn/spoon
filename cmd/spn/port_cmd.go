@@ -19,13 +19,13 @@ func doPort(args []string, stdout, stderr io.Writer) int {
 		switch args[i] {
 		case "--from":
 			if i+1 >= len(args) {
-				return 2
+				return agentio.NewError(agentio.CodeBadInput, "--from requires a backend list", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 			}
 			i++
 			from = args[i]
 		case "--to":
 			if i+1 >= len(args) {
-				return 2
+				return agentio.NewError(agentio.CodeBadInput, "--to requires a backend", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 			}
 			i++
 			to = args[i]

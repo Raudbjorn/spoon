@@ -263,6 +263,8 @@ var approvedOutputSites = map[string]StreamKind{
 	"output.go:138:return":                StreamData,
 	"output.go:97:call:Write":             StreamData,
 	"port_cmd.go:15:call:Emit":            StreamData,
+	"port_cmd.go:22:call:Emit":            StreamData,
+	"port_cmd.go:28:call:Emit":            StreamData,
 	"port_cmd.go:35:call:Emit":            StreamData,
 	"port_cmd.go:39:call:Emit":            StreamData,
 	"port_cmd.go:44:call:Emit":            StreamData,

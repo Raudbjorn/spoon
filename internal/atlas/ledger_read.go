@@ -12,23 +12,17 @@ func ReadUnits(r io.Reader) ([]ChangeUnit, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 64<<20)
 	for sc.Scan() {
-		var raw json.RawMessage
-		if err := json.Unmarshal(sc.Bytes(), &raw); err != nil {
-			return nil, err
-		}
-		var kind struct {
+		var entry struct {
 			Type string `json:"type"`
+			ChangeUnit
 		}
-		if err := json.Unmarshal(raw, &kind); err != nil {
+		if err := json.Unmarshal(sc.Bytes(), &entry); err != nil {
 			return nil, err
 		}
-		if kind.Type != "unit" {
+		if entry.Type != "unit" {
 			continue
 		}
-		var u ChangeUnit
-		if err := json.Unmarshal(raw, &u); err != nil {
-			return nil, err
-		}
+		u := entry.ChangeUnit
 		if len(u.FileOps) == 0 || allEmptyFileOps(u.FileOps) {
 			var shaped struct {
 				FileOps []struct {
@@ -36,7 +30,7 @@ func ReadUnits(r io.Reader) ([]ChangeUnit, error) {
 					Op   string `json:"op"`
 				} `json:"file_ops"`
 			}
-			if err := json.Unmarshal(raw, &shaped); err != nil {
+			if err := json.Unmarshal(sc.Bytes(), &shaped); err != nil {
 				return nil, err
 			}
 			u.FileOps = nil
