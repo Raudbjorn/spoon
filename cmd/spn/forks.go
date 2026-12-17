@@ -277,20 +277,18 @@ func runForksList(ctx context.Context, verb string, args []string, stdout, stder
 			details.enrichSocial = true
 		case "--git-fallback":
 			details.gitFallback = true
-		case "--subtract-upstream", "--replay-against":
+		case "--subtract-upstream":
+			return agentio.NewError(agentio.CodeBadInput, "--subtract-upstream is not available in this acquisition path; refusing to claim subtraction", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+		case "--replay-against":
 			if i+1 >= len(args) || args[i+1] == "" {
-				return agentio.NewError(agentio.CodeBadInput, args[i]+" requires owner/repo[@ref]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
+				return agentio.NewError(agentio.CodeBadInput, "--replay-against requires owner/repo[@ref]", agentio.RemediationBadInput("forks", "list")).Emit(stderr)
 			}
 			i++
 			name, ref := args[i], ""
 			if at := strings.Index(args[i], "@"); at > 0 {
 				name, ref = args[i][:at], args[i][at+1:]
 			}
-			if args[i-1] == "--subtract-upstream" {
-				details.subtractUpstream, details.subtractRef = name, ref
-			} else {
-				details.replayRepo, details.replayRef = name, ref
-			}
+			details.replayRepo, details.replayRef = name, ref
 		case "--git-repo":
 			if i+1 >= len(args) || args[i+1] == "" {
 				return agentio.NewError(agentio.CodeBadInput, "--git-repo requires a path", agentio.RemediationBadInput("forks", "list")).Emit(stderr)

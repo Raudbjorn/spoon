@@ -83,12 +83,49 @@ func projectRows(rows []forksops.Result, gitRepo string) []atlas.Cluster {
 			continue
 		}
 		c.Forks = append(c.Forks, r.Fork.ID)
+		if shouldReplaceProjection(*c, r, gitRepo) {
+			view := atlas.ForkView{ForkID: r.Fork.ID, HeadSHA: head, Branch: r.Fork.DefaultBranch, GitDir: gitRepo, Remote: r.Fork.URL}
+			if r.T2 != nil {
+				view.MergeBaseSHA = r.T2.BaseSHA
+				view.Ahead = r.T2.AheadCount
+				view.Behind = r.T2.BehindCount
+				view.Unavailable = r.T2.UnavailableReason
+				view.Diffs = r.T2.Diffs
+				if r.T2.ComparedBranch != "" {
+					view.Branch = r.T2.ComparedBranch
+				}
+			}
+			proj := atlas.Project(view)
+			c.Units, c.Gaps = proj.Units, proj.Gaps
+			c.DiffSource = proj.DiffSource
+			c.Filtered, c.FilteredPaths = len(proj.Filtered), proj.Filtered
+			c.Branch, c.MergeBase, c.Ahead, c.Behind = view.Branch, view.MergeBaseSHA, view.Ahead, view.Behind
+		}
 	}
 	out := make([]atlas.Cluster, 0, len(order))
 	for _, key := range order {
 		out = append(out, *byHead[key])
 	}
 	return out
+}
+
+func shouldReplaceProjection(c atlas.Cluster, r forksops.Result, gitRepo string) bool {
+	if r.T2 == nil || len(r.T2.Diffs) == 0 {
+		return false
+	}
+	currentPatches := 0
+	for _, u := range c.Units {
+		if u.PatchPreview != "" {
+			currentPatches++
+		}
+	}
+	candidatePatches := 0
+	for _, f := range r.T2.Diffs {
+		if f.Patch != "" {
+			candidatePatches++
+		}
+	}
+	return candidatePatches > currentPatches
 }
 
 func documentFrom(clusters []atlas.Cluster) atlas.Document {

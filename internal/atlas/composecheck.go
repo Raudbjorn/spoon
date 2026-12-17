@@ -16,12 +16,16 @@ func ComposeCheck(ctx context.Context, repo, first, second string) bool {
 	}
 	defer os.RemoveAll(dir)
 	add := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "add", "--detach", dir, "HEAD")
+	add.Env = sanitizedGitEnv()
 	if out, err := add.CombinedOutput(); err != nil {
 		_ = out
 		return false
 	}
-	defer exec.CommandContext(ctx, "git", "-C", repo, "worktree", "remove", "--force", dir).Run()
+	remove := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "remove", "--force", dir)
+	remove.Env = sanitizedGitEnv()
+	defer remove.Run()
 	apply := exec.CommandContext(ctx, "git", "-C", dir, "apply")
+	apply.Env = sanitizedGitEnv()
 	apply.Stdin = strings.NewReader(first)
 	if err := apply.Run(); err != nil {
 		return false

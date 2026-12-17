@@ -663,7 +663,14 @@ func (p *GHProvider) fillTruncatedFiles(ctx context.Context, sourceOwner, source
 	if forkBranch == "" {
 		forkBranch = fork.DefaultBranch
 	}
-	files, complete, err := p.client.FetchCompareDiff(ctx, sourceOwner, sourceRepo, parentBranch, fork.Owner, forkBranch)
+	var files []forge.FileDiff
+	var complete bool
+	var err error
+	if t2.BaseSHA != "" && t2.HeadSHA != "" {
+		files, complete, err = p.client.FetchCompareDiffRefs(ctx, sourceOwner, sourceRepo, t2.BaseSHA, fork.Owner, t2.HeadSHA)
+	} else {
+		files, complete, err = p.client.FetchCompareDiff(ctx, sourceOwner, sourceRepo, parentBranch, fork.Owner, forkBranch)
+	}
 	switch {
 	case err == nil && complete && len(files) >= len(t2.Diffs):
 		// REST's patch is authoritative for files it covered (the diff's hunk

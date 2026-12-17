@@ -212,6 +212,10 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 	}
 	var class string
 	var preview strings.Builder
+	var fullPatch strings.Builder
+	seenPatch := map[string]bool{}
+	var patchLines int
+	patchTruncated := false
 	for _, h := range u.Hunks {
 		if class == "" {
 			class = h.Kind
@@ -220,6 +224,10 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 			cu.UpstreamAnchors = append(cu.UpstreamAnchors, Anchor{Path: h.Path, Symbol: h.Anchor, Kind: "header"})
 		}
 		f := byPath[h.Path]
+		if !seenPatch[h.Path] {
+			seenPatch[h.Path] = true
+			fullPatch.WriteString(f.Patch)
+		}
 		if strings.HasSuffix(h.Path, ".py") {
 			for _, name := range addedPythonNames(f.Patch) {
 				cu.UpstreamAnchors = append(cu.UpstreamAnchors, Anchor{Path: h.Path, Symbol: name, Kind: "python"})
@@ -234,9 +242,8 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 			preview.WriteString(p.Preview)
 		}
 		if p.Lines > 0 {
-			n := p.Lines
-			cu.PatchLines = &n
-			cu.PatchTruncated = &p.Truncated
+			patchLines += p.Lines
+			patchTruncated = patchTruncated || p.Truncated
 		}
 		if h.Kind == "test" {
 			yes := true
@@ -247,7 +254,11 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 		cu.Classification = class
 	}
 	cu.PatchPreview = preview.String()
-	cu.PatchOID = patchOID(preview.String())
+	cu.PatchOID = patchOID(fullPatch.String())
+	if patchLines > 0 {
+		cu.PatchLines = &patchLines
+		cu.PatchTruncated = &patchTruncated
+	}
 	return cu
 }
 
@@ -296,11 +307,16 @@ func opsAndSpans(u Unit) ([]FileOp, []FileSpan) {
 			}
 			ops = append(ops, op)
 		}
-		start, end := h.NewStart, h.NewStart
-		if end < 1 {
-			end = 1
+		var headStart, headEnd, baseStart, baseEnd *int
+		if h.NewStart > 0 && h.NewLines > 0 {
+			start, end := h.NewStart, h.NewStart+h.NewLines-1
+			headStart, headEnd = &start, &end
 		}
-		spans = append(spans, FileSpan{Path: h.Path, HeadStart: &start, HeadEnd: &end, BaseStart: intPtr(h.OldStart)})
+		if h.OldStart > 0 && h.OldLines > 0 {
+			start, end := h.OldStart, h.OldStart+h.OldLines-1
+			baseStart, baseEnd = &start, &end
+		}
+		spans = append(spans, FileSpan{Path: h.Path, HeadStart: headStart, HeadEnd: headEnd, BaseStart: baseStart, BaseEnd: baseEnd})
 	}
 	return ops, spans
 }

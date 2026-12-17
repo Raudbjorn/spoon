@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+func TestComposeFromLedgerRejectsTraversal(t *testing.T) {
+	body := `{"type":"unit","unit_id":"u1","patch_preview":"patch-a\n"}` + "\n"
+	_, err := ComposeFromLedger(strings.NewReader(body), t.TempDir(), []string{"../escape"})
+	if err == nil {
+		t.Fatal("path traversal was accepted")
+	}
+}
+
 func TestComposeFromLedger(t *testing.T) {
 	body := `{"type":"unit","unit_id":"u1","patch_preview":"patch-a\n"}
 {"type":"unit","unit_id":"u2","patch_preview":"patch-b\n"}

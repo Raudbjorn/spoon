@@ -165,18 +165,22 @@ func WriteLedger(w io.Writer, meta LedgerMeta, clusters []Cluster) error {
 		}
 	}
 	syn := Synthesize(units)
+	unitByID := make(map[string]ChangeUnit, len(units))
+	for _, u := range units {
+		unitByID[u.UnitID] = u
+	}
 	for _, cand := range syn.Candidates {
-		if err := write(candidateRecord(cand, idByUnit, units), "candidate"); err != nil {
+		if err := write(candidateRecord(cand, idByUnit, unitByID), "candidate"); err != nil {
 			return err
 		}
 	}
 	for _, comp := range syn.Composites {
-		if err := write(compositeRecord(comp, idByUnit, units, meta), "composite"); err != nil {
+		if err := write(compositeRecord(comp, idByUnit, unitByID, meta), "composite"); err != nil {
 			return err
 		}
 	}
 	for i, h := range syn.Hotspots {
-		if err := write(hotspotRecord(h, i, idByUnit, units), "hotspot"); err != nil {
+		if err := write(hotspotRecord(h, i, idByUnit, unitByID), "hotspot"); err != nil {
 			return err
 		}
 	}
@@ -656,7 +660,7 @@ func subsystem(ops []map[string]string) string {
 	}
 }
 
-func candidateRecord(c CandidateFeature, unitCluster map[string]string, units []ChangeUnit) map[string]any {
+func candidateRecord(c CandidateFeature, unitCluster map[string]string, byID map[string]ChangeUnit) map[string]any {
 	seen := map[string]bool{}
 	var clusters []string
 	for _, id := range c.UnitIDs {
@@ -669,10 +673,6 @@ func candidateRecord(c CandidateFeature, unitCluster map[string]string, units []
 	n := 0
 	if c.IndependentSourceCount != nil {
 		n = *c.IndependentSourceCount
-	}
-	byID := map[string]ChangeUnit{}
-	for _, u := range units {
-		byID[u.UnitID] = u
 	}
 	var canonical []string
 	seenPath := map[string]bool{}
@@ -709,8 +709,8 @@ func candidateRecord(c CandidateFeature, unitCluster map[string]string, units []
 		"canonical_paths":          canonical,
 		"similarity": map[string]any{
 			"basis":                  "identifier_jaccard",
-			"min_jaccard":            minJaccard(c.UnitIDs, units),
-			"exact_patch_id_matches": exactPatchIDMatches(c.UnitIDs, units),
+			"min_jaccard":            minJaccard(c.UnitIDs, byID),
+			"exact_patch_id_matches": exactPatchIDMatches(c.UnitIDs, byID),
 		},
 	}
 }
@@ -726,15 +726,11 @@ func consensusLevel(independent int) string {
 	}
 }
 
-func exactPatchIDMatches(ids []string, units []ChangeUnit) int {
-	byID := map[string]string{}
-	for _, u := range units {
-		byID[u.UnitID] = u.PatchOID
-	}
+func exactPatchIDMatches(ids []string, byID map[string]ChangeUnit) int {
 	seen := map[string]int{}
 	for _, id := range ids {
-		if oid := byID[id]; oid != "" {
-			seen[oid]++
+		if u, ok := byID[id]; ok && u.PatchOID != "" {
+			seen[u.PatchOID]++
 		}
 	}
 	n := 0
@@ -746,11 +742,7 @@ func exactPatchIDMatches(ids []string, units []ChangeUnit) int {
 	return n
 }
 
-func compositeRecord(comp CompositeFeature, unitCluster map[string]string, units []ChangeUnit, meta LedgerMeta) map[string]any {
-	byID := map[string]ChangeUnit{}
-	for _, u := range units {
-		byID[u.UnitID] = u
-	}
+func compositeRecord(comp CompositeFeature, unitCluster map[string]string, byID map[string]ChangeUnit, meta LedgerMeta) map[string]any {
 	clusterSeen := map[string]bool{}
 	forkSeen := map[string]bool{}
 	var clusters, forks, paths []string
@@ -811,11 +803,7 @@ func compositeRecord(comp CompositeFeature, unitCluster map[string]string, units
 	return rec
 }
 
-func hotspotRecord(h MissingExtensionPoint, index int, unitCluster map[string]string, units []ChangeUnit) map[string]any {
-	byID := map[string]ChangeUnit{}
-	for _, u := range units {
-		byID[u.UnitID] = u
-	}
+func hotspotRecord(h MissingExtensionPoint, index int, unitCluster map[string]string, byID map[string]ChangeUnit) map[string]any {
 	clusterSeen := map[string]bool{}
 	for _, id := range h.UnitIDs {
 		if cl := unitCluster[id]; cl != "" {
@@ -885,10 +873,10 @@ func sortedKeys(set map[string]bool) []string {
 	return out
 }
 
-func minJaccard(ids []string, units []ChangeUnit) float64 {
-	by := map[string]string{}
-	for _, u := range units {
-		by[u.UnitID] = u.PatchPreview
+func minJaccard(ids []string, byID map[string]ChangeUnit) float64 {
+	by := make(map[string]string, len(byID))
+	for id, u := range byID {
+		by[id] = u.PatchPreview
 	}
 	min := 1.0
 	n := 0

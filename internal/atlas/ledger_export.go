@@ -7,11 +7,30 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ComposeFromLedger writes patch_preview for each requested unit id.
 // Missing ids are returned. It does not run git.
+func safeUnitID(id string) bool {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\\`) {
+		return false
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func ComposeFromLedger(r io.Reader, dir string, ids []string) ([]string, error) {
+	for _, id := range ids {
+		if !safeUnitID(id) {
+			return nil, fmt.Errorf("invalid unit id %q", id)
+		}
+	}
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[id] = true

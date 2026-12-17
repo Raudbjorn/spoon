@@ -3,11 +3,27 @@ package atlas
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os/exec"
 
 	"github.com/svnbjrn/spoon/internal/forge"
 	"github.com/svnbjrn/spoon/internal/unidiff"
 )
+
+const maxLocalDiffBytes = 256 << 20
+
+type boundedBuffer struct {
+	buf bytes.Buffer
+	n   int
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if b.n+len(p) > maxLocalDiffBytes {
+		return 0, fmt.Errorf("local git diff exceeded %d bytes", maxLocalDiffBytes)
+	}
+	b.n += len(p)
+	return b.buf.Write(p)
+}
 
 // FillMissingPatches overlays a local git diff onto files whose compare
 // response omitted the patch. Files that already have a patch are kept.
@@ -26,13 +42,13 @@ func FillMissingPatches(ctx context.Context, repo, base, head string, diffs []fo
 		return diffs, nil
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", repo, "diff", "--find-renames", "--unified=3", base, head)
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.Env = sanitizedGitEnv()
+	var out boundedBuffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
 		return diffs, err
 	}
-	// The local fallback must not inherit GitHub's compare-size ceiling; the
-	// output is already bounded to one fork and parsed sequentially.
-	parsed, err := unidiff.Parse(bytes.NewReader(out), 256<<20)
+	parsed, err := unidiff.Parse(bytes.NewReader(out.buf.Bytes()), maxLocalDiffBytes)
 	if err != nil {
 		return diffs, err
 	}

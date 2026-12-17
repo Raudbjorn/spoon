@@ -18,6 +18,7 @@ func EnsureBare(ctx context.Context, dir, url string) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, "git", "clone", "--bare", "--filter=blob:none", url, dir)
+	cmd.Env = sanitizedGitEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("clone: %w: %s", err, out)
@@ -34,6 +35,7 @@ func FetchHeads(ctx context.Context, repo, remote string, shas []string) error {
 	args := []string{"-C", repo, "fetch", "--no-tags", remote}
 	args = append(args, shas...)
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = sanitizedGitEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("fetch: %w: %s", err, out)
@@ -44,6 +46,7 @@ func FetchHeads(ctx context.Context, repo, remote string, shas []string) error {
 // LocalDiff runs git diff in a local repo. It does not call GitHub.
 func LocalDiff(ctx context.Context, repo, base, head string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", repo, "diff", "--find-renames", "--unified=3", base, head)
+	cmd.Env = sanitizedGitEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
