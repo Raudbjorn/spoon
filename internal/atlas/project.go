@@ -212,8 +212,10 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 	}
 	var class string
 	var preview strings.Builder
-	var fullPatch strings.Builder
+	var rawPatch strings.Builder
 	seenPatch := map[string]bool{}
+	var pathOrder []string
+	unitHunks := map[string]map[int]bool{}
 	var patchLines int
 	patchTruncated := false
 	for _, h := range u.Hunks {
@@ -226,8 +228,11 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 		f := byPath[h.Path]
 		if !seenPatch[h.Path] {
 			seenPatch[h.Path] = true
-			fullPatch.WriteString(f.Patch)
+			rawPatch.WriteString(f.Patch)
+			pathOrder = append(pathOrder, h.Path)
+			unitHunks[h.Path] = map[int]bool{}
 		}
+		unitHunks[h.Path][h.Hunk] = true
 		if strings.HasSuffix(h.Path, ".py") {
 			for _, name := range addedPythonNames(f.Patch) {
 				cu.UpstreamAnchors = append(cu.UpstreamAnchors, Anchor{Path: h.Path, Symbol: name, Kind: "python"})
@@ -253,9 +258,11 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 	if class != "" {
 		cu.Classification = class
 	}
-	cu.PatchPayload = fullPatch.String()
+	cu.PatchPayload = unitPayload(byPath, pathOrder, unitHunks)
 	cu.PatchPreview = preview.String()
-	cu.PatchOID = patchOID(fullPatch.String())
+	// patch_oid hashes the raw forge patches, not the payload, so exact
+	// duplicate detection across forks does not depend on hunk selection.
+	cu.PatchOID = patchOID(rawPatch.String())
 	if patchLines > 0 {
 		cu.PatchLines = &patchLines
 		cu.PatchTruncated = &patchTruncated
@@ -278,7 +285,7 @@ func fileUnit(in ForkView, f forge.FileDiff, gran string) ChangeUnit {
 		Classification:   "source",
 	}
 	p := Materialize(f, PreviewLineCap)
-	cu.PatchPayload = f.Patch
+	cu.PatchPayload = PatchPayload(f, nil)
 	cu.PatchPreview = p.Preview
 	if p.Lines > 0 {
 		n := p.Lines
@@ -338,6 +345,25 @@ func fileOp(f forge.FileDiff) FileOp {
 		op.BasePath = f.PreviousPath
 	}
 	return op
+}
+
+// unitPayload joins the payloads of a hunk-sliced unit's files, keeping only
+// the unit's own hunks. It returns "" when any file has no usable patch, so
+// compose refuses the unit instead of applying part of it.
+func unitPayload(byPath map[string]forge.FileDiff, paths []string, hunks map[string]map[int]bool) string {
+	var b strings.Builder
+	for _, p := range paths {
+		f, ok := byPath[p]
+		if !ok {
+			return ""
+		}
+		one := PatchPayload(f, hunks[p])
+		if one == "" {
+			return ""
+		}
+		b.WriteString(one)
+	}
+	return b.String()
 }
 
 func patchOID(s string) string {

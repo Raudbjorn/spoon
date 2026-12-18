@@ -1,7 +1,6 @@
 package atlas
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,8 +30,7 @@ func ValidateLedger(r io.Reader) ([]string, error) {
 	var candidateChecks []pending
 	var unitChecks []pending
 
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	sc := newLedgerScanner(r)
 	for sc.Scan() {
 		var rec map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {

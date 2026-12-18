@@ -15,8 +15,6 @@ const (
 	DefaultArenaTimeout = 10 * time.Minute
 	// DefaultArenaOutputCap is how many trailing bytes of command output a result keeps.
 	DefaultArenaOutputCap = 64 << 10
-	// arenaCleanupTimeout bounds worktree removal, which runs even after cancellation.
-	arenaCleanupTimeout = 30 * time.Second
 	// arenaWaitDelay bounds how long Wait keeps reading pipes after the command is killed.
 	arenaWaitDelay = 5 * time.Second
 )
@@ -82,7 +80,7 @@ func arenaCandidate(ctx context.Context, repo, patch string, opts ArenaRunOption
 	add.Env = sanitizedGitEnv()
 	if raw, err := add.CombinedOutput(); err != nil {
 		result.Status, result.Output = cancelledOr(ctx, "invalid"), string(raw)
-		if cerr := removeArenaWorktree(repo, work); cerr != nil {
+		if cerr := removeWorktree(repo, work); cerr != nil {
 			result.CleanupError = cerr.Error()
 		}
 		return result
@@ -90,7 +88,7 @@ func arenaCandidate(ctx context.Context, repo, patch string, opts ArenaRunOption
 	// Named result: the deferred cleanup error and duration must reach the caller.
 	defer func() {
 		result.DurationMS = time.Since(start).Milliseconds()
-		if cerr := removeArenaWorktree(repo, work); cerr != nil {
+		if cerr := removeWorktree(repo, work); cerr != nil {
 			result.CleanupError = cerr.Error()
 		}
 	}()
@@ -141,29 +139,6 @@ func cancelledOr(ctx context.Context, status string) string {
 		return "canceled"
 	}
 	return status
-}
-
-// removeArenaWorktree unregisters and deletes a candidate worktree. It uses its
-// own bounded context so a cancelled run still cleans up, and falls back to
-// prune so a failed remove does not leave a stale .git/worktrees entry.
-func removeArenaWorktree(repo, work string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), arenaCleanupTimeout)
-	defer cancel()
-	rm := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "remove", "--force", work)
-	rm.Env = sanitizedGitEnv()
-	raw, rmErr := rm.CombinedOutput()
-	if err := os.RemoveAll(work); err != nil {
-		return fmt.Errorf("remove %s: %w", work, err)
-	}
-	if rmErr == nil {
-		return nil
-	}
-	prune := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "prune")
-	prune.Env = sanitizedGitEnv()
-	if pruneRaw, err := prune.CombinedOutput(); err != nil {
-		return fmt.Errorf("worktree remove: %v: %s; worktree prune: %w: %s", rmErr, strings.TrimSpace(string(raw)), err, strings.TrimSpace(string(pruneRaw)))
-	}
-	return nil
 }
 
 // tailBuffer keeps the last limit bytes written to it.

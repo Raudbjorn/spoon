@@ -1,7 +1,6 @@
 package atlas
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"strings"
@@ -19,8 +18,7 @@ type Hit struct {
 func Search(r io.Reader, query string) ([]Hit, error) {
 	q := strings.ToLower(query)
 	var hits []Hit
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	sc := newLedgerScanner(r)
 	for sc.Scan() {
 		var rec map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
