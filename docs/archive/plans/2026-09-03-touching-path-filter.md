@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26.2, stdlib `path.Match`, libsql store, Bubble Tea TUI. No new dependencies.
 
-**Spec:** `docs/research/2026-09-03-network-wide-distinguishing-file-detection.md` (research brief) plus the errata in Context below. Task 12 copies this plan to `docs/superpowers/plans/2026-09-03-touching-path-filter.md` per repo convention.
+**Spec:** `docs/archive/research/2026-09-03-network-wide-distinguishing-file-detection.md` (research brief) plus the errata in Context below. Task 12 copies this plan to `docs/archive/plans/2026-09-03-touching-path-filter.md` per repo convention.
 
 ---
 
@@ -1295,8 +1295,8 @@ Usage text in `cmd/spn/main.go` (next to `--priors` prose):
 **Files:**
 - Modify: `README.md:82-85` (example), `:176-178` (synopsis), new section after `:243-268` ("Touched paths (`--touching`)"), `:346-360` profile table (`touches_target`), priors section note on `**`
 - Modify: `docs/superpowers/skills/using-spn-forks/SKILL.md` (add `--touching` and `--priors` paragraphs near `:57-59`)
-- Modify: `docs/research/2026-09-03-network-wide-distinguishing-file-detection.md` (append errata)
-- Create: `docs/superpowers/plans/2026-09-03-touching-path-filter.md` (copy of this plan)
+- Modify: `docs/archive/research/2026-09-03-network-wide-distinguishing-file-detection.md` (append errata)
+- Create: `docs/archive/plans/2026-09-03-touching-path-filter.md` (copy of this plan)
 
 - [ ] **Step 1: README section** (model on the priors section):
 
@@ -1344,7 +1344,7 @@ NDJSON only; `--csv` is rejected.
 - Citations above are search-grounding redirects; API specifics unverified.
 ```
 
-- [ ] **Step 3: Copy plan**: `cp ~/.claude/plans/agile-dreaming-rabbit.md docs/superpowers/plans/2026-09-03-touching-path-filter.md`.
+- [ ] **Step 3: Copy plan**: `cp ~/.claude/plans/agile-dreaming-rabbit.md docs/archive/plans/2026-09-03-touching-path-filter.md`.
 
 - [ ] **Step 4: Commit** `git commit -m "docs: --touching usage, research errata, plan"`
 
@@ -1747,7 +1747,7 @@ Press `/`, type `path:**/registry/antipatterns.mjs`, Enter: table narrows to the
 # Future work: unit-level attribution for `--touching` matches
 
 Status (2026-09-03): PROPOSED. Not started. Depends on `spn forks list --touching`
-(docs/superpowers/plans/2026-09-03-touching-path-filter.md).
+(docs/archive/plans/2026-09-03-touching-path-filter.md).
 
 ## Problem
 

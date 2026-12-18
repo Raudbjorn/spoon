@@ -32,7 +32,7 @@ New surfaces: `voyage_cache` table (schema v3, a content-hash cache so a paid
 response is never bought twice), `VOYAGE_AI_API_KEY` / `VOYAGE_API_KEY` /
 `SPOON_NO_VOYAGE` / `SPOON_VOYAGE_*`, `--no-voyage`, and
 `--voyage` / `--rerank` / `--no-rerank` / `--rerank-overfetch` on `spn search`.
-Contract: [../embedders.md](../embedders.md).
+Contract: [../embedders.md](../../embedders.md).
 
 ## 2026-08-08 — OpenVINO reranker and labeler removed entirely (`19dd9f5`)
 

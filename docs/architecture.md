@@ -3,11 +3,20 @@
 ## Current data flow
 
 ```text
-cmd/spn -> internal/forksops -> internal/forge adapters
-                         -> internal/cluster / heat / priors
-                         -> internal/store
-cmd/spoon -> internal/tui -> the same forksops, forge, store, and threadsops packages
+cmd/spn   -> internal/forksops -> internal/forge adapters (github, gitlab, gitea)
+          |                    -> internal/cluster / heat / priors
+          -> internal/store
+          -> internal/threadsops
+          -> internal/atlas, internal/app/forks
+cmd/spoon -> internal/tui -> internal/forksops, internal/forge, internal/store
+          -> internal/tui/threads -> internal/threadsops
+          -> internal/store, internal/threadsops
 ```
+
+Persistence and thread operations are wired by the commands (and by
+`internal/tui` and `internal/tui/threads`); `internal/forksops` imports neither
+`internal/store` nor `internal/threadsops`. The import graph in
+[refactor-baseline.md](refactor-baseline.md) is the source for this picture.
 
 `spn` is the automation interface: it emits structured JSON, NDJSON, CSV, and
 agentio errors. `spoon` is the interactive Bubble Tea interface. They share
@@ -48,6 +57,8 @@ or acquisition implementations.
    model downloads, or shell commands unless the use case explicitly requests
    them.
 
-This document describes the target boundary while the baseline PR preserves
-all existing import paths. Refactors should move one use case at a time and
-keep the CLI contract snapshots green.
+This document describes the target boundary. The baseline PR keeps every
+existing production import path; it adds `internal/app/forks` and moves no
+package. Refactors should move one use case at a time. The CLI help snapshots in
+`docs/refactor-baseline/` are reference copies, not an enforced gate; compare
+against them by hand when argument parsing changes.

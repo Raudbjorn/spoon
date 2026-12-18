@@ -3,7 +3,7 @@
 **Date:** 2026-05-11
 **Verdict:** **FAIL — feature rejected; do not build Phase B.**
 **Branch:** `behavioral-embeddings-validation`
-**Spec:** `docs/superpowers/specs/future/future-work-behavioral-embeddings.md`
+**Spec:** `docs/archive/shipped-specs/future-work-behavioral-embeddings.md`
 
 > **⚠️ Superseded — this is not the current project status.** This Phase A FAIL
 > verdict ("do not build Phase B") was overturned by the later 4-model panel
@@ -103,7 +103,7 @@ Do **not** open a follow-up plan for the Phase B sidecar. The deferred status of
 
 If new evidence emerges (e.g., a CodeExecutor successor model with longer context, or a larger curated dataset with bigger diffs), revisit this experiment by rerunning `./run.sh` after replacing the embedder model passed to `embed_hf.py` (via its `--model` flag). The harness is intact and the labeling work is preserved.
 
-The spec at `docs/superpowers/specs/future/future-work-behavioral-embeddings.md` should be updated to reflect this result (status: Rejected after gate experiment on 2026-05-11).
+The spec at `docs/archive/shipped-specs/future-work-behavioral-embeddings.md` should be updated to reflect this result (status: Rejected after gate experiment on 2026-05-11).
 
 ## Addendum — CodeBERTa replication
 

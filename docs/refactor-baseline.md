@@ -68,6 +68,8 @@
 
 ## CLI snapshots
 
+These are reference copies of the help text at `138ef1d`. No test reads them or checks their hashes. When a refactor touches argument parsing, regenerate the help output and diff it against these files by hand.
+
 - `spn`: [`refactor-baseline/spn-help.txt`](refactor-baseline/spn-help.txt), SHA-256 `9f140ae11852b8a43278d07538ae8c0a7762980ea6719d17a36c0a5429759c39`.
 - `spoon`: [`refactor-baseline/spoon-help.txt`](refactor-baseline/spoon-help.txt), SHA-256 `b1bbad3ed94f29cf9f54bc784c122226b128bdd538aa51c875e46f5e9422c9a1`.
 
@@ -120,4 +122,4 @@ github.com/svnbjrn/spoon/internal/unidiff -> bufio errors fmt github.com/svnbjrn
 
 - The archive-derived plan substantially understates the current `cmd/spn` and `internal/atlas` sizes: the live baseline has 2,446 lines in `cmd/spn/forks.go` and 916 in `internal/atlas/ledger.go`.
 - The first safe refactor target is the CLI/application boundary, not a mass package move: preserve import paths while extracting one use case at a time behind tested functions.
-- No files were deleted or moved in Phase 0.
+- The measurements above are from `138ef1d` and predate the rest of this PR. The same PR also changes the tree. It deletes three tracked scratch files (`.local/hound-integration-analysis.md`, `.superpowers/.../task-2-report.md`, `build.log`) plus `test.log` and `task-4-report.md`. It moves finished plans and superseded research into `docs/archive/`. It extracts the changeUnits projection and the render helpers from `cmd/spn/forks.go` into `internal/app/forks`. The experiments stay in the root module, so `go test ./...` still compiles and tests them.

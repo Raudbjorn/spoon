@@ -56,7 +56,7 @@ go test -tags integration -run TestFetchForksIntegration ./internal/github/   # 
 - **Cost model:** the code is organised as a cheap-to-expensive tiered pipeline (list, then compare/divergence, then diff/blob fetch). Most work here is about spending as few API points as possible, so check existing batching (`batch_compare.go`, `last_touch.go`, `divergent_branches.go`) before adding calls. Undocumented routes such as private `/network/meta` are deliberately not used.
 - **TUI:** a single `Update` loop in `internal/tui/app.go`. Embedding and clustering are separate paths: embed data is read back through the store (`internal/tui/embedcolumn.go`), while the cluster pipeline (`cluster_bridge.go`) uses private copies of the heat scores. `handleClusterResult` applies cluster fields in the update loop only to current comparisons and re-sorts the rows. Nothing round-trips clusters through the store, and `cache_bridge.go` holds only forge→export conversions (the JSON cache it once served is gone).
 - **`spn` contract:** machine-readable errors go through `internal/agentio` envelopes; PR thread operations are shared between both binaries in `internal/threadsops`.
-- **Config/auth:** zero-config bootstrap writes `~/.config/spoon/config.json` on first run; `SPOON_NO_CONFIG=1` ignores the config file entirely. Both CLIs share login/logout through `internal/authops` and OAuth authorization-code login with PKCE/state through `internal/oauth`. GitHub tokens default to OS keyring storage (`internal/secrets`); `internal/config/secrets.go` resolves `keyring:<entry>` references on load and verifies new entries before publishing references on save. Unavailable keyring writes fall back to inline storage with a warning. `SPOON_SECRET_STORE=file` or `secrets.store: file` selects inline writes. - Tests inject stores with `config.UseSecretStore`; the default keyring opener is disabled under `testing.Testing()`.
+- **Config/auth:** zero-config bootstrap writes `~/.config/spoon/config.json` on first run; `SPOON_NO_CONFIG=1` ignores the config file entirely. Both CLIs share login/logout through `internal/authops` and OAuth authorization-code login with PKCE/state through `internal/oauth`. GitHub tokens default to OS keyring storage (`internal/secrets`); `internal/config/secrets.go` resolves `keyring:<entry>` references on load and verifies new entries before publishing references on save. Unavailable keyring writes fall back to inline storage with a warning. `SPOON_SECRET_STORE=file` or `secrets.store: file` selects inline writes. Tests inject stores with `config.UseSecretStore`; the default keyring opener is disabled under `testing.Testing()`.
 
 ## Placement rules
 
@@ -69,16 +69,20 @@ go test -tags integration -run TestFetchForksIntegration ./internal/github/   # 
 | Atlas analysis/synthesis | `internal/atlas` analysis/synthesis boundary |
 | Atlas views and exports | `internal/atlas` render boundary |
 | New tests | Beside the package and fixture they exercise |
-| Historical plans/research | `docs/archive/` |
+| New dated research | `docs/research/` |
+| Specs and active plans | `docs/superpowers/specs/` |
+| Finished plans and superseded research | `docs/archive/` |
 | New architecture decisions | `docs/adr/` |
 
 Do not add new reusable domain logic to a command file or create another
 top-level file in `internal/atlas` without first assigning it to one of the
 boundaries in `docs/architecture.md`.
 
+## Repo conventions
+
 - Tests sit beside their package; external credentials, paid services and native runtimes (FastEmbed/ONNX, Voyage) are opt-in via build tag or env, so `go test ./...` must stay hermetic.
 - `spoon-export-*.json` and `.do-not-commit/` are gitignored. `.do-not-commit/` holds third-party reference clones (shhgit, GitDorker, codeql, ...) used for research; do not vendor or copy code from it (Treasure has no licence).
-- Long-form references live in `docs/` (`embedders.md`, `keymap.md`, `ranking.md`); dated research in `docs/archive/research/`; specs and plans in `docs/superpowers/`.
+- Long-form references live in `docs/` (`embedders.md`, `keymap.md`, `ranking.md`); new dated research in `docs/research/`; specs and active plans in `docs/superpowers/specs/`. `docs/archive/` holds finished plans and superseded research; see its README for how cited archive documents are used.
 
 ## Planned work: GitHub recon capabilities
 

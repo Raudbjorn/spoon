@@ -10,7 +10,7 @@
 
 **Scope (single subsystem):** This plan is for the CRAVE evaluation only. Not in scope: changes to the panel itself, changes to the 53-pair Phase B verdict, MULocBench (deferred to a separate plan if needed).
 
-**Pre-requisite:** Phase B panel re-test plan (`docs/superpowers/plans/2026-05-12-behavioral-embeddings-panel.md`) must have produced a `<MODEL>_vectors.json` for each panel member. CRAVE runs as a *supplement*, not a replacement.
+**Pre-requisite:** Phase B panel re-test plan (`docs/archive/plans/2026-05-12-behavioral-embeddings-panel.md`) must have produced a `<MODEL>_vectors.json` for each panel member. CRAVE runs as a *supplement*, not a replacement.
 
 ---
 
@@ -496,7 +496,7 @@ Create `experiments/started/behavioral-embeddings/RESULTS_CRAVE.md`:
 # Behavioral Embeddings — CRAVE Supplement Results
 
 **Date:** <FILL>
-**Plan:** `docs/superpowers/plans/2026-05-13-behavioral-embeddings-crave-supplement.md`
+**Plan:** `docs/archive/plans/2026-05-13-behavioral-embeddings-crave-supplement.md`
 **Parent results:** `experiments/started/behavioral-embeddings/RESULTS_PANEL.md`
 
 ## TL;DR
@@ -591,4 +591,4 @@ Plan complete. Two execution options:
 1. **Subagent-Driven** — fresh subagent per task, two-stage review.
 2. **Inline Execution** — execute tasks in this session with checkpoints.
 
-Trigger this plan **only after** `docs/superpowers/plans/2026-05-12-behavioral-embeddings-panel.md` produces its verdict and RESULTS_PANEL.md cites a decision-matrix row that requires the CRAVE supplement (gate-cleared-but-not-acceptance, or borderline).
+Trigger this plan **only after** `docs/archive/plans/2026-05-12-behavioral-embeddings-panel.md` produces its verdict and RESULTS_PANEL.md cites a decision-matrix row that requires the CRAVE supplement (gate-cleared-but-not-acceptance, or borderline).

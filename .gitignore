@@ -19,7 +19,7 @@ experiments/**/*_vectors.json
 
 # Local and historical scratch output
 .local/
-*.log
+/*.log
 .superpowers/
 
 # Isolated implementation worktrees

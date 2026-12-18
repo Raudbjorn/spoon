@@ -2701,7 +2701,7 @@ If any of the above fail expectations, file a follow-up issue / note in the plan
 
 ## Execution handoff
 
-**Plan complete and saved to `docs/superpowers/plans/2026-05-11-mdg-go-phase-a.md`. Two execution options:**
+**Plan complete and saved to `docs/archive/plans/2026-05-11-mdg-go-phase-a.md`. Two execution options:**
 
 **1. Subagent-Driven (recommended)** — I dispatch a fresh subagent per task, review between tasks, fast iteration.
 

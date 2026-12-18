@@ -523,13 +523,13 @@ Each item below has a dedicated design document covering: how the idea was forme
 
 | Item | Origin | Document |
 | --- | --- | --- |
-| Behavioral / execution-pattern embeddings | Perera et al. 2026 — CodeExecutor outperformed graph-structural and general code embedders (AUC 0.9963 vs. 0.9770) | [`../specs/future/future-work-behavioral-embeddings.md`](../specs/future/future-work-behavioral-embeddings.md) |
-| Continual cluster updates (CCD) | GCD survey + ProtoGCD; eliminates re-cluster churn on warm-cache runs | [`../specs/future/future-work-continual-cluster-updates.md`](../specs/future/future-work-continual-cluster-updates.md) |
-| Cross-repo cluster lineage | GCD survey on FCD; lets users see the same archetype across different upstream repos | [`../specs/future/future-work-cross-repo-lineage.md`](../specs/future/future-work-cross-repo-lineage.md) |
-| Hierarchical fork summarization | Dhulshette et al. 2025 — decompose-then-aggregate beats one-shot LLM summarization | [`../specs/future/future-work-hierarchical-summarization.md`](../specs/future/future-work-hierarchical-summarization.md) |
-| AST-based semantic-preserving normalization | Corder (Bui et al. 2021) — apply the 5 transformations *in reverse* at inference time to canonicalize diffs | [`../specs/future/future-work-semantic-preserving-normalization.md`](../specs/future/future-work-semantic-preserving-normalization.md) |
-| Full Module-Dependency-Graph centrality | RepoMaster (Wang et al. NeurIPS 2025) — replace v1's directory-centrality proxy with real per-language import parsing + personalized PageRank | [`../specs/future/future-work-full-mdg-centrality.md`](../specs/future/future-work-full-mdg-centrality.md) |
-| Function-Call-Graph fork analysis | RepoMaster — function-level call-fan-in as a complement to MDG ChangeImpact, sharpens forks-touching-widely-used-code signal | [`../specs/future/future-work-fcg-fork-analysis.md`](../specs/future/future-work-fcg-fork-analysis.md) |
+| Behavioral / execution-pattern embeddings | Perera et al. 2026 — CodeExecutor outperformed graph-structural and general code embedders (AUC 0.9963 vs. 0.9770) | [`../shipped-specs/future-work-behavioral-embeddings.md`](../shipped-specs/future-work-behavioral-embeddings.md) |
+| Continual cluster updates (CCD) | GCD survey + ProtoGCD; eliminates re-cluster churn on warm-cache runs | [`../specs/future/future-work-continual-cluster-updates.md`](../../superpowers/specs/future/future-work-continual-cluster-updates.md) |
+| Cross-repo cluster lineage | GCD survey on FCD; lets users see the same archetype across different upstream repos | [`../specs/future/future-work-cross-repo-lineage.md`](../../superpowers/specs/future/future-work-cross-repo-lineage.md) |
+| Hierarchical fork summarization | Dhulshette et al. 2025 — decompose-then-aggregate beats one-shot LLM summarization | [`../specs/future/future-work-hierarchical-summarization.md`](../../superpowers/specs/future/future-work-hierarchical-summarization.md) |
+| AST-based semantic-preserving normalization | Corder (Bui et al. 2021) — apply the 5 transformations *in reverse* at inference time to canonicalize diffs | [`../shipped-specs/future-work-semantic-preserving-normalization.md`](../shipped-specs/future-work-semantic-preserving-normalization.md) |
+| Full Module-Dependency-Graph centrality | RepoMaster (Wang et al. NeurIPS 2025) — replace v1's directory-centrality proxy with real per-language import parsing + personalized PageRank | [`../shipped-specs/future-work-full-mdg-centrality.md`](../shipped-specs/future-work-full-mdg-centrality.md) |
+| Function-Call-Graph fork analysis | RepoMaster — function-level call-fan-in as a complement to MDG ChangeImpact, sharpens forks-touching-widely-used-code signal | [`../specs/future/future-work-fcg-fork-analysis.md`](../../superpowers/specs/future/future-work-fcg-fork-analysis.md) |
 
 ## Verification command summary
 

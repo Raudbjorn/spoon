@@ -1,7 +1,7 @@
 # Ranking Accuracy Plan
 
 Date: 2026-09-26
-Analysis: `docs/research/2026-09-26-ranking-accuracy.md`
+Analysis: `docs/archive/research/2026-09-26-ranking-accuracy.md`
 Branch: `feat/accuracy-sweep`
 
 Phases are ordered by accuracy gained per unit of work. Each phase is its own

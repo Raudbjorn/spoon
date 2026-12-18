@@ -14,8 +14,8 @@ import (
 // it merge-base-relative (base...head), so upstream commits the fork is
 // behind never appear. A tip-vs-tip diff would report all of them as fork
 // changes; that exact bug produced two confirmed false positives on
-// pbakaus/impeccable (docs/research/2026-09-03-network-wide-distinguishing-
-// file-detection.md). Nothing in this file may consult a tree or tip diff.
+// pbakaus/impeccable (docs/archive/research/2026-09-03-network-wide-
+// distinguishing-file-detection.md). Nothing in this file may consult a tree or tip diff.
 
 type TouchStatus string
 

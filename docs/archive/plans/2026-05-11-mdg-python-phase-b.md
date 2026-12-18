@@ -1503,7 +1503,7 @@ Phase A's acceptance criteria 1 (≥70% overlap with human-judged core modules o
 
 ## Execution handoff
 
-**Plan complete and saved to `docs/superpowers/plans/2026-05-11-mdg-python-phase-b.md`. Two execution options:**
+**Plan complete and saved to `docs/archive/plans/2026-05-11-mdg-python-phase-b.md`. Two execution options:**
 
 **1. Subagent-Driven (recommended)** — I dispatch a fresh subagent per task, review between tasks, fast iteration.
 

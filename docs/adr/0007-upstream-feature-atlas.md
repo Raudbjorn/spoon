@@ -8,7 +8,7 @@
 
 [#152](https://github.com/Raudbjorn/spoon/issues/152) already decided that whole-fork ranking stays, change units are opt-in, and cluster ids, lineage rows, and embedding vectors are not change units. [#212](https://github.com/Raudbjorn/spoon/issues/212) freezes the document later atlas issues emit.
 
-v0 already ships. `spn forks list --change-units` emits `changeUnits.version = "v0"` from `cmd/spn/forks.go`. These tests pin that shape and must keep passing without a new flag: `TestChangeUnitsOutput`, `TestChangeUnitsRejectCSV`, `TestRelatedChangeUnitsUseComparisonBaseline`. `docs/superpowers/skills/using-spn-forks/SKILL.md` already tells agents to read `complete` and `unknown` before counting.
+v0 already ships. `spn forks list --change-units` emits `changeUnits.version = "v0"` from `internal/app/forks/change_units.go` (`ChangeUnits`). These tests pin that shape and must keep passing without a new flag: `TestChangeUnitsOutput`, `TestChangeUnitsRejectCSV`, `TestRelatedChangeUnitsUseComparisonBaseline`. `docs/superpowers/skills/using-spn-forks/SKILL.md` already tells agents to read `complete` and `unknown` before counting.
 
 The November redesign draws `cmd/spoon/ (alias: spn)` as a target topology (`docs/archive/plans/2026-11-03-unified-architecture-redesign.md`). Shipped code is two binaries, one pipeline, output shape only (`AGENTS.md`). This ADR does not collapse them.
 
@@ -59,5 +59,5 @@ Reconsider the embedder boundary if a measured anchor-bucket split shows the lex
 
 - [#152](https://github.com/Raudbjorn/spoon/issues/152), [#212](https://github.com/Raudbjorn/spoon/issues/212)
 - Feature Atlas decision in `docs/archive/plans/2026-11-03-unified-architecture-redesign.md`
-- v0 emission: `cmd/spn/forks.go`
+- v0 emission: `internal/app/forks/change_units.go` (`ChangeUnits`)
 - Schema: `internal/atlas/schema.go`, `internal/atlas/testdata/atlas.v1.json`

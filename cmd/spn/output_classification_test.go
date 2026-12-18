@@ -39,9 +39,6 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 		}
 		got = append(got, outputSites(file, fset)...)
 	}
-	for i := range got {
-		got[i] = normalizeInventorySite(got[i])
-	}
 	sort.Strings(got)
 	want := make([]string, 0, len(approvedOutputSites))
 	for site, kind := range approvedOutputSites {
@@ -49,9 +46,6 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 			t.Fatalf("invalid stream classification for %s: %q", site, kind)
 		}
 		want = append(want, site+"|"+string(kind))
-	}
-	for i := range want {
-		want[i] = normalizeInventorySite(want[i])
 	}
 	sort.Strings(want)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -68,6 +62,8 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 // Related discovery adds an opt-in and structured diagnostics; line shifts below
 // preserve existing stream kinds. Its configuration error is also structured data.
 // Export adds only structured errors and JSON or NDJSON data handoffs.
+// Moving change-unit projection and render helpers to internal/app/forks shifts
+// forks.go sites up; each site keeps its call form and stream kind.
 var approvedOutputSites = map[string]StreamKind{
 	"arena_check.go:14:call:Emit":         StreamData,
 	"arena_check.go:16:call:NewEncoder":   StreamData,
@@ -120,44 +116,8 @@ var approvedOutputSites = map[string]StreamKind{
 	"export_patches.go:16:call:Emit":      StreamData,
 	"export_patches.go:21:call:Emit":      StreamData,
 	"export_patches.go:24:call:Emit":      StreamData,
-	"forks.go:1002:call:Emit":             StreamData,
-	"forks.go:1012:call:Emit":             StreamData,
-	"forks.go:1026:call:Emit":             StreamData,
-	"forks.go:1059:call:Emit":             StreamData,
-	"forks.go:1072:call:Emit":             StreamData,
-	"forks.go:1098:call:Emit":             StreamData,
-	"forks.go:1131:call:add":              StreamData,
-	"forks.go:1136:call:Emit":             StreamData,
-	"forks.go:1145:call:Emit":             StreamData,
-	"forks.go:1150:call:Emit":             StreamData,
-	"forks.go:1152:call:finish":           StreamData,
-	"forks.go:1153:call:Emit":             StreamData,
-	"forks.go:1157:call:WriteNDJSON":      StreamData,
 	"forks.go:123:call:Emit":              StreamData,
-	"forks.go:1348:call:WriteNDJSON":      StreamData,
-	"forks.go:1376:call:WriteNDJSON":      StreamData,
-	"forks.go:1399:call:WriteNDJSON":      StreamData,
-	"forks.go:1415:call:WriteNDJSON":      StreamData,
-	"forks.go:1432:call:WriteNDJSON":      StreamData,
-	"forks.go:1496:call:WriteNDJSON":      StreamData,
-	"forks.go:1504:call:WriteNDJSON":      StreamData,
 	"forks.go:154:call:Emit":              StreamData,
-	"forks.go:1933:call:Emit":             StreamData,
-	"forks.go:1952:call:WriteNDJSON":      StreamData,
-	"forks.go:1976:call:Emit":             StreamData,
-	"forks.go:1980:call:Emit":             StreamData,
-	"forks.go:2071:call:WriteNDJSON":      StreamData,
-	"forks.go:2114:call:WriteNDJSON":      StreamData,
-	"forks.go:2125:call:WriteNDJSON":      StreamData,
-	"forks.go:2155:call:WriteNDJSON":      StreamData,
-	"forks.go:2187:call:WriteNDJSON":      StreamData,
-	"forks.go:2207:call:WriteNDJSON":      StreamData,
-	"forks.go:2224:call:WriteNDJSON":      StreamData,
-	"forks.go:2283:call:Emit":             StreamData,
-	"forks.go:2297:call:WriteNDJSON":      StreamData,
-	"forks.go:2342:call:Emit":             StreamData,
-	"forks.go:2351:call:Emit":             StreamData,
-	"forks.go:2355:call:WriteNDJSON":      StreamData,
 	"forks.go:248:call:Emit":              StreamData,
 	"forks.go:254:call:Emit":              StreamData,
 	"forks.go:261:call:Emit":              StreamData,
@@ -246,6 +206,42 @@ var approvedOutputSites = map[string]StreamKind{
 	"forks.go:960:call:Emit":              StreamData,
 	"forks.go:972:call:WriteNDJSON":       StreamData,
 	"forks.go:999:call:Emit":              StreamData,
+	"forks.go:1002:call:Emit":             StreamData,
+	"forks.go:1012:call:Emit":             StreamData,
+	"forks.go:1026:call:Emit":             StreamData,
+	"forks.go:1059:call:Emit":             StreamData,
+	"forks.go:1072:call:Emit":             StreamData,
+	"forks.go:1098:call:Emit":             StreamData,
+	"forks.go:1131:call:add":              StreamData,
+	"forks.go:1136:call:Emit":             StreamData,
+	"forks.go:1145:call:Emit":             StreamData,
+	"forks.go:1150:call:Emit":             StreamData,
+	"forks.go:1152:call:finish":           StreamData,
+	"forks.go:1153:call:Emit":             StreamData,
+	"forks.go:1157:call:WriteNDJSON":      StreamData,
+	"forks.go:1348:call:WriteNDJSON":      StreamData,
+	"forks.go:1376:call:WriteNDJSON":      StreamData,
+	"forks.go:1399:call:WriteNDJSON":      StreamData,
+	"forks.go:1415:call:WriteNDJSON":      StreamData,
+	"forks.go:1432:call:WriteNDJSON":      StreamData,
+	"forks.go:1496:call:WriteNDJSON":      StreamData,
+	"forks.go:1504:call:WriteNDJSON":      StreamData,
+	"forks.go:1815:call:Emit":             StreamData,
+	"forks.go:1834:call:WriteNDJSON":      StreamData,
+	"forks.go:1858:call:Emit":             StreamData,
+	"forks.go:1862:call:Emit":             StreamData,
+	"forks.go:1953:call:WriteNDJSON":      StreamData,
+	"forks.go:1996:call:WriteNDJSON":      StreamData,
+	"forks.go:2007:call:WriteNDJSON":      StreamData,
+	"forks.go:2037:call:WriteNDJSON":      StreamData,
+	"forks.go:2069:call:WriteNDJSON":      StreamData,
+	"forks.go:2089:call:WriteNDJSON":      StreamData,
+	"forks.go:2106:call:WriteNDJSON":      StreamData,
+	"forks.go:2165:call:Emit":             StreamData,
+	"forks.go:2179:call:WriteNDJSON":      StreamData,
+	"forks.go:2224:call:Emit":             StreamData,
+	"forks.go:2233:call:Emit":             StreamData,
+	"forks.go:2237:call:WriteNDJSON":      StreamData,
 	"main.go:103:call:Emit":               StreamData,
 	"main.go:109:call:writeError":         StreamError,
 	"main.go:112:call:writeError":         StreamError,
@@ -449,18 +445,6 @@ func TestOutputInventoryRejectsNegativeFixtures(t *testing.T) {
 			t.Fatalf("fixture escaped output inventory: %s", source)
 		}
 	}
-}
-
-func normalizeInventorySite(site string) string {
-	if !strings.HasPrefix(site, "forks.go:") {
-		return site
-	}
-	start := len("forks.go:")
-	sep := strings.IndexByte(site[start:], ':')
-	if sep < 0 {
-		return site
-	}
-	return "forks.go:*" + site[start+sep:]
 }
 
 func outputSites(file *ast.File, fset *token.FileSet) []string {

@@ -1128,7 +1128,7 @@ After writing this plan, checked against the spec at `docs/superpowers/specs/fut
 
 ## Execution Handoff
 
-Plan complete and saved to `docs/superpowers/plans/2026-05-13-behavioral-embeddings-sidecar.md`. Two execution options:
+Plan complete and saved to `docs/archive/plans/2026-05-13-behavioral-embeddings-sidecar.md`. Two execution options:
 
 1. **Subagent-Driven** — fresh subagent per task, two-stage review.
 2. **Inline Execution** — execute tasks in this session with checkpoints.

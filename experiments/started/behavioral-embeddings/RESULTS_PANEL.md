@@ -4,7 +4,7 @@
 
 **Date:** 2026-05-13
 **Spec:** `docs/superpowers/specs/2026-05-12-behavioral-embeddings-panel-design.md`
-**Plan:** `docs/superpowers/plans/2026-05-12-behavioral-embeddings-panel.md`
+**Plan:** `docs/archive/plans/2026-05-12-behavioral-embeddings-panel.md`
 **Phase A reference:** `experiments/started/behavioral-embeddings/RESULTS.md`
 **Run on:** vinbonesjr (58 GB RAM, CPU-only; AMD Raphael + Intel Arc A770 hardware, Ollama running CPU-build)
 
@@ -34,7 +34,7 @@ Best delta on the panel: **+0.1196** (Snowflake/snowflake-arctic-embed-l-v2.0). 
 
 Action:
 - Spec status updated from "Rejected" → "Phase B in progress with `Snowflake/snowflake-arctic-embed-l-v2.0`."
-- Phase B sidecar plan written at `docs/superpowers/plans/2026-05-13-behavioral-embeddings-sidecar.md`.
+- Phase B sidecar plan written at `docs/archive/plans/2026-05-13-behavioral-embeddings-sidecar.md`.
 
 ## Substitutions from the spec
 
@@ -94,7 +94,7 @@ step above.
 
 Two additional evaluation datasets were considered but not run in this experiment. Their inclusion would strengthen (or weaken) the verdict on a different axis:
 
-1. **CRAVE** (1,174 PR patches, APPROVE/REQUEST_CHANGES labels). Binary classification axis. Plan: `docs/superpowers/plans/2026-05-13-behavioral-embeddings-crave-supplement.md`. Triggered conditional on the panel verdict (see decision matrix).
+1. **CRAVE** (1,174 PR patches, APPROVE/REQUEST_CHANGES labels). Binary classification axis. Plan: `docs/archive/plans/2026-05-13-behavioral-embeddings-crave-supplement.md`. Triggered conditional on the panel verdict (see decision matrix).
 2. **MULocBench** (3,052 GitHub issues, file localization). Retrieval axis. Closer structural fit to spoon's actual fork-clustering use case than CRAVE. Reserved as a third-axis tiebreaker for borderline cases.
 
 ---

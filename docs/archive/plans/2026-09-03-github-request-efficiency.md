@@ -159,7 +159,7 @@ Files: `cmd/spn/forks.go` (flag switch `:192-502`, validation `:558-566`, option
 
 ## Task 9: docs and research record
 
-Files: `docs/research/2026-09-03-network-wide-distinguishing-file-detection.md` (append to Errata `:383`), new `docs/research/2026-09-03-github-request-efficiency.md`, `docs/superpowers/skills/using-spn-forks/SKILL.md` (`:63-67`, quick-reference `:104-110`), new `docs/superpowers/specs/future/future-work-touching-discovery-mode.md`, copy of this plan to `docs/superpowers/plans/2026-09-03-github-request-efficiency.md`.
+Files: `docs/archive/research/2026-09-03-network-wide-distinguishing-file-detection.md` (append to Errata `:383`), new `docs/archive/research/2026-09-03-github-request-efficiency.md`, `docs/superpowers/skills/using-spn-forks/SKILL.md` (`:63-67`, quick-reference `:104-110`), new `docs/superpowers/specs/future/future-work-touching-discovery-mode.md`, copy of this plan to `docs/archive/plans/2026-09-03-github-request-efficiency.md`.
 
 - Research doc: the verified-endpoints table from the proposal (tree-commit-info adopted with the containment gate; network/meta+chunk rejected), the live measurements above (batch cost from Task 0, 0/24 skip sample, 1383-file diff), the REST/GraphQL before/after from Task 10, and the reasoning for "GraphQL batch first, tree-commit-info second".
 - Errata bullet: "GraphQL pre-filter rejected" (`plan:32`) is reversed: the compare is no longer mandatory for zero-ahead forks.

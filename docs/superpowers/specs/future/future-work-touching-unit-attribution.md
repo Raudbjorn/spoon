@@ -1,7 +1,7 @@
 # Future work: unit-level attribution for `--touching` matches
 
 Status (2026-09-03): PROPOSED. Not started. Depends on `spn forks list --touching`
-(docs/superpowers/plans/2026-09-03-touching-path-filter.md).
+(docs/archive/plans/2026-09-03-touching-path-filter.md).
 
 ## Problem
 

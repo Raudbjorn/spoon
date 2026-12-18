@@ -3,7 +3,7 @@
 Date: 2026-09-03
 Branch: `network-wide-distinguished-file-detection` (on top of the shipped `--touching`)
 Source proposal: `/home/svnbjrn/.docs/spoon-github-internal-endpoints-tree-commit-info-network-chunk-proposal-20260903.md`
-Plan: `docs/superpowers/plans/2026-09-03-github-request-efficiency.md`
+Plan: `docs/archive/plans/2026-09-03-github-request-efficiency.md`
 
 ## Purpose
 

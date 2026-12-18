@@ -4,7 +4,7 @@ Date: 2026-09-26
 Branch: `feat/accuracy-sweep` (on top of `fix/invalid-utf8-patches`, PR #134)
 Input: `spoon-export-ggml-org-llama.cpp-2026-09-26.json` (TUI `[E]` export, 27 MB,
 gitignored) and an external critique of it
-Plan: `docs/superpowers/plans/2026-09-26-ranking-accuracy.md`
+Plan: `docs/archive/plans/2026-09-26-ranking-accuracy.md`
 
 ## Purpose
 

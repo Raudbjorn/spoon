@@ -4,8 +4,8 @@
 outcome (`Snowflake/snowflake-arctic-embed-l-v2.0` cleared the gate, Phase B in
 progress). Retained as the design of record.
 **Parent context:**
-- Phase A spec (rejected): `docs/superpowers/specs/future/future-work-behavioral-embeddings.md`
-- Phase A plan: `docs/superpowers/plans/2026-05-11-behavioral-embeddings-validation.md`
+- Phase A spec (rejected): `docs/archive/shipped-specs/future-work-behavioral-embeddings.md`
+- Phase A plan: `docs/archive/plans/2026-05-11-behavioral-embeddings-validation.md`
 - Phase A results: `experiments/started/behavioral-embeddings/RESULTS.md`
 - Phase A PR: #13
 
@@ -84,7 +84,7 @@ On the best-performing model in the panel:
 ## Deliverables
 
 1. **This design doc** at `docs/superpowers/specs/2026-05-12-behavioral-embeddings-panel-design.md`.
-2. **Implementation plan** at `docs/superpowers/plans/2026-05-12-behavioral-embeddings-panel.md`, written next via the writing-plans skill.
+2. **Implementation plan** at `docs/archive/plans/2026-05-12-behavioral-embeddings-panel.md`, written next via the writing-plans skill.
 3. **Code changes** on branch `behavioral-embeddings-validation`:
    - `experiments/started/behavioral-embeddings/embed_codeexecutor.py` → renamed `embed_hf.py`; max_length now dynamic.
    - `experiments/started/behavioral-embeddings/embed_nomic.py`: `num_ctx=8192` in the API call.

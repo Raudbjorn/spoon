@@ -2,7 +2,7 @@
 
 > **Superseded in part (2026-08-12).** Voyage AI added an optional external
 > embedder and reranker alongside fastembed; see the top entry in
-> [removal-log.md](removal-log.md) and [../embedders.md](../embedders.md).
+> [removal-log.md](removal-log.md) and [../embedders.md](../../embedders.md).
 > Everything below still describes the default, no-API-key configuration, and the
 > claims about `QueryScorer` being unimplemented and `queryMethod` defaulting to
 > `"openvino"` no longer hold.

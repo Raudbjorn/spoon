@@ -3547,7 +3547,7 @@ Success: bare JSON to stdout. Failure: structured envelope to stderr:
 {"error": {"code": "policy_violation", "message": "...", "remediation": "spn threads resolve owner/repo#42 PRRT_... --body \"...\"", "retryable": false, "details": {...}}}
 ```
 
-See [`docs/superpowers/specs/2026-05-10-spn-bifurcation-design.md`](docs/superpowers/specs/2026-05-10-spn-bifurcation-design.md) for the full design.
+See [`docs/superpowers/specs/2026-05-10-spn-bifurcation-design.md`](../../superpowers/specs/2026-05-10-spn-bifurcation-design.md) for the full design.
 ```
 
 - [ ] **Step 2: Commit**
@@ -3581,7 +3581,7 @@ No outstanding placeholders. Type names match across tasks (`ReviewThreadWithPol
 
 ---
 
-Plan complete and saved to `docs/superpowers/plans/2026-05-10-spn-bifurcation.md`. Two execution options:
+Plan complete and saved to `docs/archive/plans/2026-05-10-spn-bifurcation.md`. Two execution options:
 
 **1. Subagent-Driven (recommended)** — I dispatch a fresh subagent per task, review between tasks, fast iteration.
 
