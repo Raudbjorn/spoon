@@ -1,7 +1,6 @@
 package atlas
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 )
@@ -10,8 +9,7 @@ import (
 // It returns missing when either record lacks numeric_outputs.
 func EquivLedger(r io.Reader, a, b string, maxAbs float32, maxULP uint32) (string, error) {
 	var values = map[string][]float32{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	sc := newLedgerScanner(r)
 	for sc.Scan() {
 		var rec struct {
 			Type    string    `json:"type"`

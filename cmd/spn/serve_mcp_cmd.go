@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"os"
 
@@ -9,42 +10,37 @@ import (
 	"github.com/svnbjrn/spoon/internal/atlas"
 )
 
+// mcpMaxMessageBytes bounds one JSON-RPC request line on stdin.
+const mcpMaxMessageBytes = 8 << 20
+
 func doServeMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		return agentio.NewError(agentio.CodeBadInput, "usage: forks serve-mcp <ledger>", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
+	ledger := args[0]
+	if _, err := os.Stat(ledger); err != nil {
+		return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "")).Emit(stderr)
+	}
+	srv := atlas.MCPServer{
+		Name:       "spn",
+		Version:    version,
+		OpenLedger: func() (io.ReadCloser, error) { return os.Open(ledger) },
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
 	sc := bufio.NewScanner(stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	sc.Buffer(make([]byte, 0, 64*1024), mcpMaxMessageBytes)
 	for sc.Scan() {
-		f, err := os.Open(args[0])
-		if err != nil {
-			return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "")).Emit(stderr)
+		reply := srv.Handle(sc.Bytes())
+		if reply == nil {
+			continue
 		}
-		out, callErr := atlas.HandleSearch(bytesReader(sc.Bytes()), f)
-		_ = f.Close()
-		if callErr != nil {
-			return agentio.NewError(agentio.CodeBadInput, callErr.Error(), agentio.RemediationBadInput("forks", "")).Emit(stderr)
-		}
-		if _, err := stdout.Write(append(out, '\n')); err != nil {
+		if err := enc.Encode(reply); err != nil {
 			return 1
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return 1
+		return agentio.NewError(agentio.CodeBadInput, "reading MCP stdin: "+err.Error(), agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 	return 0
-}
-
-// bytesReader avoids exposing a mutable buffer to the request decoder.
-func bytesReader(p []byte) io.Reader { return &staticReader{p: append([]byte(nil), p...)} }
-
-type staticReader struct{ p []byte }
-
-func (r *staticReader) Read(p []byte) (int, error) {
-	if len(r.p) == 0 {
-		return 0, io.EOF
-	}
-	n := copy(p, r.p)
-	r.p = r.p[n:]
-	return n, nil
 }

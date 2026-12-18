@@ -547,7 +547,11 @@ func unitRecord(u ChangeUnit, clusterID string) map[string]any {
 		if p == "" {
 			p = op.BasePath
 		}
-		ops = append(ops, map[string]string{"path": p, "op": op.Op})
+		rec := map[string]string{"path": p, "op": op.Op}
+		if op.Op == OpRename && op.BasePath != "" && op.BasePath != p {
+			rec["base_path"] = op.BasePath
+		}
+		ops = append(ops, rec)
 	}
 	var spans []map[string]any
 	for _, s := range u.FileSpans {
@@ -598,6 +602,9 @@ func unitRecord(u ChangeUnit, clusterID string) map[string]any {
 		"touched_symbols": symbols,
 		"patch_oid":       oid,
 		"patch_preview":   u.PatchPreview,
+	}
+	if u.PatchPayload != "" {
+		rec["patch_payload"] = u.PatchPayload
 	}
 	if len(u.CommitSHAs) > 0 {
 		rec["commit_shas"] = u.CommitSHAs

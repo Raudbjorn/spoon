@@ -26,20 +26,37 @@ func Compose(ids []string, module, adjacency string, probe func(a, b string) Rep
 }
 
 type ComposeResult struct {
-	PatchFiles []string `json:"patch_files"`
-	Status     string   `json:"status"`
-	Conflict   string   `json:"conflict,omitempty"`
+	PatchFiles   []string `json:"patch_files"`
+	Status       string   `json:"status"`
+	Conflict     string   `json:"conflict,omitempty"`
+	CleanupError string   `json:"cleanup_error,omitempty"`
 }
 
 // ComposeLedger applies selected unit payloads cumulatively in a detached
 // temporary worktree. The caller's checkout is never modified.
-func ComposeLedger(ctx context.Context, repo, outDir string, units []ChangeUnit, ids []string) (ComposeResult, error) {
+//
+// Only patch_payload is applied. A unit without one (a ledger written before
+// payloads existed, or a file the forge sent no patch for) is refused rather
+// than replaced by patch_preview, which is capped and can drop whole files.
+func ComposeLedger(ctx context.Context, repo, outDir string, units []ChangeUnit, ids []string) (result ComposeResult, err error) {
 	if repo == "" {
 		return ComposeResult{}, fmt.Errorf("compose requires a checkout")
 	}
 	by := map[string]ChangeUnit{}
 	for _, u := range units {
 		by[u.UnitID] = u
+	}
+	for _, id := range ids {
+		if !safeUnitID(id) {
+			return ComposeResult{}, fmt.Errorf("invalid unit id %q", id)
+		}
+		u, ok := by[id]
+		if !ok {
+			return ComposeResult{}, fmt.Errorf("unit %s is not in the ledger", id)
+		}
+		if u.PatchPayload == "" {
+			return ComposeResult{}, fmt.Errorf("unit %s has no patch_payload; regenerate the ledger with `spn forks list --view=atlas` (patch_preview is not applied)", id)
+		}
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return ComposeResult{}, err
@@ -48,27 +65,18 @@ func ComposeLedger(ctx context.Context, repo, outDir string, units []ChangeUnit,
 	if err != nil {
 		return ComposeResult{}, err
 	}
-	defer os.RemoveAll(work)
-	add := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "add", "--detach", work, "HEAD")
-	add.Env = sanitizedGitEnv()
-	if out, err := add.CombinedOutput(); err != nil {
-		return ComposeResult{}, fmt.Errorf("worktree: %w: %s", err, out)
+	if err := addDetachedWorktree(ctx, repo, work); err != nil {
+		_ = os.RemoveAll(work)
+		return ComposeResult{}, err
 	}
 	defer func() {
-		rm := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "remove", "--force", work)
-		rm.Env = sanitizedGitEnv()
-		_ = rm.Run()
+		if cleanupErr := removeWorktree(repo, work); cleanupErr != nil {
+			result.CleanupError = cleanupErr.Error()
+		}
 	}()
-	result := ComposeResult{Status: "clean"}
+	result = ComposeResult{Status: "clean"}
 	for i, id := range ids {
-		u, ok := by[id]
-		if !ok || u.PatchPayload == "" && u.PatchPreview == "" {
-			return result, fmt.Errorf("unit %s has no patch payload", id)
-		}
-		payload := u.PatchPayload
-		if payload == "" {
-			payload = u.PatchPreview
-		}
+		payload := by[id].PatchPayload
 		short := id
 		if len(short) > 12 {
 			short = short[:12]

@@ -31,8 +31,10 @@ func doPort(args []string, stdout, stderr io.Writer) int {
 			to = args[i]
 		}
 	}
-	if from == "" || to == "" {
-		return agentio.NewError(agentio.CodeBadInput, "port requires --from and --to", agentio.RemediationBadInput("forks", "")).Emit(stderr)
+	backends := parseBackendList(from)
+	to = strings.TrimSpace(to)
+	if len(backends) == 0 || to == "" {
+		return agentio.NewError(agentio.CodeBadInput, "port requires --from with at least one backend and --to", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 	f, err := os.Open(args[0])
 	if err != nil {
@@ -43,9 +45,22 @@ func doPort(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return agentio.NewError(agentio.CodeBadInput, err.Error(), agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
-	dossier := atlas.PortingDossier(units, strings.Split(from, ","), to)
+	dossier := atlas.PortingDossier(units, backends, to)
 	if err := json.NewEncoder(stdout).Encode(dossier); err != nil {
 		return 1
 	}
 	return 0
+}
+
+// parseBackendList splits a comma-separated --from value, trimming spaces and
+// dropping empty entries. An empty entry would match every unit whose path
+// names no backend.
+func parseBackendList(list string) []string {
+	var out []string
+	for _, b := range strings.Split(list, ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			out = append(out, b)
+		}
+	}
+	return out
 }
