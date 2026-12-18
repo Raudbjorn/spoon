@@ -172,3 +172,18 @@ func TestArenaFailedRemoveFallsBackToPrune(t *testing.T) {
 	}
 	assertNoArenaWorktrees(t, dir)
 }
+
+// A timed-out `sh -c` must not leave its background children running: the
+// whole process group is killed, so Wait returns well before the sleeps end.
+func TestArenaTimeoutKillsProcessGroup(t *testing.T) {
+	repo := arenaRepo(t)
+	start := time.Now()
+	got := Arena(t.Context(), repo, []string{arenaPatch(t)}, ArenaRunOptions{Command: "sleep 30 & sleep 30; wait", Timeout: 200 * time.Millisecond})
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("killed command held its pipes for %s", elapsed)
+	}
+	if len(got) != 1 || got[0].Status != "timeout" {
+		t.Fatalf("%+v", got)
+	}
+	assertNoArenaWorktrees(t, repo)
+}

@@ -121,6 +121,7 @@ func runArenaCommand(ctx context.Context, work string, opts ArenaRunOptions) (st
 	run.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home}
 	run.Stdout, run.Stderr = tail, tail
 	run.WaitDelay = arenaWaitDelay
+	killProcessGroupOnCancel(run)
 	err = run.Run()
 	switch {
 	case ctx.Err() != nil:

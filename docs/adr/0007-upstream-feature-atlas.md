@@ -34,13 +34,15 @@ Unknown is omission, not a zero. A nil pointer or an omitted field means not com
 
 `replay_status` is `clean`, `conflicted`, `unrelated`, `unsupported-custom-driver`, `error`, or `unavailable`. `unavailable` means spoon did not run merge-tree. It is not `clean` and not `error`. `hunk_disjoint` is not a status. Path overlap is a metric, not proof that a merge is clean. `mdg_coupled` is a separate boolean. Spoon does not classify boilerplate overlap and does not run a build.
 
-`patch_preview` is capped at `PreviewLineCap` (80) changed lines and may set `patch_truncated`. `patch_oid` is the uncapped object a later merger may replay. A preview is never that object.
+`patch_preview` is capped at `PreviewLineCap` (80) changed lines and may set `patch_truncated`. `patch_payload` is the uncapped object a merger replays: the unit's own hunks under `git apply` headers (`/dev/null` for added and deleted files, `rename from`/`rename to` for renames), or absent when the forge sent no patch. `patch_oid` hashes the raw forge patches so exact duplicates match across forks. A preview is never the replayed object; `spn forks compose` refuses a unit without `patch_payload`.
 
 Classification stays the v0 kinds (`source`, `test`, `docs`, `ci`, `vendored`, `lockfile`, `generated`, `formatting`, `unknown`). Do not add `feature` or `bugfix` here. A Git hunk header is an anchor of kind `header`, not a symbol.
 
 ## Merger handoff
 
-Spoon stays deterministic through conflict extraction. No LLM, no sandbox, no build or test of fork code, no semantic resolution.
+Spoon stays deterministic through conflict extraction. No LLM, no sandbox, no semantic resolution. Spoon does not build or test fork code on its own.
+
+Amendment (2026-12-18): `spn forks arena --run <command>` is the one exception, and only when the caller passes `--run`. Each candidate patch is applied in a detached temporary worktree of the caller's HEAD and the command runs there through `sh -c`. Because the patch is untrusted fork content that can rewrite build and test scripts, the command gets only `PATH` from the caller, plus a temporary `HOME`/`TMPDIR`, so tokens such as `GITHUB_TOKEN` do not reach it. It runs under a per-candidate timeout (`--timeout`, default 10m) that kills its process group, keeps only the last 64 KiB of output, and the worktree is removed even on timeout or interrupt. This is not a sandbox: the command can still read files the user can read and reach the network. Without `--run`, `arena` is the `git apply --check` preflight and runs nothing.
 
 A later issue may write a content-addressed manifest with `schema_version: "spoon-merge-bundle.v1"`. That manifest is not a mrgr `CorpusRecordV2`. A corpus record is an enumerated two-parent merge commit. A fork tip against upstream HEAD is a synthetic pair, and the manifest must say so. It carries both parent object ids, every merge-base, nullable stage object ids, conflict paths, the automatic tree id, raw `git --version`, and the command `git merge-tree --write-tree --messages -z P1 P2` when spoon ran it. It does not store source text. It does not pass an explicit merge-base. An external merge driver is quarantined, not executed.
 

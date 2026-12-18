@@ -9,9 +9,9 @@ import (
 	"github.com/svnbjrn/spoon/internal/atlas"
 )
 
-func doSearchLedger(args []string, stdout io.Writer, stderr io.Writer) int {
+func doSearchLedger(verb string, args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(args) < 2 {
-		return agentio.NewError(agentio.CodeBadInput, "usage: forks search <ledger> <query>", agentio.RemediationBadInput("forks", "")).Emit(stderr)
+		return agentio.NewError(agentio.CodeBadInput, "usage: forks "+verb+" <ledger> <query>", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 	f, err := os.Open(args[0])
 	if err != nil {

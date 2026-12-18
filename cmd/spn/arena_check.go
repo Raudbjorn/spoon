@@ -17,8 +17,8 @@ import (
 // it is the git apply --check preflight and exits 0 whatever the statuses. With
 // --run each candidate runs in its own worktree and the exit code is 1 unless
 // every candidate passed.
-func doArenaCheck(args []string, stdout, stderr io.Writer) int {
-	usage := "usage: forks arena <repo> <patch>... [--run <command> [--timeout <duration>]]"
+func doArenaCheck(verb string, args []string, stdout, stderr io.Writer) int {
+	usage := "usage: forks " + verb + " <repo> <patch>... [--run <command> [--timeout <duration>]]"
 	if len(args) < 2 {
 		return agentio.NewError(agentio.CodeBadInput, usage, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
@@ -46,7 +46,7 @@ func doArenaCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(patches) == 0 {
-		return agentio.NewError(agentio.CodeBadInput, "arena requires at least one patch", agentio.RemediationBadInput("forks", "")).Emit(stderr)
+		return agentio.NewError(agentio.CodeBadInput, verb+" requires at least one patch", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 	if timeoutSet && opts.Command == "" {
 		return agentio.NewError(agentio.CodeBadInput, "--timeout applies only with --run", agentio.RemediationBadInput("forks", "")).Emit(stderr)

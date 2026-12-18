@@ -16,7 +16,7 @@ func TestArenaCheckVerb(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	if code := doArenaCheck([]string{dir, patch}, &out, &errOut); code != 0 {
+	if code := doArenaCheck("arena", []string{dir, patch}, &out, &errOut); code != 0 {
 		t.Fatal(code, errOut.String())
 	}
 	if !strings.Contains(out.String(), `"status":"conflict"`) {
@@ -50,7 +50,7 @@ func TestArenaRunExitCode(t *testing.T) {
 		code            int
 	}{{"true", "passed", 0}, {"false", "failed", 1}} {
 		var out, errOut bytes.Buffer
-		if code := doArenaCheck([]string{dir, patch, "--run", tc.command, "--timeout", "1m"}, &out, &errOut); code != tc.code {
+		if code := doArenaCheck("arena", []string{dir, patch, "--run", tc.command, "--timeout", "1m"}, &out, &errOut); code != tc.code {
 			t.Fatalf("%s: exit %d, want %d: %s %s", tc.command, code, tc.code, out.String(), errOut.String())
 		}
 		if !strings.Contains(out.String(), `"status":"`+tc.status+`"`) {
@@ -61,7 +61,7 @@ func TestArenaRunExitCode(t *testing.T) {
 
 func TestArenaTimeoutRequiresRun(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := doArenaCheck([]string{t.TempDir(), "x.patch", "--timeout", "1m"}, &out, &errOut); code == 0 {
+	if code := doArenaCheck("arena", []string{t.TempDir(), "x.patch", "--timeout", "1m"}, &out, &errOut); code == 0 {
 		t.Fatal("expected bad input")
 	}
 }
