@@ -62,9 +62,14 @@ func TestProductionWritesUseTypedOutput(t *testing.T) {
 // Related discovery adds an opt-in and structured diagnostics; line shifts below
 // preserve existing stream kinds. Its configuration error is also structured data.
 // Export adds only structured errors and JSON or NDJSON data handoffs.
+// Arena adds --run/--timeout validation errors; all arena sites are structured data.
 var approvedOutputSites = map[string]StreamKind{
-	"arena_check.go:14:call:Emit":         StreamData,
-	"arena_check.go:16:call:NewEncoder":   StreamData,
+	"arena_check.go:23:call:Emit":         StreamData,
+	"arena_check.go:32:call:Emit":         StreamData,
+	"arena_check.go:39:call:Emit":         StreamData,
+	"arena_check.go:49:call:Emit":         StreamData,
+	"arena_check.go:52:call:Emit":         StreamData,
+	"arena_check.go:62:call:NewEncoder":   StreamData,
 	"atlas_view.go:20:call:WriteString":   StreamData,
 	"atlas_view.go:24:call:WriteString":   StreamData,
 	"atlas_view.go:28:call:NewEncoder":    StreamData,
