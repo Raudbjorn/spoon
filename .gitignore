@@ -28,3 +28,6 @@ packaging/arch/*.old/
 packaging/arch/*.pkg.tar.zst
 packaging/arch/*.log
 .do-not-commit/
+
+# Agent session transcripts (private config, paths and memory excerpts; repo is public)
+codex-session-*.md
