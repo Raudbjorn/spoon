@@ -71,6 +71,19 @@ func (b BlobSHA) MarshalJSON() ([]byte, error) {
 	return json.Marshal(b.SHA)
 }
 
+func (b *BlobSHA) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*b = BlobSHA{Null: true}
+		return nil
+	}
+	var sha string
+	if err := json.Unmarshal(raw, &sha); err != nil {
+		return err
+	}
+	*b = BlobSHA{SHA: sha}
+	return nil
+}
+
 type FileOp struct {
 	Op          string   `json:"op"`
 	BasePath    string   `json:"base_path,omitempty"`
@@ -84,6 +97,8 @@ type FileSpan struct {
 	Path      string `json:"path"`
 	BaseStart *int   `json:"base_start,omitempty"`
 	BaseEnd   *int   `json:"base_end,omitempty"`
+	HeadStart *int   `json:"head_start,omitempty"`
+	HeadEnd   *int   `json:"head_end,omitempty"`
 }
 
 // Anchor is a Git hunk header unless Kind is a symbol kind. A header is not a symbol.
@@ -112,6 +127,7 @@ type ChangeUnit struct {
 	FileOps           []FileOp     `json:"file_ops,omitempty"`
 	HasTests          *bool        `json:"has_tests,omitempty"`
 	DepDelta          []string     `json:"dep_delta,omitempty"`
+	PatchPayload      string       `json:"-"`
 	PatchPreview      string       `json:"patch_preview,omitempty"`
 	PatchLines        *int         `json:"patch_lines,omitempty"`
 	PatchTruncated    *bool        `json:"patch_truncated,omitempty"`

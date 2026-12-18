@@ -121,3 +121,10 @@ Full detail in [current-state.md](current-state.md). Summary:
   optional SHA-256 verification) remains.
 - **Store:** libsql at `$XDG_CONFIG_HOME/spoon/spoon.db` with legacy-data
   migration.
+
+## 2026-12-16 — Atlas view does not provision an embedder
+
+Not a removal. ADR 0007 keeps Voyage and fastembed. `spn forks list --view=atlas`
+sets the existing no-embed path, so the atlas document is built from already
+fetched diffs and never calls `embed.Embedder` or `embed.QueryScorer`.
+`voyagerank.go` stays.

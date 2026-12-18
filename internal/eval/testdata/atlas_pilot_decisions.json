@@ -1,0 +1,31 @@
+{
+  "convergence": [
+    {"pair": "004/010", "decision": "positive", "retrieved": "yes"},
+    {"pair": "406/411", "decision": "positive", "retrieved": "no"},
+    {"pair": "204/210", "decision": "negative", "retrieved": "yes"},
+    {"pair": "001/002", "decision": "mirror", "retrieved": "excluded"},
+    {"pair": "207/213", "decision": "negative", "retrieved": "control"}
+  ],
+  "drift": [
+    {"ids": "204,210", "declaration": "Event.ParsePayload", "outcome": "edited"},
+    {"ids": "201,208", "declaration": "Client", "outcome": "edited"},
+    {"ids": "204,210", "declaration": "TestParseWebHook", "outcome": "edited"},
+    {"ids": "003,004", "declaration": "readColumn", "outcome": "edited"},
+    {"ids": "003,004", "declaration": "readPage", "outcome": "edited"},
+    {"ids": "008,012", "declaration": "parquetQuery", "outcome": "edited"},
+    {"ids": "004,006", "declaration": "parquetRead", "outcome": "edited"},
+    {"ids": "004,006", "declaration": "assembleAsync", "outcome": "edited"},
+    {"ids": "001,003,004,006", "declaration": "readRowGroup", "outcome": "edited"},
+    {"ids": "004,012", "declaration": "ParquetQueryOperator", "outcome": "unchanged"},
+    {"ids": "004,010", "declaration": "flatten", "outcome": "unchanged"}
+  ],
+  "hotspots": [
+    {"symbol": "readRowGroup", "retained": 4, "related_excluded": "002"}
+  ],
+  "pairing": [
+    {"donor": "004", "receiver": "010", "outcome": "applies_incompatible"},
+    {"donor": "010", "receiver": "004", "outcome": "apply_failed"},
+    {"donor": "210", "receiver": "204", "outcome": "apply_failed"},
+    {"donor": "006", "receiver": "003", "outcome": "apply_failed"}
+  ]
+}

@@ -179,7 +179,7 @@ Nouns and verbs:
         Write a TUI-compatible JSON document for offline evaluation, or one
         fork per NDJSON line. Use -o FILE to save the output instead of stdout.
   forks list <repo|topic:NAME> [--tier 1|2|3] [--top N] [--budget N] [--shortlist N] [--shortlist-rule expected|membership] [--rank-diagnostics] [--eb [--prior-scale F]] [--bot-allowlist L] [--refresh|--no-cache] [--csv] [--forge github|gitlab] [--forge-host H]
-                    [--rpm N] [--patterns] [--change-units] [--files] [--commits] [--commit-files]
+                    [--rpm N] [--patterns] [--change-units] [--view=atlas] [--files] [--commits] [--commit-files]
                     [--commit-file-budget N] [--web-diff] [--local-branch-scan]
                     [--related-repo OWNER/REPO] (repeatable; max 20 public GitHub repos)
                     [--related-discovery] (search public GitHub history via commit search and local Git)
