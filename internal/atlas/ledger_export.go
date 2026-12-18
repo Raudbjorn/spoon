@@ -1,7 +1,6 @@
 package atlas
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,8 +38,7 @@ func ComposeFromLedger(r io.Reader, dir string, ids []string) ([]string, error) 
 		return nil, err
 	}
 	found := map[string]bool{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	sc := newLedgerScanner(r)
 	n := 0
 	for sc.Scan() {
 		var rec map[string]any

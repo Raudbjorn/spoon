@@ -129,13 +129,13 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 	case "export-patches":
 		return doExportPatches(rest, stderr)
 	case "search":
-		return doSearchLedger(rest, stdout, stderr)
+		return doSearchLedger(verb, rest, stdout, stderr)
 	case "watch-diff":
-		return doWatchDiff(rest, stdout, stderr)
+		return doWatchDiff(verb, rest, stdout, stderr)
 	case "mcp":
 		return doMCP(rest, os.Stdin, stdout, stderr)
-	case "arena-check":
-		return doArenaCheck(rest, stdout, stderr)
+	case "arena", "arena-check":
+		return doArenaCheck(verb, rest, stdout, stderr)
 	case "equiv":
 		return doEquiv(rest, stdout, stderr)
 	case "validate":
@@ -147,9 +147,9 @@ func runForksWithEffectiveDeps(args []string, stdout, stderr io.Writer, effectiv
 	case "port":
 		return doPort(rest, stdout, stderr)
 	case "explore":
-		return doSearchLedger(rest, stdout, stderr)
+		return doSearchLedger(verb, rest, stdout, stderr)
 	case "watch":
-		return doWatchDiff(rest, stdout, stderr)
+		return doWatchDiff(verb, rest, stdout, stderr)
 	default:
 		return agentio.NewError(agentio.CodeBadInput, "unknown verb: "+verb, agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}

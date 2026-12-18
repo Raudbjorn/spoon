@@ -9,9 +9,9 @@ import (
 	"github.com/svnbjrn/spoon/internal/atlas"
 )
 
-func doWatchDiff(args []string, stdout, stderr io.Writer) int {
+func doWatchDiff(verb string, args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 {
-		return agentio.NewError(agentio.CodeBadInput, "usage: forks watch-diff <prev.json> <next.json>", agentio.RemediationBadInput("forks", "")).Emit(stderr)
+		return agentio.NewError(agentio.CodeBadInput, "usage: forks "+verb+" <prev.json> <next.json>", agentio.RemediationBadInput("forks", "")).Emit(stderr)
 	}
 	prev, err := readTipMap(args[0])
 	if err != nil {
