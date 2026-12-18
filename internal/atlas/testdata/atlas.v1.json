@@ -1,0 +1,62 @@
+{
+  "schema_version": "atlas.v1",
+  "complete": true,
+  "units": [
+    {
+      "unit_id": "u1",
+      "source_fork": "o/f",
+      "lineage_root": "o/upstream",
+      "branch": "feat",
+      "merge_base_sha": "base",
+      "head_sha": "head",
+      "commit_shas": [
+        "c1"
+      ],
+      "classification": "source",
+      "granularity": "file_fallback",
+      "slice_containment": "entangled_shared_glue",
+      "shared_glue_hunks": [
+        "go.mod:1"
+      ],
+      "file_ops": [
+        {
+          "op": "add",
+          "head_path": "pkg/a.go",
+          "base_blob_sha": null,
+          "head_blob_sha": "aaaa"
+        }
+      ],
+      "replay_status": "unavailable"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "c1",
+      "unit_ids": [
+        "u1"
+      ],
+      "join": "new_file",
+      "independent_source_count": 1
+    }
+  ],
+  "composites": [
+    {
+      "id": "k1",
+      "member_ids": [
+        "c1"
+      ],
+      "adjacency": "path",
+      "replay_status": "clean",
+      "mdg_coupled": true
+    }
+  ],
+  "missing_extension_points": [
+    {
+      "path": "pkg/store.go",
+      "symbol": "NewStore",
+      "unit_ids": [
+        "u1"
+      ]
+    }
+  ]
+}
