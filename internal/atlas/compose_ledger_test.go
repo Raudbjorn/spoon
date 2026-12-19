@@ -32,3 +32,16 @@ func TestComposeFromLedger(t *testing.T) {
 		t.Fatalf("%v %q", err, got)
 	}
 }
+
+func TestComposeFromLedgerPrefersPatchPayload(t *testing.T) {
+	body := `{"type":"unit","unit_id":"u1","patch_preview":"short\n","patch_payload":"full-headered-payload\n"}` + "\n"
+	dir := t.TempDir()
+	missing, err := ComposeFromLedger(strings.NewReader(body), dir, []string{"u1"})
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("missing=%v err=%v", missing, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "01-u1.patch"))
+	if err != nil || string(got) != "full-headered-payload\n" {
+		t.Fatalf("%v %q", err, got)
+	}
+}

@@ -317,7 +317,7 @@ func fileUnit(in ForkView, f forge.FileDiff, gran string) (ChangeUnit, error) {
 		n := p.Lines
 		cu.PatchLines = &n
 	}
-	trunc := p.Truncated || len(f.Patch) > maxPatchBytes
+	trunc := p.Truncated || len(f.Patch) > maxPatchPayloadBytes
 	cu.PatchTruncated = &trunc
 	cu.PatchOID = patchOID(f.Patch)
 	id, err := UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: cu.FileOps, Spans: cu.FileSpans})
@@ -384,8 +384,9 @@ func fileOp(f forge.FileDiff) FileOp {
 }
 
 // unitPayload joins the payloads of a hunk-sliced unit's files, keeping only
-// the unit's own hunks. It returns "" when any file has no usable patch, so
-// compose refuses the unit instead of applying part of it.
+// the unit's own hunks. It returns "" when any file has no usable patch or the
+// combined payload exceeds maxPatchPayloadBytes, so compose refuses the unit
+// instead of applying part of it or emitting an oversized ledger line.
 func unitPayload(byPath map[string]forge.FileDiff, paths []string, hunks map[string]map[int]bool) string {
 	var b strings.Builder
 	for _, p := range paths {
@@ -395,6 +396,9 @@ func unitPayload(byPath map[string]forge.FileDiff, paths []string, hunks map[str
 		}
 		one := PatchPayload(f, hunks[p])
 		if one == "" {
+			return ""
+		}
+		if b.Len()+len(one) > maxPatchPayloadBytes {
 			return ""
 		}
 		b.WriteString(one)

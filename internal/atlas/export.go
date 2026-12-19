@@ -6,9 +6,15 @@ import (
 	"path/filepath"
 )
 
-// ExportPatches writes one file per selected unit. The file is the patch
-// preview, not a guaranteed apply-clean commit. Missing ids are returned.
+// ExportPatches writes one file per selected unit, preferring PatchPayload and
+// falling back to PatchPreview when no payload is present. Missing ids are
+// returned. Invalid/traversal unit ids fail before any files are written.
 func ExportPatches(dir string, units []ChangeUnit, ids []string) ([]string, error) {
+	for _, id := range ids {
+		if !safeUnitID(id) {
+			return nil, fmt.Errorf("invalid unit id %q", id)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}

@@ -27,3 +27,15 @@ func TestExportPatchesWritesOnlySelected(t *testing.T) {
 		t.Fatal("unselected patch was written")
 	}
 }
+
+func TestExportPatchesRejectsTraversalID(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "nested")
+	_, err := ExportPatches(dir, []ChangeUnit{{UnitID: "../escape", PatchPayload: "x"}}, []string{"../escape"})
+	if err == nil {
+		t.Fatal("expected error for traversal unit id")
+	}
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("created directory before validating ids: %v", statErr)
+	}
+}
