@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strings"
 )
 
 // mcpLatestProtocol is answered when a client asks for a version this server
@@ -44,8 +45,12 @@ var searchFeaturesTool = map[string]any{
 // input and notifications (messages without an id). Malformed input gets a
 // JSON-RPC error reply, so a stdio loop can keep serving.
 func (s MCPServer) Handle(msg []byte) any {
-	if len(bytes.TrimSpace(msg)) == 0 {
+	trimmed := bytes.TrimSpace(msg)
+	if len(trimmed) == 0 {
 		return nil
+	}
+	if !json.Valid(trimmed) {
+		return rpcError(nil, rpcParseError, "parse error: malformed JSON")
 	}
 	var in struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -53,14 +58,18 @@ func (s MCPServer) Handle(msg []byte) any {
 		Method  string          `json:"method"`
 		Params  json.RawMessage `json:"params"`
 	}
-	if err := json.Unmarshal(msg, &in); err != nil {
-		return rpcError(nil, rpcParseError, "parse error: "+err.Error())
+	if err := json.Unmarshal(trimmed, &in); err != nil {
+		return rpcError(nil, rpcInvalidRequest, "invalid request: "+err.Error())
 	}
 	if len(in.ID) == 0 {
 		return nil
 	}
+	id := bytes.TrimSpace(in.ID)
+	if !validRPCID(id) {
+		return rpcError(nil, rpcInvalidRequest, "invalid request id")
+	}
 	if in.JSONRPC != "2.0" || in.Method == "" {
-		return rpcError(in.ID, rpcInvalidRequest, "invalid request")
+		return rpcError(id, rpcInvalidRequest, "invalid request")
 	}
 	switch in.Method {
 	case "initialize":
@@ -72,20 +81,41 @@ func (s MCPServer) Handle(msg []byte) any {
 		if mcpProtocols[p.ProtocolVersion] {
 			version = p.ProtocolVersion
 		}
-		return rpcResult(in.ID, map[string]any{
+		return rpcResult(id, map[string]any{
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": s.Name, "version": s.Version},
 		})
 	case "ping":
-		return rpcResult(in.ID, map[string]any{})
+		return rpcResult(id, map[string]any{})
 	case "tools/list":
-		return rpcResult(in.ID, map[string]any{"tools": []any{searchFeaturesTool}})
+		return rpcResult(id, map[string]any{"tools": []any{searchFeaturesTool}})
 	case "tools/call":
-		return s.callTool(in.ID, in.Params)
+		return s.callTool(id, in.Params)
 	default:
-		return rpcError(in.ID, rpcMethodNotFound, "method not found: "+in.Method)
+		return rpcError(id, rpcMethodNotFound, "method not found: "+in.Method)
 	}
+}
+
+func validRPCID(id []byte) bool {
+	if len(id) == 0 || bytes.Equal(id, []byte("null")) {
+		return false
+	}
+	var s string
+	if json.Unmarshal(id, &s) == nil {
+		return true
+	}
+	var n json.Number
+	dec := json.NewDecoder(bytes.NewReader(id))
+	dec.UseNumber()
+	if err := dec.Decode(&n); err == nil {
+		// Reject JSON booleans/objects/arrays/floats and ensure only an integer token matched.
+		if strings.ContainsAny(string(n), ".eE") {
+			return false
+		}
+		return id[0] == '-' || (id[0] >= '0' && id[0] <= '9')
+	}
+	return false
 }
 
 func (s MCPServer) callTool(id json.RawMessage, params json.RawMessage) any {
@@ -101,7 +131,7 @@ func (s MCPServer) callTool(id json.RawMessage, params json.RawMessage) any {
 	if p.Name != "search_features" {
 		return rpcError(id, rpcInvalidParams, "unknown tool: "+p.Name)
 	}
-	if p.Arguments.Query == "" {
+	if strings.TrimSpace(p.Arguments.Query) == "" {
 		return rpcError(id, rpcInvalidParams, "search_features requires a query")
 	}
 	hits, err := s.search(p.Arguments.Query)
@@ -115,7 +145,7 @@ func (s MCPServer) callTool(id json.RawMessage, params json.RawMessage) any {
 	if hits == nil {
 		hits = []Hit{}
 	}
-	text, err := json.Marshal(map[string]any{"hits": hits})
+	text, err := encodeCanonicalJSON(map[string]any{"hits": hits})
 	if err != nil {
 		return rpcError(id, rpcInvalidParams, err.Error())
 	}
