@@ -128,7 +128,7 @@ func resolvePatchStatus(f forge.FileDiff, parsed []unidiff.Hunk) string {
 func writePatchHeader(b *strings.Builder, f forge.FileDiff, parsed []unidiff.Hunk) {
 	status := resolvePatchStatus(f, parsed)
 	oldPath, newPath := f.Path, f.Path
-	if (status == "renamed" || (f.PreviousPath != "" && f.PreviousPath != f.Path)) && f.PreviousPath != "" {
+	if f.PreviousPath != "" && (status == "renamed" || f.PreviousPath != f.Path) {
 		oldPath = f.PreviousPath
 	}
 	aPath := quoteGitPath("a/" + oldPath)

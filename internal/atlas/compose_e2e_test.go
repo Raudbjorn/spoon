@@ -297,7 +297,7 @@ func TestComposeLedgerEmptyStatusAndSpecialPaths(t *testing.T) {
 func TestAllLedgerReadersAcceptSharedLineLimit(t *testing.T) {
 	// A >8 MiB ledger line (larger than the legacy 8 MiB cap, under MaxLedgerLineBytes)
 	// must be accepted uniformly by every ledger reader.
-	bigPayload := strings.Repeat("a", (9<<20))
+	bigPayload := strings.Repeat("a", (9 << 20))
 	head := "0123456789012345678901234567890123456789"
 	ledger := `{"type":"meta","schema_version":"atlas.v2","census":{"forks_discovered":1,"forks_acquired":1}}` + "\n" +
 		`{"type":"fork_cluster","cluster_id":"cl_1","fork_count":1}` + "\n" +
