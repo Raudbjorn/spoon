@@ -11,11 +11,11 @@ Start at `internal/forge/divergence.go` and `internal/forge/util.go`,
 `internal/github/webdiff/validate.go`.
 Follow both CLI snapshot persistence and TUI cached-load/enrichment consumers.
 Read the inherited-branch sample and re-measurement limits in
-`docs/superpowers/plans/2026-09-26-ranking-accuracy.md` before changing the
+`docs/archive/plans/2026-09-26-ranking-accuracy.md` before changing the
 branch-date policy; check current PostForkBranches and SelectDivergentBranch
 behavior against `internal/forge/testdata/inherited_branches_sample.json`.
 For the separate pushed_at/created_at heuristic and its observed exception, read
-`docs/research/2026-09-03-network-wide-distinguishing-file-detection.md`.
+`docs/archive/research/2026-09-03-network-wide-distinguishing-file-detection.md`.
 
 Protect these contracts:
 - Unknown, skipped, missing and verified zero are separate states. A 404 or

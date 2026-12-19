@@ -1,0 +1,88 @@
+spoon - find useful forks
+
+Usage:
+  spoon [flags] [owner/repo | https://gitlab.com/group/repo | topic:NAME]
+
+Flags:
+  --forge github|gitlab    Override provider detection
+  --forge-host HOSTNAME    Self-hosted GitLab/GHES hostname
+  --related-repo OWNER/REPO
+                          Verify and include a public GitHub relative (repeatable,
+                          max 20; up to five minutes of Git work per candidate).
+  --related-discovery     Search for public GitHub repositories with shared ancestry.
+                          Uses the GitHub commit index and local Git (off by default).
+  --refresh, --no-cache    Bypass cache (re-fetch all data)
+  --topic-idf path         Replace the topic-IDF JSON table (env SPOON_TOPIC_IDF)
+  --heat-weights path      Path to JSON weight override file
+  --tier N                 Max enrichment tier 1-3 (default 3). 1 fetches no
+                           compares at all; 2 skips lone-wolf scoring. Cycled
+                           at runtime with the t key.
+  --no-cluster             Disable the embedding + clustering pass
+  --cluster-top N          Max forks fed to the embedder (default 50)
+  --cluster-epsilon F      Cosine distance cutoff (default 0.55)
+  --cluster-min-size N     Minimum cluster size (default 3)
+                           (The interactive TUI clusters with the built-in
+                           lexical embedder — zero-setup, no native runtime.
+                           Semantic search + persistence live in the 'spn' CLI.)
+  --full-mdg               Build a real Module Dependency Graph for the upstream
+                           using personalized PageRank centrality. Phase A
+                           supports Go repositories; other languages silently
+                           fall back to the directory-centrality proxy. Downloads
+                           a source archive. Adds 10-60 s and up to ~1 GB peak disk
+                           on first run; cached for 24 h
+                           under ~/.cache/spoon/mdg/. Default: off.
+  --no-mdg                 Force the directory-centrality proxy even if an
+                           earlier flag enabled --full-mdg.
+  --no-color               Disable colors
+  -h, --help               Show help
+  -v, --version            Show version
+
+Examples:
+  spoon                                          Interactive mode (GitHub)
+  spoon golang/go                                Search forks of golang/go
+  spoon topic:terminal                           Pick from the best repos of a
+                                                 GitHub topic, then prospect the
+                                                 chosen repo's forks
+  spoon gitlab.com/inkscape/inkscape             GitLab (auto-detected)
+  spoon --forge gitlab group/repo                Force GitLab provider
+  spoon --forge-host gitlab.example.com g/repo   Self-hosted GitLab
+
+Keybindings (TUI mode):
+  ↑/↓, j/k     Navigate table
+  Enter         View fork details
+  o             Open fork in browser
+  c             Compare fork vs upstream
+  y             Yank clone command to clipboard
+  /             Filter forks
+  n             Search new repository
+  s             Cycle sort column
+  g             Toggle cluster grouping in the table view (when clusters available)
+  r             Refresh (bypass cache)
+  Space         Mark/unmark fork
+  e             Export marked forks to JSON
+  E             Export all forks to JSON
+  ?             Help
+  q             Quit
+
+Subcommands:
+  spoon setup              Check credentials + the FastEmbed embedder
+  spoon auth login         Authorize spoon with GitHub via OAuth (see README).
+                           Requires SPOON_OAUTH_CLIENT_ID and
+                           SPOON_OAUTH_CLIENT_SECRET in the environment.
+  spoon threads <pr-ref>   Operate on PR review threads (see 'spoon threads --help')
+
+Concepts:
+  Provider (forge)   The Git host spoon queries for forks: GitHub or GitLab.
+                     It is auto-detected from the repo URL (e.g. a gitlab.com
+                     link forces GitLab); override detection with --forge and
+                     point at a self-hosted GitLab/GHES instance with
+                     --forge-host. Auth is per-provider: spoon auth login / a
+                     GitHub token, or the glab CLI / GITLAB_TOKEN.
+
+  Clustering         spoon turns each fork into a vector and groups similar
+                     forks using an in-process deterministic lexical embedder
+                     over paths/commits/README/diff. Zero setup, no external
+                     services. Tune with --cluster-epsilon / --cluster-min-size;
+                     disable with --no-cluster.
+
+Tip: Run 'spoon auth login' (GitHub) or set GITLAB_TOKEN (GitLab) for higher rate limits.

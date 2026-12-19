@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/svnbjrn/spoon/internal/agentio"
-	"github.com/svnbjrn/spoon/internal/atlas"
+	forksapp "github.com/svnbjrn/spoon/internal/app/forks"
 	"github.com/svnbjrn/spoon/internal/cluster"
 	"github.com/svnbjrn/spoon/internal/config"
 	"github.com/svnbjrn/spoon/internal/embed"
@@ -1525,31 +1525,9 @@ func storeFiles(files []forge.FileDiff) []store.FileRecord {
 	return out
 }
 
-// splitRepoArg splits an "owner/repo" argument the way repos are actually keyed:
-// the repo is the LAST path segment and the owner is everything before it, joined
-// by "/". That matches forge.ParseRepoURL (detect.go: `owner = strings.Join(
-// parts[:len(parts)-1], "/")`), which is what wrote the owner and name into the
-// store in the first place.
-//
-// Splitting on the first slash instead — as this did — disagreed with that on
-// every nested path, so a GitLab subgroup repo silently matched nothing:
-// "group/subgroup/repo" became owner "group", name "subgroup/repo", while the
-// stored row had owner "group/subgroup", name "repo". Nested GitLab groups are a
-// supported input (see forge.ParseRepoURL's doc comment), so rejecting multi-slash
-// arguments outright would drop a real capability rather than fix the mismatch.
-//
-// Any malformed shape — no slash, or an empty segment anywhere — returns ("", "").
-// Callers all treat an empty owner or repo as bad input, so one sentinel covers
-// leading, trailing and doubled slashes without each caller re-checking.
+// splitRepoArg is forksapp.SplitRepoArg; its doc explains the last-slash rule.
 func splitRepoArg(s string) (owner, repo string) {
-	if strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") || strings.Contains(s, "//") {
-		return "", ""
-	}
-	cut := strings.LastIndexByte(s, '/')
-	if cut < 0 {
-		return "", ""
-	}
-	return s[:cut], s[cut+1:]
+	return forksapp.SplitRepoArg(s)
 }
 
 func forkToJSON(r forksops.Result) map[string]any {
@@ -1557,42 +1535,7 @@ func forkToJSON(r forksops.Result) map[string]any {
 }
 
 func changeUnits(r forksops.Result, seed string) map[string]any {
-	result := atlas.Result{Units: []atlas.Unit{}}
-	root := r.Lineage.NetworkRoot
-	if r.Fork.IsRelated() && r.T2 != nil {
-		// A related repository has no fork-network lineage. Use the actual local comparison.
-		root = r.T2.BaselineRepo
-	}
-	if root == "" {
-		root = r.Fork.SourceFullPath
-	}
-	out := map[string]any{"version": "v0", "seed": seed, "upstream": root, "fork": r.Fork.ID}
-	t := r.T2
-	if t == nil || !t.Performed {
-		result.Unknown = append(result.Unknown, atlas.Gap{Reason: "comparison unavailable"})
-	} else {
-		out["branch"], out["base"], out["head"] = t.ComparedBranch, t.BaseSHA, t.HeadSHA
-		if r.T2FilesUnfetched || len(t.Diffs) == 0 && (t.TotalAdditions > 0 || t.TotalDeletions > 0) {
-			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file evidence unavailable"})
-		} else {
-			result = atlas.Slice(t.Diffs)
-		}
-		if t.IsFilesTruncated() {
-			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "file list truncated"})
-		}
-		if t.PatchSkipReason != "" {
-			result.Unknown = append(result.Unknown, atlas.Gap{Reason: t.PatchSkipReason})
-		}
-		if t.HeadSHA == "" || t.BaseSHA == "" || t.ComparedBranch == "" || root == "" || r.Fork.ID == "" {
-			result.Unknown = append(result.Unknown, atlas.Gap{Reason: "incomplete comparison identity"})
-		}
-	}
-	out["units"] = result.Units
-	out["complete"] = len(result.Unknown) == 0
-	if len(result.Unknown) > 0 {
-		out["unknown"] = result.Unknown
-	}
-	return out
+	return forksapp.ChangeUnits(r, seed)
 }
 
 func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any {
@@ -1834,84 +1777,23 @@ func forkToJSONDetailed(r forksops.Result, details detailOptions) map[string]any
 }
 
 func fileDiffsToJSON(files []forge.FileDiff) []map[string]any {
-	out := make([]map[string]any, 0, len(files))
-	for _, file := range files {
-		var patch any
-		if file.Patch != "" {
-			patch = file.Patch
-		}
-		out = append(out, map[string]any{
-			"path": file.Path, "previousPath": file.PreviousPath, "status": file.Status,
-			"additions": file.Additions, "deletions": file.Deletions,
-			"patch": patch, "patchSource": file.PatchSource,
-		})
-	}
-	return out
+	return forksapp.FileDiffsJSON(files)
 }
 
 func visibilityToJSON(r forksops.Result) map[string]any {
-	visibility := r.Visibility
-	if visibility.Status == "" {
-		visibility = forksops.DeriveVisibility(r)
-	}
-	out := map[string]any{"status": string(visibility.Status)}
-	if len(visibility.Reasons) > 0 {
-		out["reasons"] = append([]string(nil), visibility.Reasons...)
-	}
-	return out
+	return forksapp.VisibilityJSON(r)
 }
 
 func degradedToJSON(r forksops.Result) []map[string]any {
-	degraded := r.Degraded
-	if len(degraded) == 0 {
-		degraded = forksops.CollectDegradedStages(r)
-	}
-	if len(degraded) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(degraded))
-	for _, d := range degraded {
-		out = append(out, map[string]any{
-			"stage":  d.Stage,
-			"reason": d.Reason,
-		})
-	}
-	return out
+	return forksapp.DegradedJSON(r)
 }
 
 func touchingToJSON(t forksops.TouchMatch) map[string]any {
-	out := map[string]any{"status": string(t.Status), "partial": t.Partial}
-	if t.Reason != "" {
-		out["reason"] = t.Reason
-	}
-	if t.Status == forksops.TouchMatched {
-		out["impact"] = t.Impact
-		out["centrality_method"] = t.CentralityMethod
-	}
-	if len(t.Files) > 0 {
-		files := make([]map[string]any, 0, len(t.Files))
-		for _, f := range t.Files {
-			files = append(files, map[string]any{
-				"path": f.Path, "previousPath": f.PreviousPath, "status": f.Status,
-				"additions": f.Additions, "deletions": f.Deletions, "pattern": f.Pattern,
-				"centrality": f.Centrality,
-			})
-		}
-		out["files"] = files
-	}
-	return out
+	return forksapp.TouchingJSON(t)
 }
 
 func momentumToJSON(momentum forksops.MomentumInfo) map[string]any {
-	if momentum.Status == "" {
-		momentum.Status = forksops.MomentumUnknown
-	}
-	return map[string]any{
-		"status":           string(momentum.Status),
-		"starsDelta30d":    momentum.StarsDelta30d,
-		"subForksDelta30d": momentum.SubForksDelta30d,
-		"observedDays":     momentum.ObservedDays,
-	}
+	return forksapp.MomentumJSON(momentum)
 }
 
 func emitForksCSV(ctx context.Context, db *store.Store, auth forge.AuthInfo, owner, name, modelID string, stdout, stderr io.Writer, ch <-chan forksops.Result, opts forksops.Options) int {

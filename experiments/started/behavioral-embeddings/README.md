@@ -1,7 +1,7 @@
 # Behavioral Embeddings — Validation Experiment
 
 Gate experiment for the deferred behavioral-embeddings feature
-(`docs/superpowers/specs/future/future-work-behavioral-embeddings.md`).
+(`docs/archive/shipped-specs/future-work-behavioral-embeddings.md`).
 
 For the separate lexical, FastEmbed and Voyage retrieval comparison, see
 [Same-intent PR retrieval](RETRIEVAL.md).
@@ -155,7 +155,7 @@ the bias-corrected analysis already dismantled.
 
 These files are kept here as the **reference implementation for the Phase
 B sidecar's alternative serving path** — see
-`docs/superpowers/plans/2026-05-13-behavioral-embeddings-sidecar.md`.
+`docs/archive/plans/2026-05-13-behavioral-embeddings-sidecar.md`.
 OVMS gives:
 - a tiny client venv (just `requests`/`numpy`/`scipy` — no torch),
 - a stable OpenAI-compatible `/v3/embeddings` endpoint,

@@ -1,7 +1,7 @@
 # Future work: `--touching re:<regex>` discovery mode
 
 Status (2026-09-03): PROPOSED. Not started. Depends on the unbounded `.diff`
-fallback (`docs/research/2026-09-03-github-request-efficiency.md`,
+fallback (`docs/archive/research/2026-09-03-github-request-efficiency.md`,
 `internal/unidiff`, `internal/github/compare_diff.go`).
 
 ## Problem
@@ -60,7 +60,7 @@ A batched `history(first:1, path:)` transport would trade `tree-commit-info`'s
 zero-budget, best-effort anonymous calls for GraphQL's authenticated,
 rate-limited but documented and stable ones. Worth evaluating once the
 skip's real hit rate is known from production use (the 0/24 same-SHA sample
-in `docs/research/2026-09-03-github-request-efficiency.md` is too small and
+in `docs/archive/research/2026-09-03-github-request-efficiency.md` is too small and
 too gated by the containment check to say whether the anonymous path's risk
 profile — see that document's Risks — is worth trading away, or whether the
 two transports should coexist with GraphQL as the default and
