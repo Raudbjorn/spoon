@@ -129,7 +129,7 @@ func shouldReplaceProjection(c atlas.Cluster, r forksops.Result, gitRepo string)
 }
 
 func documentFrom(clusters []atlas.Cluster) atlas.Document {
-	var unknown []atlas.Gap
+	unknown := []atlas.Gap{}
 	units := []atlas.ChangeUnit{}
 	for _, c := range clusters {
 		unknown = append(unknown, c.Gaps...)
@@ -142,16 +142,17 @@ func documentFrom(clusters []atlas.Cluster) atlas.Document {
 	if cands == nil {
 		cands = []atlas.CandidateFeature{}
 	}
-	comps := syn.Composites
-	if comps == nil {
-		comps = []atlas.CompositeFeature{}
-	}
 	hot := syn.Hotspots
 	if hot == nil {
 		hot = []atlas.MissingExtensionPoint{}
 	}
 	doc.Candidates = &cands
-	doc.Composites = &comps
+	// Synthesize passes a nil merge-tree probe, so leave Composites nil
+	// (uncomputed) until a probe runs rather than emitting a fake [].
+	if syn.Composites != nil {
+		comps := syn.Composites
+		doc.Composites = &comps
+	}
 	doc.Hotspots = &hot
 	doc.Complete = doc.IsComplete()
 	return doc

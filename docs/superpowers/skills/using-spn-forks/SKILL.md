@@ -82,7 +82,7 @@ Do not carry over either candidate from the complete example.
 
 When `spn forks list --help` shows `--view=atlas`, prefer that over dumping raw fork JSON. If the flag is absent, keep the v0 section above.
 
-Bare `--view=atlas` emits the `atlas.v2` NDJSON ledger (one record per line: `meta`, `cluster`, `unit`, `candidate`, `composite`, `hotspot`, `gap`, `checksum`). Pass `--format=json` to emit the single `atlas.v1` JSON document:
+Bare `--view=atlas` emits the `atlas.v2` NDJSON ledger (one record per line: `meta`, `fork_disposition`, `fork_cluster`, `unit`, `candidate`, `composite`, `hotspot`, `gap`, `stream_end`). Pass `--format=json` to emit the single `atlas.v1` JSON document:
 
 ```bash
 spn forks list owner/repo --view=atlas --format=json

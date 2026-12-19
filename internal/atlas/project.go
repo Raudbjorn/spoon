@@ -11,7 +11,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/unidiff"
 )
 
-const SlicerVersion = "atlas.slicer.v2"
+const SlicerVersion = "atlas.slicer.v3"
 
 // ForkView is one compared fork. HeadSHA falls back to the listing tip when
 // the compare withheld it.
@@ -336,13 +336,17 @@ func opsAndSpans(u Unit) ([]FileOp, []FileSpan) {
 		if !seen[h.Path] {
 			seen[h.Path] = true
 			op := FileOp{Op: OpModify, HeadPath: h.Path, BasePath: h.Path}
-			if h.OldStart == 0 {
-				op.Op = OpAdd
-				op.BasePath = ""
-			}
 			if h.PreviousPath != "" && h.PreviousPath != h.Path {
 				op.Op = OpRename
 				op.BasePath = h.PreviousPath
+			} else if h.OldStart == 0 {
+				op.Op = OpAdd
+				op.BasePath = ""
+				op.BaseBlobSHA = AbsentBlob()
+			} else if h.NewStart == 0 {
+				op.Op = OpDelete
+				op.HeadPath = ""
+				op.HeadBlobSHA = AbsentBlob()
 			}
 			ops = append(ops, op)
 		}
@@ -366,10 +370,12 @@ func fileOp(f forge.FileDiff) FileOp {
 	case "added":
 		op.Op = OpAdd
 		op.BasePath = ""
+		op.BaseBlobSHA = AbsentBlob()
 	case "removed", "deleted":
 		op.Op = OpDelete
 		op.HeadPath = ""
 		op.BasePath = f.Path
+		op.HeadBlobSHA = AbsentBlob()
 	case "renamed":
 		op.Op = OpRename
 		op.BasePath = f.PreviousPath

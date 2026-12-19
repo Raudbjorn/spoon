@@ -81,6 +81,10 @@ func idInput(u Unit) IDInput {
 			op.Op = OpAdd
 			op.BasePath = ""
 			op.BaseBlobSHA = AbsentBlob()
+		} else if h.NewStart == 0 {
+			op.Op = OpDelete
+			op.HeadPath = ""
+			op.HeadBlobSHA = AbsentBlob()
 		}
 		ops = append(ops, op)
 	}
