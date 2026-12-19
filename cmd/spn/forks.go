@@ -2441,6 +2441,76 @@ func perForkErrorEnvelope(e *forksops.Error) map[string]any {
 
 func doForksListWithDeps(verb string, args []string, stdout, stderr io.Writer, effective config.EffectiveConfig, env map[string]string, deps commandDeps) int {
 	return withRateLimitTrailer(stderr, func(ctx context.Context) int {
-		return runForksList(ctx, verb, args, stdout, stderr, effective, env, deps)
+		return runForksList(ctx, verb, splitForksListEqualsFlags(verb, args), stdout, stderr, effective, env, deps)
 	})
+}
+
+// forksListValueFlags lists value-taking flags shared by `forks list` and
+// `forks export` that accept both `--flag value` and `--flag=value`.
+var forksListValueFlags = map[string]bool{
+	"--rpm":                 true,
+	"--replay-against":      true,
+	"--git-repo":            true,
+	"--commit-file-budget":  true,
+	"--related-repo":        true,
+	"--tier":                true,
+	"--top":                 true,
+	"--budget":              true,
+	"--shortlist":           true,
+	"--shortlist-rule":      true,
+	"--prior-scale":         true,
+	"--bot-allowlist":       true,
+	"--forge":               true,
+	"--forge-host":          true,
+	"--cluster-top":         true,
+	"--cluster-epsilon":     true,
+	"--cluster-min-size":    true,
+	"--topic-repos":         true,
+	"--topic-lanes":         true,
+	"--topic-lane-budget":   true,
+	"--topic-idf":           true,
+	"--heat-weights":        true,
+	"--priors":              true,
+	"--touching":            true,
+	"--query":               true,
+	"--sibling-sim-mode":    true,
+	"--owner-cache-ttl":     true,
+	"--network-scope":       true,
+	"--network-max-nodes":   true,
+	"--network-max-depth":   true,
+	"--network-max-pages":   true,
+	"--network-max-elapsed": true,
+}
+
+func isExportValueFlag(verb, name string) bool {
+	return verb == "export" && (name == "--format" || name == "--out" || name == "-o")
+}
+
+// splitForksListEqualsFlags expands `--flag=value` into `--flag`, `value` for
+// recognized value-taking flags, while preserving tokens after `--`, preserving
+// values following space-separated flags, and leaving exact-match flags such as
+// `--view=atlas`, `--enrich=social`, and `forks list --format=json` intact.
+func splitForksListEqualsFlags(verb string, args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if forksListValueFlags[arg] || isExportValueFlag(verb, arg) {
+			out = append(out, arg)
+			if i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
+			continue
+		}
+		if name, val, ok := strings.Cut(arg, "="); ok && (forksListValueFlags[name] || isExportValueFlag(verb, name)) {
+			out = append(out, name, val)
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
 }

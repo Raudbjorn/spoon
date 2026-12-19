@@ -138,6 +138,84 @@ func TestSpnForksList_NetworkScopeAllDefaultsMaxDepth(t *testing.T) {
 	}
 }
 
+func TestSpnForksList_NetworkScopeEqualsForm(t *testing.T) {
+	isolateSpoonRun(t)
+	prev := providerFactory
+	defer func() { providerFactory = prev }()
+	providerFactory = func(_ context.Context, _, _, _ string) (forge.Forge, string, *agentio.Error) {
+		return &fakeForge{
+			parent: forge.ParentData{DefaultBranch: "main", PushedAt: time.Now()},
+			forks: []forge.T1Data{
+				{ID: "o/a", Owner: "o", Name: "a", PushedAt: time.Now()},
+			},
+		}, "o/r", nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	exit := runForksWith([]string{
+		"list", "o/r", "--tier=1", "--no-cluster",
+		"--network-scope=all",
+		"--network-max-nodes=100",
+		"--network-max-depth=2",
+		"--network-max-pages=10",
+		"--network-max-elapsed=30s",
+	}, &stdout, &stderr)
+	if exit != 0 {
+		t.Fatalf("= form failed: exit=%d stderr=%s", exit, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "\"error\":") {
+		t.Fatalf("unexpected error envelope in stderr:\n%s", stderr.String())
+	}
+
+	// Invalid or empty values with = must still fail with exit 2.
+	for _, args := range [][]string{
+		{"list", "o/r", "--network-scope=bogus"},
+		{"list", "o/r", "--network-scope="},
+		{"list", "o/r", "--csv=true"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := runForksWith(args, &stdout, &stderr); code != 2 {
+			t.Fatalf("args=%v: exit=%d want 2, stderr=%s", args, code, stderr.String())
+		}
+	}
+
+	// Splitting must not rewrite flag values or tokens after --, and must
+	// keep forks list --format=json intact for --view=atlas.
+	gotQuery := splitForksListEqualsFlags("list", []string{"o/r", "--query", "--network-scope=all", "--", "--tier=1"})
+	wantQuery := []string{"o/r", "--query", "--network-scope=all", "--", "--tier=1"}
+	if strings.Join(gotQuery, "\x00") != strings.Join(wantQuery, "\x00") {
+		t.Fatalf("splitForksListEqualsFlags mutated value/positional: got=%q want=%q", gotQuery, wantQuery)
+	}
+	gotListFmt := splitForksListEqualsFlags("list", []string{"o/r", "--view=atlas", "--format=json"})
+	if strings.Join(gotListFmt, "\x00") != "o/r\x00--view=atlas\x00--format=json" {
+		t.Fatalf("forks list --format=json was split unexpectedly: %q", gotListFmt)
+	}
+	gotExportFmt := splitForksListEqualsFlags("export", []string{"o/r", "--format=ndjson", "--out=out.ndjson", "-o=out2.ndjson"})
+	if strings.Join(gotExportFmt, "\x00") != "o/r\x00--format\x00ndjson\x00--out\x00out.ndjson\x00-o\x00out2.ndjson" {
+		t.Fatalf("forks export = flags not split: %q", gotExportFmt)
+	}
+}
+
+func TestSpnHelpDocumentsNetworkScope(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := dispatch([]string{"--no-color", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("--help exit=%d stderr=%s", code, stderr.String())
+	}
+	help := stdout.String()
+	for _, needle := range []string{
+		"--network-scope direct|all",
+		"--network-max-nodes N",
+		"--network-max-depth N",
+		"--network-max-pages N",
+		"--network-max-elapsed DUR",
+	} {
+		if !strings.Contains(help, needle) {
+			t.Fatalf("spn --help missing %q", needle)
+		}
+	}
+}
+
 // stubEmbedder mirrors the one in internal/dump/cluster_pipeline_test.go.
 // First byte of each input text drives a deterministic axis.
 type stubEmbedder struct{ dim int }

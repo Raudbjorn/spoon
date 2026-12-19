@@ -189,6 +189,8 @@ Nouns and verbs:
                     [--query "intent"] [--priors PATH] [--touching PATH]
                     [--sibling-sim | --no-sibling-sim] [--sibling-sim-mode MODE] [--owner-cache-ttl DUR]
                     [--topic-repos N] [--topic-lanes LIST] [--topic-lane-budget N]
+                    [--network-scope direct|all] [--network-max-nodes N] [--network-max-depth N]
+                    [--network-max-pages N] [--network-max-elapsed DUR]
         --budget N caps the expensive per-fork compare/contributors calls to N.
         --top N instead deep-scans the top N by surface score.
         --shortlist N emits only the top N forks by Robbins expected rank (lower
@@ -286,6 +288,12 @@ Nouns and verbs:
         --owner-cache-ttl DUR overrides the owner-profile on-disk
         cache TTL (default 24h). Use 0 to force a fresh fetch every
         run, or a short value (e.g. 1h) for more aggressive refresh.
+        --network-scope direct|all controls fork enumeration breadth:
+        direct children only (default: direct) or a bounded walk of the
+        wider fork network (all), capped by --network-max-nodes (default
+        5000), --network-max-depth (default 3), --network-max-pages
+        (default 200), and --network-max-elapsed (default 2m). Value
+        flags accept both '--flag value' and '--flag=value'.
   search "query" [--repo owner/repo] [--top N] [--voyage]
                  [--no-rerank] [--rerank-overfetch N]
         Ranks indexed forks against the query using the fastembed semantic
