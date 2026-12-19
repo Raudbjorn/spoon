@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// ComposeFromLedger writes patch_preview for each requested unit id.
-// Missing ids are returned. It does not run git.
+// ComposeFromLedger writes patch_payload (falling back to patch_preview on
+// legacy ledgers) for each requested unit id. Missing ids are returned. It does
+// not run git.
 func safeUnitID(id string) bool {
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\\`) {
 		return false
@@ -52,8 +53,11 @@ func ComposeFromLedger(r io.Reader, dir string, ids []string) ([]string, error) 
 		if !want[id] {
 			continue
 		}
-		preview, _ := rec["patch_preview"].(string)
-		if preview == "" {
+		patch, _ := rec["patch_payload"].(string)
+		if patch == "" {
+			patch, _ = rec["patch_preview"].(string)
+		}
+		if patch == "" {
 			continue
 		}
 		n++
@@ -62,7 +66,7 @@ func ComposeFromLedger(r io.Reader, dir string, ids []string) ([]string, error) 
 			short = short[:12]
 		}
 		name := fmt.Sprintf("%02d-%s.patch", n, short)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(preview), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(patch), 0o644); err != nil {
 			return nil, err
 		}
 		found[id] = true
