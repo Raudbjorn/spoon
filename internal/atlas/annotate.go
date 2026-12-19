@@ -23,8 +23,17 @@ func ChangeUnits(files []forge.FileDiff) (units []ChangeUnit, unknown []Gap) {
 	}
 	entangled := len(glue) > 0 && len(sliced.Units) > 1
 	for _, u := range sliced.Units {
+		id, err := UnitID(idInput(u))
+		if err != nil {
+			p := ""
+			if len(u.Hunks) > 0 {
+				p = u.Hunks[0].Path
+			}
+			unknown = append(unknown, Gap{Path: p, Reason: err.Error()})
+			continue
+		}
 		cu := ChangeUnit{
-			UnitID:      UnitID(idInput(u)),
+			UnitID:      id,
 			SourceFork:  "",
 			Granularity: granularity(u),
 		}

@@ -130,24 +130,29 @@ func shouldReplaceProjection(c atlas.Cluster, r forksops.Result, gitRepo string)
 
 func documentFrom(clusters []atlas.Cluster) atlas.Document {
 	var unknown []atlas.Gap
-	var units []atlas.ChangeUnit
+	units := []atlas.ChangeUnit{}
 	for _, c := range clusters {
 		unknown = append(unknown, c.Gaps...)
 		units = append(units, c.Units...)
 	}
 	doc := atlas.NewDocument(unknown)
-	if len(units) > 0 {
-		doc.Units = &units
-		syn := atlas.Synthesize(units)
-		if len(syn.Candidates) > 0 {
-			doc.Candidates = &syn.Candidates
-		}
-		if len(syn.Composites) > 0 {
-			doc.Composites = &syn.Composites
-		}
-		if len(syn.Hotspots) > 0 {
-			doc.Hotspots = &syn.Hotspots
-		}
+	doc.Units = &units
+	syn := atlas.Synthesize(units)
+	cands := syn.Candidates
+	if cands == nil {
+		cands = []atlas.CandidateFeature{}
 	}
+	comps := syn.Composites
+	if comps == nil {
+		comps = []atlas.CompositeFeature{}
+	}
+	hot := syn.Hotspots
+	if hot == nil {
+		hot = []atlas.MissingExtensionPoint{}
+	}
+	doc.Candidates = &cands
+	doc.Composites = &comps
+	doc.Hotspots = &hot
+	doc.Complete = doc.IsComplete()
 	return doc
 }

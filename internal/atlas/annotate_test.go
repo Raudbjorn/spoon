@@ -62,3 +62,10 @@ func TestMissingPatchStaysUnknown(t *testing.T) {
 		t.Fatalf("%+v", unknown)
 	}
 }
+
+func TestChangeUnitsRecordsGapOnInvalidUTF8(t *testing.T) {
+	units, unknown := ChangeUnits([]forge.FileDiff{{Path: "bad\x80.go", Patch: "@@ -1 +1 @@\n-a\n+b\n"}})
+	if len(units) != 0 || len(unknown) != 1 {
+		t.Fatalf("expected 0 units and 1 gap, got units=%+v unknown=%+v", units, unknown)
+	}
+}

@@ -59,3 +59,13 @@ func TestJunkDoesNotStarveSource(t *testing.T) {
 		t.Fatalf("%+v", got.Units)
 	}
 }
+
+func TestProjectRecordsGapOnInvalidUTF8UnitID(t *testing.T) {
+	got := Project(ForkView{
+		ForkID: "o/f", HeadSHA: "h", Ahead: 1,
+		Diffs: []forge.FileDiff{{Path: "src/bad\xff.go", Patch: "@@ -1 +1 @@\n-a\n+b\n", Status: "modified"}},
+	})
+	if len(got.Units) != 0 || len(got.Gaps) != 1 {
+		t.Fatalf("expected 0 units and 1 gap, got units=%+v gaps=%+v", got.Units, got.Gaps)
+	}
+}

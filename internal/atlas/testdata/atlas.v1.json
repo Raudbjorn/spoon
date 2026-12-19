@@ -18,6 +18,20 @@
       "shared_glue_hunks": [
         "go.mod:1"
       ],
+      "upstream_anchors": [
+        {
+          "path": "pkg/store.go",
+          "symbol": "NewStore",
+          "kind": "header"
+        }
+      ],
+      "file_spans": [
+        {
+          "path": "pkg/a.go",
+          "head_start": 1,
+          "head_end": 12
+        }
+      ],
       "file_ops": [
         {
           "op": "add",
