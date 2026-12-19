@@ -50,4 +50,17 @@ func TestPortIgnoresEmptyBackendEntries(t *testing.T) {
 	if code := doPort([]string{ledger, "--from", " , ", "--to", "sycl"}, &out, &diag); code != 2 {
 		t.Fatalf("empty backend list: code %d out %s", code, out.String())
 	}
+	out.Reset()
+	diag.Reset()
+	if code := doPort([]string{ledger, "--from=METAL, metal", "--to=SYCL"}, &out, &diag); code != 0 {
+		t.Fatalf("= form failed: code %d diag %s", code, diag.String())
+	}
+	if !strings.Contains(out.String(), `"from":["metal"]`) || !strings.Contains(out.String(), `"to":"sycl"`) {
+		t.Fatalf("normalized dossier unexpected: %s", out.String())
+	}
+	out.Reset()
+	diag.Reset()
+	if code := doPort([]string{ledger, "--from=metal", "--to=sycl", "--bogus"}, &out, &diag); code != 2 {
+		t.Fatalf("unknown flag accepted: code %d out %s", code, out.String())
+	}
 }

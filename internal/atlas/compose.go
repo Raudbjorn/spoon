@@ -66,8 +66,10 @@ func ComposeLedger(ctx context.Context, repo, outDir string, units []ChangeUnit,
 		return ComposeResult{}, err
 	}
 	if err := addDetachedWorktree(ctx, repo, work); err != nil {
-		_ = os.RemoveAll(work)
-		return ComposeResult{}, err
+		if cleanupErr := removeWorktree(repo, work); cleanupErr != nil {
+			result.CleanupError = cleanupErr.Error()
+		}
+		return result, err
 	}
 	defer func() {
 		if cleanupErr := removeWorktree(repo, work); cleanupErr != nil {

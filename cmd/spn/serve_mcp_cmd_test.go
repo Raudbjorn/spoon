@@ -80,3 +80,45 @@ func TestServeMCPSession(t *testing.T) {
 		t.Fatalf("unknown method: %+v", replies[5])
 	}
 }
+
+func TestServeMCPRejectsInvalidIDNonObjectAndBlankQuery(t *testing.T) {
+	ledger := filepath.Join(t.TempDir(), "atlas.jsonl")
+	if err := os.WriteFile(ledger, []byte(`{"type":"unit","unit_id":"u1","source_fork":"o/f","touched_symbols":["vec<T>"],"patch_preview":"vec<T>"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := strings.Join([]string{
+		`[]`,
+		`{"jsonrpc":"2.0","id":null,"method":"initialize"}`,
+		`{"jsonrpc":"2.0","id":{"bad":1},"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":"req-1","method":"tools/call","params":{"name":"search_features","arguments":{"query":"   "}}}`,
+		`{"jsonrpc":"2.0","id":"req-2","method":"tools/call","params":{"name":"search_features","arguments":{"query":"vec<T>"}}}`,
+	}, "\n") + "\n"
+	var out, diag bytes.Buffer
+	if code := doServeMCP([]string{ledger}, strings.NewReader(session), &out, &diag); code != 0 {
+		t.Fatal(code, diag.String())
+	}
+	var replies []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("reply %q: %v", line, err)
+		}
+		replies = append(replies, m)
+	}
+	if len(replies) != 5 {
+		t.Fatalf("got %d replies:\n%s", len(replies), out.String())
+	}
+	for i := 0; i < 3; i++ {
+		if code := replies[i]["error"].(map[string]any)["code"]; code != float64(-32600) || replies[i]["id"] != nil {
+			t.Fatalf("reply %d = %+v, want -32600 with nil id", i, replies[i])
+		}
+	}
+	if code := replies[3]["error"].(map[string]any)["code"]; code != float64(-32602) || replies[3]["id"] != "req-1" {
+		t.Fatalf("blank query reply = %+v, want -32602", replies[3])
+	}
+	call := replies[4]["result"].(map[string]any)
+	text := call["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, `vec<T>`) {
+		t.Fatalf("expected unescaped HTML symbol in tool text: %q", text)
+	}
+}
