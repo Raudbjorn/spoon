@@ -109,7 +109,10 @@ func validRPCID(id []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(id))
 	dec.UseNumber()
 	if err := dec.Decode(&n); err == nil {
-		// Reject JSON booleans/objects/arrays and ensure only a number token matched.
+		// Reject JSON booleans/objects/arrays/floats and ensure only an integer token matched.
+		if strings.ContainsAny(string(n), ".eE") {
+			return false
+		}
 		return id[0] == '-' || (id[0] >= '0' && id[0] <= '9')
 	}
 	return false

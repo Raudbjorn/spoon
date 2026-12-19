@@ -90,6 +90,7 @@ func TestServeMCPRejectsInvalidIDNonObjectAndBlankQuery(t *testing.T) {
 		`[]`,
 		`{"jsonrpc":"2.0","id":null,"method":"initialize"}`,
 		`{"jsonrpc":"2.0","id":{"bad":1},"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":1.5,"method":"ping"}`,
 		`{"jsonrpc":"2.0","id":"req-1","method":"tools/call","params":{"name":"search_features","arguments":{"query":"   "}}}`,
 		`{"jsonrpc":"2.0","id":"req-2","method":"tools/call","params":{"name":"search_features","arguments":{"query":"vec<T>"}}}`,
 	}, "\n") + "\n"
@@ -105,18 +106,18 @@ func TestServeMCPRejectsInvalidIDNonObjectAndBlankQuery(t *testing.T) {
 		}
 		replies = append(replies, m)
 	}
-	if len(replies) != 5 {
+	if len(replies) != 6 {
 		t.Fatalf("got %d replies:\n%s", len(replies), out.String())
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		if code := replies[i]["error"].(map[string]any)["code"]; code != float64(-32600) || replies[i]["id"] != nil {
 			t.Fatalf("reply %d = %+v, want -32600 with nil id", i, replies[i])
 		}
 	}
-	if code := replies[3]["error"].(map[string]any)["code"]; code != float64(-32602) || replies[3]["id"] != "req-1" {
-		t.Fatalf("blank query reply = %+v, want -32602", replies[3])
+	if code := replies[4]["error"].(map[string]any)["code"]; code != float64(-32602) || replies[4]["id"] != "req-1" {
+		t.Fatalf("blank query reply = %+v, want -32602", replies[4])
 	}
-	call := replies[4]["result"].(map[string]any)
+	call := replies[5]["result"].(map[string]any)
 	text := call["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(text, `vec<T>`) {
 		t.Fatalf("expected unescaped HTML symbol in tool text: %q", text)
