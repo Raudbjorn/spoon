@@ -11,7 +11,7 @@ import (
 	"github.com/svnbjrn/spoon/internal/unidiff"
 )
 
-const SlicerVersion = "atlas.slicer.v2"
+const SlicerVersion = "atlas.slicer.v3"
 
 // ForkView is one compared fork. HeadSHA falls back to the listing tip when
 // the compare withheld it.
@@ -73,13 +73,22 @@ func Project(in ForkView) Projection {
 			// A compare response may omit patch text for binary, generated, or
 			// oversized files. Keep the file as a summary unit so the fork's
 			// change is retained and no "missing patch" drop is emitted.
-			u := fileUnit(in, f, GranularityFile)
+			u, err := fileUnit(in, f, GranularityFile)
+			if err != nil {
+				out.Gaps = append(out.Gaps, gap(in, f.Path, err.Error(), "slice", 0))
+				continue
+			}
 			u.Classification = "file_summary"
 			out.Units = append(out.Units, u)
 			continue
 		}
 		if len(f.Patch) > maxPatchBytes {
-			out.Units = append(out.Units, fileUnit(in, f, GranularityFile))
+			u, err := fileUnit(in, f, GranularityFile)
+			if err != nil {
+				out.Gaps = append(out.Gaps, gap(in, f.Path, err.Error(), "slice", 0))
+				continue
+			}
+			out.Units = append(out.Units, u)
 			continue
 		}
 		rest = append(rest, f)
@@ -87,7 +96,16 @@ func Project(in ForkView) Projection {
 	for len(rest) > 0 {
 		sliced := Slice(rest)
 		for _, u := range sliced.Units {
-			out.Units = append(out.Units, fromSlice(in, u, rest))
+			cu, err := fromSlice(in, u, rest)
+			if err != nil {
+				p := ""
+				if len(u.Hunks) > 0 {
+					p = u.Hunks[0].Path
+				}
+				out.Gaps = append(out.Gaps, gap(in, p, err.Error(), "slice", 0))
+				continue
+			}
+			out.Units = append(out.Units, cu)
 		}
 		next := 0
 		stopped := false
@@ -100,7 +118,11 @@ func Project(in ForkView) Projection {
 				stopped = true
 				for i, f := range rest {
 					if f.Path == g.Path {
-						out.Units = append(out.Units, fileUnit(in, f, GranularityFile))
+						if cu, err := fileUnit(in, f, GranularityFile); err != nil {
+							out.Gaps = append(out.Gaps, gap(in, f.Path, err.Error(), "slice", 0))
+						} else {
+							out.Units = append(out.Units, cu)
+						}
 						next = i + 1
 						break
 					}
@@ -190,14 +212,18 @@ func orderSourceFirst(files []forge.FileDiff) {
 	}
 }
 
-func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
+func fromSlice(in ForkView, u Unit, files []forge.FileDiff) (ChangeUnit, error) {
 	byPath := map[string]forge.FileDiff{}
 	for _, f := range files {
 		byPath[f.Path] = f
 	}
 	ops, spans := opsAndSpans(u)
+	id, err := UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: ops, Spans: spans})
+	if err != nil {
+		return ChangeUnit{}, err
+	}
 	cu := ChangeUnit{
-		UnitID:           UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: ops, Spans: spans}),
+		UnitID:           id,
 		SourceFork:       in.ForkID,
 		HeadSHA:          in.HeadSHA,
 		MergeBaseSHA:     in.MergeBaseSHA,
@@ -267,10 +293,10 @@ func fromSlice(in ForkView, u Unit, files []forge.FileDiff) ChangeUnit {
 		cu.PatchLines = &patchLines
 		cu.PatchTruncated = &patchTruncated
 	}
-	return cu
+	return cu, nil
 }
 
-func fileUnit(in ForkView, f forge.FileDiff, gran string) ChangeUnit {
+func fileUnit(in ForkView, f forge.FileDiff, gran string) (ChangeUnit, error) {
 	op := fileOp(f)
 	span := FileSpan{Path: f.Path}
 	cu := ChangeUnit{
@@ -294,8 +320,12 @@ func fileUnit(in ForkView, f forge.FileDiff, gran string) ChangeUnit {
 	trunc := p.Truncated || len(f.Patch) > maxPatchBytes
 	cu.PatchTruncated = &trunc
 	cu.PatchOID = patchOID(f.Patch)
-	cu.UnitID = UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: cu.FileOps, Spans: cu.FileSpans})
-	return cu
+	id, err := UnitID(IDInput{SlicerVersion: SlicerVersion, ForkID: in.ForkID, MergeBaseSHA: in.MergeBaseSHA, HeadSHA: in.HeadSHA, FileOps: cu.FileOps, Spans: cu.FileSpans})
+	if err != nil {
+		return ChangeUnit{}, err
+	}
+	cu.UnitID = id
+	return cu, nil
 }
 
 func opsAndSpans(u Unit) ([]FileOp, []FileSpan) {
@@ -306,13 +336,17 @@ func opsAndSpans(u Unit) ([]FileOp, []FileSpan) {
 		if !seen[h.Path] {
 			seen[h.Path] = true
 			op := FileOp{Op: OpModify, HeadPath: h.Path, BasePath: h.Path}
-			if h.OldStart == 0 {
-				op.Op = OpAdd
-				op.BasePath = ""
-			}
 			if h.PreviousPath != "" && h.PreviousPath != h.Path {
 				op.Op = OpRename
 				op.BasePath = h.PreviousPath
+			} else if h.OldStart == 0 {
+				op.Op = OpAdd
+				op.BasePath = ""
+				op.BaseBlobSHA = AbsentBlob()
+			} else if h.NewStart == 0 {
+				op.Op = OpDelete
+				op.HeadPath = ""
+				op.HeadBlobSHA = AbsentBlob()
 			}
 			ops = append(ops, op)
 		}
@@ -336,10 +370,12 @@ func fileOp(f forge.FileDiff) FileOp {
 	case "added":
 		op.Op = OpAdd
 		op.BasePath = ""
+		op.BaseBlobSHA = AbsentBlob()
 	case "removed", "deleted":
 		op.Op = OpDelete
 		op.HeadPath = ""
 		op.BasePath = f.Path
+		op.HeadBlobSHA = AbsentBlob()
 	case "renamed":
 		op.Op = OpRename
 		op.BasePath = f.PreviousPath

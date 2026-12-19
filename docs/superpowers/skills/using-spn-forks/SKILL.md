@@ -82,11 +82,13 @@ Do not carry over either candidate from the complete example.
 
 When `spn forks list --help` shows `--view=atlas`, prefer that over dumping raw fork JSON. If the flag is absent, keep the v0 section above.
 
+Bare `--view=atlas` emits the `atlas.v2` NDJSON ledger (one record per line: `meta`, `fork_disposition`, `fork_cluster`, `unit`, `candidate`, `composite`, `hotspot`, `gap`, `stream_end`). Pass `--format=json` to emit the single `atlas.v1` JSON document:
+
 ```bash
-spn forks list owner/repo --view=atlas
+spn forks list owner/repo --view=atlas --format=json
 ```
 
-Read `schema_version` first. Anything other than `atlas.v1` means stop and use v0. Do not guess fields.
+Read `schema_version` first (`atlas.v2` on the `meta` line for the default ledger; `atlas.v1` on the single document with `--format=json`). Anything else means stop and use v0. Do not guess fields.
 
 - Name a candidate only from its winning unit's paths, header anchors, and exports. Label the name as inferred.
 - Cite `independent_source_count` only after lineage dedup. A shared head is not a second implementation.

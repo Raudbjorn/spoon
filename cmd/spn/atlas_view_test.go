@@ -21,6 +21,25 @@ func TestWriteAtlasViewKeepsPaths(t *testing.T) {
 	if !strings.Contains(buf.String(), `"head_path":"src/a.go"`) || !strings.Contains(buf.String(), `"patch_preview"`) || !strings.Contains(buf.String(), `"source_fork":"o/f"`) {
 		t.Fatalf("%s", buf.String())
 	}
+	if !strings.Contains(buf.String(), `"unknown":[]`) || !strings.Contains(buf.String(), `"missing_extension_points":[]`) {
+		t.Fatalf("expected computed-empty unknown and missing_extension_points: %s", buf.String())
+	}
+	if strings.Contains(buf.String(), `"composites"`) || !strings.Contains(buf.String(), `"complete":false`) {
+		t.Fatalf("unprobed composites must be omitted and keep complete=false: %s", buf.String())
+	}
+}
+
+func TestWriteAtlasViewJSONIncompleteWhenGapPresent(t *testing.T) {
+	var buf bytes.Buffer
+	err := writeAtlasView(&buf, []forksops.Result{{
+		Fork: forge.T1Data{ID: "o/f", DefaultTipSHA: "abc"},
+	}}, "json", "o/r", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"complete":false`) || !strings.Contains(buf.String(), `"unknown":[`) {
+		t.Fatalf("expected incomplete document with unknown gap: %s", buf.String())
+	}
 }
 
 func TestWriteAtlasViewDedupesHead(t *testing.T) {

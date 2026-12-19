@@ -59,3 +59,46 @@ func TestJunkDoesNotStarveSource(t *testing.T) {
 		t.Fatalf("%+v", got.Units)
 	}
 }
+
+func TestProjectRecordsGapOnInvalidUTF8UnitID(t *testing.T) {
+	got := Project(ForkView{
+		ForkID: "o/f", HeadSHA: "h", Ahead: 1,
+		Diffs: []forge.FileDiff{{Path: "src/bad\xff.go", Patch: "@@ -1 +1 @@\n-a\n+b\n", Status: "modified"}},
+	})
+	if len(got.Units) != 0 || len(got.Gaps) != 1 {
+		t.Fatalf("expected 0 units and 1 gap, got units=%+v gaps=%+v", got.Units, got.Gaps)
+	}
+}
+
+func TestProjectSetsAbsentBlobsOnAddedAndDeletedSlices(t *testing.T) {
+	got := Project(ForkView{
+		ForkID: "o/f", HeadSHA: "h", MergeBaseSHA: "b", Ahead: 1,
+		Diffs: []forge.FileDiff{
+			{Path: "src/add.go", Status: "added", Patch: "@@ -0,0 +1 @@\n+package a\n"},
+			{Path: "src/del.go", Status: "removed", Patch: "@@ -1 +0,0 @@\n-package old\n"},
+		},
+	})
+	if len(got.Units) != 2 {
+		t.Fatalf("units=%+v gaps=%+v", got.Units, got.Gaps)
+	}
+	var sawAdd, sawDel bool
+	for _, u := range got.Units {
+		for _, op := range u.FileOps {
+			switch op.Op {
+			case OpAdd:
+				sawAdd = true
+				if op.BaseBlobSHA == nil || !op.BaseBlobSHA.Null || op.HeadBlobSHA != nil {
+					t.Fatalf("add op missing absent base blob: %+v", op)
+				}
+			case OpDelete:
+				sawDel = true
+				if op.HeadBlobSHA == nil || !op.HeadBlobSHA.Null || op.BaseBlobSHA != nil {
+					t.Fatalf("delete op missing absent head blob: %+v", op)
+				}
+			}
+		}
+	}
+	if !sawAdd || !sawDel {
+		t.Fatalf("expected both add and delete ops, sawAdd=%v sawDel=%v units=%+v", sawAdd, sawDel, got.Units)
+	}
+}
