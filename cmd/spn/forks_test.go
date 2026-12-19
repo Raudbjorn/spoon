@@ -191,8 +191,8 @@ func TestSpnForksList_NetworkScopeEqualsForm(t *testing.T) {
 	if strings.Join(gotListFmt, "\x00") != "o/r\x00--view=atlas\x00--format=json" {
 		t.Fatalf("forks list --format=json was split unexpectedly: %q", gotListFmt)
 	}
-	gotExportFmt := splitForksListEqualsFlags("export", []string{"o/r", "--format=ndjson", "--out=out.ndjson"})
-	if strings.Join(gotExportFmt, "\x00") != "o/r\x00--format\x00ndjson\x00--out\x00out.ndjson" {
+	gotExportFmt := splitForksListEqualsFlags("export", []string{"o/r", "--format=ndjson", "--out=out.ndjson", "-o=out2.ndjson"})
+	if strings.Join(gotExportFmt, "\x00") != "o/r\x00--format\x00ndjson\x00--out\x00out.ndjson\x00-o\x00out2.ndjson" {
 		t.Fatalf("forks export = flags not split: %q", gotExportFmt)
 	}
 }

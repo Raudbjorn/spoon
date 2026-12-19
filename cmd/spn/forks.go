@@ -2483,7 +2483,7 @@ var forksListValueFlags = map[string]bool{
 }
 
 func isExportValueFlag(verb, name string) bool {
-	return verb == "export" && (name == "--format" || name == "--out")
+	return verb == "export" && (name == "--format" || name == "--out" || name == "-o")
 }
 
 // splitForksListEqualsFlags expands `--flag=value` into `--flag`, `value` for
@@ -2498,7 +2498,7 @@ func splitForksListEqualsFlags(verb string, args []string) []string {
 			out = append(out, args[i:]...)
 			break
 		}
-		if forksListValueFlags[arg] || isExportValueFlag(verb, arg) || (verb == "export" && arg == "-o") {
+		if forksListValueFlags[arg] || isExportValueFlag(verb, arg) {
 			out = append(out, arg)
 			if i+1 < len(args) {
 				i++
